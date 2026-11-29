@@ -6,6 +6,13 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.24 (2026-11-29)
+
+### fix(engine): export createFileDeleteTool from the package root
+
+- 包根此前只导出 read/write/list/search 五件，`createFileDeleteTool` 仅 `harness` 桶可达——同一族工厂两个顶层桶口径不一致（写工具在、删工具缺，属加导出时漏行）；根桶补齐，两桶导出面就此对称
+- 测试：`tests/harness/tool-factory-exports.test.ts` 契约清单补入 `createFileDeleteTool`（根桶+ harness 桶双侧钉住）
+
 ## v0.136.23 (2026-11-29)
 
 ### fix(engine): export createFileSearchTool from the public barrels

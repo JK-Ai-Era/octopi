@@ -5,6 +5,7 @@ import {
   createShellTool,
   createFileReadTool,
   createFileWriteTool,
+  createFileDeleteTool,
   createFileListTool,
   createFileSearchTool,
 } from '@octopi-agent/engine';
@@ -23,7 +24,7 @@ import {
  *
  * `createFileSearchTool` 曾只在 `tools/index.ts` 可达，两个顶层桶漏导——外部宿主
  * 想搭只读沙箱（read/list/search 三件套）只能 `getBuiltinTools()` 全量再过滤，
- * 与 read/list 的直导口径不对称。具名导入即编译期锚：导出被删测试直接红。
+ * 与 read/list 的直导口径不对称；`createFileDeleteTool` 的根桶漏导同日补齐。具名导入即编译期锚：导出被删测试直接红。
  */
 describe('tool factory export surface', () => {
   it('package root exposes the file-tool factories', () => {
@@ -32,6 +33,7 @@ describe('tool factory export surface', () => {
       createShellTool,
       createFileReadTool,
       createFileWriteTool,
+      createFileDeleteTool,
       createFileListTool,
       createFileSearchTool,
     ]) {
