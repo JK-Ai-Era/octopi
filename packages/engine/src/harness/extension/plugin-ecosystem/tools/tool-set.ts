@@ -85,7 +85,12 @@ export function createToolSet(config?: ToolSetConfig): ToolSet {
         ]
       : []),
     ...(config?.browser
-      ? createBrowserTools(config.browser.service, config.browser.options)
+      ? createBrowserTools(config.browser.service, {
+          // 凭证库单一来源：browser_act credential_ref 与 http_request.credential 共用
+          credentials: config?.credentials,
+          requireBindings: config?.requireCredentialBindings,
+          ...config.browser.options,
+        })
       : []),
     ...(config?.sessionHistory
       ? createSessionHistoryTools({

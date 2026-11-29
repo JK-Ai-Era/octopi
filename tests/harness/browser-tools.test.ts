@@ -24,6 +24,7 @@ import {
   domainMatches,
   assertBrowserUrlAllowed,
 } from '../../packages/engine/src/harness/extension/plugin-ecosystem/tools/browser.js';
+import { createToolSet } from '../../packages/engine/src/harness/extension/plugin-ecosystem/tools/tool-set.js';
 import type { BrowserService } from '../../packages/engine/src/harness/extension/plugin-ecosystem/tools/browser-types.js';
 import { assembleGlobalTools } from '../../packages/engine/src/integration/tools/assemble.js';
 import type {
@@ -88,6 +89,7 @@ const FORM_HTML = `<!doctype html><html><head><title>FormT</title></head><body>
 <form>
   <input name="user" placeholder="username">
   <input type="password" name="pw">
+  <div contenteditable="true" name="notes">note area</div>
   <input type="checkbox" name="agree"> agree
   <select name="choice"><option value="a">A</option><option value="b">B</option></select>
   <button type="submit">Send</button>
@@ -1644,4 +1646,296 @@ describe('P3: humanize 拟人化节流', () => {
     ).rejects.toThrow(/stale_ref/);
     expect(stale.counters.attempts).toBe(1);
   });
+});
+
+// ── credential_ref：密文填表（值不进工具参数/结果/账本） ──
+
+describe('browser_act credential_ref', () => {
+  const SECRET = 'vault-s3cret-value';
+
+  /** 假会话/假服务（沿用「retries transient act failures」的替身形状） */
+  function fakeSetup(opts?: {
+    inspect?: () => { sensitive: false | { kind: string; description: string } };
+    confirmEffect?: unknown;
+    store?: unknown;
+    confirm?: 'strict' | 'standard' | 'off';
+  }) {
+    const seen: Array<{ kind: string; ref?: string; value?: string }> = [];
+    const session = {
+      id: 'bs-s',
+      engine: 'playwright',
+      ownerKey: 'sess-1',
+      url: 'https://example.com/',
+      async inspectAction() {
+        return (opts?.inspect?.() ?? { sensitive: false as const, target: 'x' }) as never;
+      },
+      async act(action: { kind: string; ref?: string; value?: string }) {
+        seen.push(action);
+        return { ok: true };
+      },
+    };
+    const service = {
+      async acquire() {
+        return session;
+      },
+      async get() {
+        return session;
+      },
+      async byId() {
+        return session;
+      },
+      async close() {
+        return true;
+      },
+      async list() {
+        return [];
+      },
+      async dispose() {},
+    } as unknown as BrowserService;
+    const tools = createBrowserTools(service, {
+      allowPrivateNetwork: true,
+      credentials: opts?.store as never,
+      ...(opts?.confirm ? { confirm: opts.confirm } : {}),
+    });
+    const byName = new Map<string, LooseTool>(tools.map((t) => [t.definition.name, loosen(t)]));
+    const rec: Recorder = { events: [], writes: [] };
+    const ctx = makeCtx(rec, { confirmEffect: opts?.confirmEffect as never });
+    return { byName, ctx, rec, seen, service };
+  }
+
+  it('rejects value + credential_ref together (mutual exclusion)', async () => {
+    const reveal = vi.fn(async () => SECRET);
+    const { byName, ctx } = fakeSetup({ store: { reveal } });
+    await expect(
+      byName.get('browser_act')!.handler(
+        { action: 'fill', ref: 'r1-e1', value: 'x', credential_ref: 'devto' },
+        ctx,
+      ),
+    ).rejects.toThrow(/either value or credential_ref/);
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it('rejects credential_ref on non-fill actions', async () => {
+    const reveal = vi.fn(async () => SECRET);
+    const { byName, ctx } = fakeSetup({ store: { reveal } });
+    await expect(
+      byName.get('browser_act')!.handler(
+        { action: 'click', ref: 'r1-e1', credential_ref: 'devto' },
+        ctx,
+      ),
+    ).rejects.toThrow(/only supported for fill/);
+  });
+
+  it('rejects empty credential_ref', async () => {
+    const { byName, ctx } = fakeSetup({ store: { reveal: async () => SECRET } });
+    await expect(
+      byName.get('browser_act')!.handler(
+        { action: 'fill', ref: 'r1-e1', credential_ref: '  ' },
+        ctx,
+      ),
+    ).rejects.toThrow(/non-empty/);
+  });
+
+  it('rejects credential_ref without a configured CredentialStore', async () => {
+    const { byName, ctx } = fakeSetup();
+    await expect(
+      byName.get('browser_act')!.handler(
+        { action: 'fill', ref: 'r1-e1', credential_ref: 'devto' },
+        ctx,
+      ),
+    ).rejects.toThrow(/requires a configured CredentialStore/);
+  });
+
+  it('fails loud on missing credential; forwards consumer and binding policy to the store', async () => {
+    const calls: Array<{ name: string; consumer: unknown; options: unknown }> = [];
+    const reveal = vi.fn(async (name: string, consumer: unknown, options: unknown) => {
+      calls.push({ name, consumer, options });
+      return null;
+    });
+    const { byName, ctx } = fakeSetup({ store: { reveal } });
+    await expect(
+      byName.get('browser_act')!.handler(
+        { action: 'fill', ref: 'r1-e1', credential_ref: 'ghost' },
+        ctx,
+      ),
+    ).rejects.toThrow(/credential not found or secret unavailable: ghost/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].consumer).toEqual({ kind: 'tool', id: 'browser_act' });
+    expect(calls[0].options).toEqual({});
+
+    // untrusted 严档：requireBindings 只紧不松传入（store 内同语义执行绑定检查）
+    const { byName: byName2, ctx: ctx2 } = fakeSetup({
+      store: { reveal },
+      confirmEffect: undefined,
+    });
+    (ctx2 as unknown as { requireCredentialBindings?: boolean }).requireCredentialBindings = true;
+    await expect(
+      byName2.get('browser_act')!.handler(
+        { action: 'fill', ref: 'r1-e1', credential_ref: 'ghost' },
+        ctx2,
+      ),
+    ).rejects.toThrow(/credential not found/);
+    expect(calls[1].options).toEqual({ requireBindings: true });
+  });
+
+  it('fills with the vault secret; non-password fields gate too; ledger and result carry no secret', async () => {
+    const confirmEffect = vi.fn(async () => 'approve');
+    const { byName, ctx, rec, seen } = fakeSetup({
+      store: { reveal: async () => SECRET },
+      confirmEffect,
+    });
+    const result = await byName.get('browser_act')!.handler(
+      { action: 'fill', ref: 'r1-e1', credential_ref: 'devto' },
+      ctx,
+    );
+    expect(result.ok).toBe(true);
+    // 密文只进内存 action.value（假会话可见 = 确实填了），未走 args.value；secret 契约标记在
+    expect(seen).toEqual([{ kind: 'fill', ref: 'r1-e1', value: SECRET, secret: true }]);
+    // attempt/result 审计成对（F4）
+    expect(
+      rec.events.filter((e) => e.event === 'browser.act.credentialFill.attempt'),
+    ).toHaveLength(1);
+    // 非密码字段的密文灌注同样过闸（credentialFill 强制）
+    expect(confirmEffect).toHaveBeenCalledTimes(1);
+    // 账本只记凭证名，零密文
+    const fillEvent = rec.events.find((e) => e.event === 'browser.act.credentialFill');
+    expect(fillEvent?.data.credential).toBe('devto');
+    expect(JSON.stringify(rec.events)).not.toContain(SECRET);
+    // 工具结果零密文
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+  });
+
+  it('password-field credential fill keeps the passwordField kind plus a credentialFill audit', async () => {
+    const confirmEffect = vi.fn(async () => 'approve');
+    const { byName, ctx, rec, seen } = fakeSetup({
+      inspect: () => ({
+        sensitive: { kind: 'passwordField', description: 'fill password field "pw"' },
+      }),
+      store: { reveal: async () => SECRET },
+      confirmEffect,
+    });
+    await byName.get('browser_act')!.handler(
+      { action: 'fill', ref: 'r1-e9', credential_ref: 'devto' },
+      ctx,
+    );
+    expect(seen[0].value).toBe(SECRET);
+    const sensitive = rec.events.find((e) => e.event === 'browser.act.sensitive');
+    expect(sensitive?.data.kind).toBe('passwordField');
+    // 审批卡显名凭证（F3）：闸门 prompt 带凭证名、不带密文
+    const prompt = (confirmEffect.mock.calls[0] as unknown[])[0] as { description: string };
+    expect(prompt.description).toContain('with credential "devto"');
+    expect(prompt.description).not.toContain(SECRET);
+    expect(rec.events.some((e) => e.event === 'browser.act.credentialFill')).toBe(true);
+    expect(JSON.stringify(rec.events)).not.toContain(SECRET);
+  });
+
+  it('gate denial blocks the credential fill before act', async () => {
+    const confirmEffect = vi.fn(async () => 'deny');
+    const { byName, ctx, seen } = fakeSetup({
+      store: { reveal: async () => SECRET },
+      confirmEffect,
+    });
+    await expect(
+      byName.get('browser_act')!.handler(
+        { action: 'fill', ref: 'r1-e1', credential_ref: 'devto' },
+        ctx,
+      ),
+    ).rejects.toThrow(/denied/);
+    expect(seen).toHaveLength(0);
+  });
+
+  it('credential fill ignores confirm:off — vault secrets gate at every tier (F2)', async () => {
+    const confirmEffect = vi.fn(async () => 'approve');
+    const { byName, ctx, seen } = fakeSetup({
+      store: { reveal: async () => SECRET },
+      confirmEffect,
+      confirm: 'off',
+    });
+    await byName.get('browser_act')!.handler(
+      { action: 'fill', ref: 'r1-e1', credential_ref: 'devto' },
+      ctx,
+    );
+    expect(confirmEffect).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('createToolSet forwards the shared CredentialStore and binding policy to browser tools (F7)', async () => {
+    const reveal = vi.fn(async (..._args: unknown[]) => SECRET);
+    const { service, rec } = fakeSetup({ store: { reveal } });
+    const set = createToolSet({
+      credentials: { reveal } as never,
+      requireCredentialBindings: true,
+      browser: { service, options: { allowPrivateNetwork: true } },
+    });
+    const act = set.all.find((t) => t.definition.name === 'browser_act')!;
+    const ctx = makeCtx(rec, { confirmEffect: (async () => 'approve') as never });
+    await loosen(act).handler({ action: 'fill', ref: 'r1-e1', credential_ref: 'devto' }, ctx);
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(reveal.mock.calls[0]?.[1]).toEqual({ kind: 'tool', id: 'browser_act' });
+    expect(reveal.mock.calls[0]?.[2]).toEqual({ requireBindings: true });
+  });
+});
+
+describe('browser snapshot secret hygiene (real stack)', () => {
+  it.skipIf(!engineAvailable)(
+    'password-field values are never echoed in snapshots',
+    async () => {
+      const rec: Recorder = { events: [], writes: [] };
+      const confirmEffect = vi.fn(async () => 'approve');
+      const { service, tools } = toolsFor();
+      track(service);
+      const ctx = makeCtx(rec, { confirmEffect: confirmEffect as never });
+      const nav = await tools.get('browser_navigate')!.handler({ url: baseUrl }, ctx);
+      const pw = (nav.snapshot.items as Array<{ ref?: string; tags?: string[] }>).find((i) =>
+        i.tags?.includes('password'),
+      )!;
+      await tools.get('browser_act')!.handler(
+        { action: 'fill', ref: pw.ref, value: 'hunter2-echo-probe' },
+        ctx,
+      );
+      const snap2 = await tools.get('browser_snapshot')!.handler({}, ctx);
+      // 密码框值不得经快照回流上下文（credential_ref 密文防线的同一条边界）
+      expect(JSON.stringify(snap2)).not.toContain('hunter2-echo-probe');
+    },
+    30_000,
+  );
+});
+
+describe('browser_act credential_ref (real stack, review F1)', () => {
+  it.skipIf(!engineAvailable)(
+    'vault secrets never echo through snapshots — text value, contenteditable name, or act result',
+    async () => {
+      const SECRET = 'vault-s3cret-value-f1';
+      const rec: Recorder = { events: [], writes: [] };
+      const confirmEffect = vi.fn(async () => 'approve');
+      const store = { reveal: vi.fn(async () => SECRET) };
+      const { service, tools } = toolsFor({ credentials: store as never });
+      track(service);
+      const ctx = makeCtx(rec, { confirmEffect: confirmEffect as never });
+      const nav = await tools.get('browser_navigate')!.handler({ url: baseUrl }, ctx);
+      const items = nav.snapshot.items as Array<{ ref?: string; name: string }>;
+      const userInput = items.find((i) => i.name === 'username')!;
+      // text 输入：value 回显路径（F1 实测漏口）
+      const fillResult = await tools.get('browser_act')!.handler(
+        { action: 'fill', ref: userInput.ref, credential_ref: 'devto' },
+        ctx,
+      );
+      expect(fillResult.ok).toBe(true);
+      const snap1 = await tools.get('browser_snapshot')!.handler({}, ctx);
+      expect(JSON.stringify(snap1)).not.toContain(SECRET);
+      // contenteditable：innerText 进 name 的回显路径
+      const notes = (snap1.items as Array<{ ref?: string; name: string }>).find(
+        (i) => i.name === 'note area',
+      )!;
+      await tools.get('browser_act')!.handler(
+        { action: 'fill', ref: notes.ref, credential_ref: 'devto' },
+        ctx,
+      );
+      const snap2 = await tools.get('browser_snapshot')!.handler({}, ctx);
+      expect(JSON.stringify(snap2)).not.toContain(SECRET);
+      // act 结果（url/title）同在脱敏边界
+      expect(JSON.stringify(fillResult)).not.toContain(SECRET);
+    },
+    30_000,
+  );
 });

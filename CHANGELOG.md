@@ -6,7 +6,16 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.136.25 (2026-11-29)
+## v0.136.26 (2026-11-30)
+
+### feat(engine): browser_act fill credential_ref — vault-sourced fills never enter tool args or results
+
+- `browser_act` fill 新增 `credential_ref` 参数：按名引用 CredentialStore 凭证（`store.reveal`，SEC-3c 同源语义——绑定检查 / 租户域锚定 / 过期校验 / `requireBindings` 只紧不松），密文在引擎侧解析后只进内存填充值——**不进工具参数、工具结果与效应账本**（账本只记凭证名，`browser.act.credentialFill.attempt` / `.credentialFill` 成对，意图与事实分离）；仅 fill、与 `value` 互斥、store 缺席 / 无档 / 无材料一律 fail-loud
+- **密文填充一律过确认闸且不受 `confirm: off` 豁免**（新敏感种类 `credentialFill`）：保险库密文是模型不可见的值，人工闸是唯一控制点，缺确认通道 fail-closed；密码框沿用 `passwordField` 种类；审批卡两个分支都显名凭证（只显名不显密文）
+- **结果面脱敏单点**：会话记住经 credential_ref 注入的密文，快照 / act / goto / extract 的一切字符串字段命中即整段 `[redacted]`（整段替换，无部分回显）——覆盖 text 输入 value 回显、contenteditable 的 innerText 名字回显、页面反射文本、URL 串带密文；密码框值另按 `type` 豁免（模型自填的密码同样不回显）；密文填充走 `locator.fill` 原子替换、不走逐键拟人化（追加语义在中断重试时会留半截密文）
+- 契约：`PageAction.fill.secret` 标记密文值（实现方禁止日志 / 持久化 / 回显）；接线：`tool-set.ts` 将顶层 `credentials` / `requireCredentialBindings` 同源分发给浏览器工具（与 `http_request.credential` 共用一个凭证库）
+- 经独立评审一轮收敛：评审发现 F1–F10 全数处置（blocker「非密码字段密文经快照回流」以结果面脱敏关闭，覆盖面大于评审建议的 DOM 标记方案）；F5 记为已知边界——填入的是凭证 secret 原文、对 kind 无感知，`header_map` 复合密文不适合填表
+- 测试：`tests/harness/browser-tools.test.ts` 新增 12 用例（互斥 / 非 fill / 空名 / 无 store / 无档 fail-loud + consumer·绑定传递 / 密文入字段且账本结果零明文 / 密码种类保留 + 闸卡显名 / 闸拒绝不执行 / confirm:off 仍过闸 / tool-set 转发 / 真栈双回显路径回归 + 密码值不回显）；全量 6259 passed / 9 skipped，lint 与五包 build 绿
 
 ### docs: correct six inaccurate README claims (EN + zh)
 

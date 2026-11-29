@@ -4,7 +4,8 @@
  * 效应纪律（§3.6）：
  * - 浏览器 = 网络出口（外泄通道）+ 不可逆外部写。URL 判定与外部写闸门在**请求层**
  *   收口（BrowserRequestPolicy 注入会话；重定向/子资源/页内导航全覆盖），DOM 层
- *   敏感标记（passwordField/formSubmit）只是提前预判——两层都过才执行。
+ *   敏感标记（passwordField/formSubmit/fileUpload；credentialFill 由工具层对密文
+ *   填充合成）只是提前预判——两层都过才执行。
  * - 确认闸门复用 HitlDecision（confirmEffect 缺失时敏感动作 fail-closed 拒绝）。
  * - 导航/写尝试/拦截经 recordOpsEvent 进统一效应账本。
  * - 截图落盘经 fileEffects（L3 undo 记账），返回**路径**——工具结果在 LLM 边界是
@@ -34,6 +35,10 @@ import { BROWSER_DEFAULT_TIMEOUT_MS } from './browser-types.js';
 import { getRunScope, runInScope } from '../../../run/run-scope.js';
 import { assertUrlAllowed, type NetworkGuardOptions } from '../../../knowledge/network-guard.js';
 import { containmentOptions, resolveToolPath } from './platform.js';
+import type { CredentialStore } from '../../../governance/credentials/store.js';
+
+/** browser_act credential_ref 消费方（SEC-3c 绑定表按此匹配） */
+const BROWSER_CONSUMER = { kind: 'tool', id: 'browser_act' } as const;
 
 export interface BrowserToolOptions {
   /**
@@ -59,6 +64,10 @@ export interface BrowserToolOptions {
   allowPrivateNetwork?: boolean;
   timeoutMs?: number;
   snapshotMaxChars?: number;
+  /** 凭证库（browser_act credential_ref 按名取密文填表；值不进工具参数/结果） */
+  credentials?: CredentialStore | null;
+  /** 无绑定凭证拒绝（同 http_request.requireBindings；只紧不松，store 级收紧不被覆盖） */
+  requireBindings?: boolean;
 }
 
 // ── URL 策略（请求层单点；playwright 路由拦截与工具预检共用） ──
@@ -154,9 +163,12 @@ function normalizeDecision(raw: ConfirmOutcome | HitlDecision | undefined): 'app
  */
 export function confirmGateEnabled(
   confirm: BrowserToolOptions['confirm'],
-  kind: 'passwordField' | 'formSubmit' | 'fileUpload' | 'xhr',
+  kind: 'passwordField' | 'formSubmit' | 'fileUpload' | 'credentialFill' | 'xhr',
 ): boolean {
   const level = confirm ?? 'standard';
+  // credentialFill 不受 off 豁免（F2）：保险库密文是模型不可见的值，人工闸是唯一控制点；
+  // 缺确认通道时 gateSensitiveAction 仍 fail-closed
+  if (kind === 'credentialFill') return true;
   if (level === 'off') return false;
   return kind === 'xhr' ? level === 'strict' : true;
 }
@@ -164,7 +176,10 @@ export function confirmGateEnabled(
 async function gateSensitiveAction(
   ctx: ToolExecutionContext,
   confirm: BrowserToolOptions['confirm'],
-  intent: { kind: 'passwordField' | 'formSubmit' | 'fileUpload'; description: string },
+  intent: {
+    kind: 'passwordField' | 'formSubmit' | 'fileUpload' | 'credentialFill';
+    description: string;
+  },
   domain: string,
   gateTimeoutMs: number,
   onApproved?: () => void,
@@ -181,7 +196,9 @@ async function gateSensitiveAction(
       ? 'form submit'
       : intent.kind === 'fileUpload'
         ? 'file upload'
-        : 'password fill';
+        : intent.kind === 'credentialFill'
+          ? 'credential fill'
+          : 'password fill';
   // 闸门预算必须 ≤ 动作预算（评审 F1/R1：迟到批准不得产生工具已报失败的效果；
   // 宿主不守 timeoutMs 时本地 race 兜底，超时即拒）
   const decision = await Promise.race([
@@ -503,14 +520,22 @@ export function createBrowserTools(
     definition: {
       name: 'browser_act',
       description:
-        'Act on the current page: action=click|fill|select|check|uncheck|hover|press|scroll|wait|upload. Use refs from the latest snapshot (stale refs error). Sensitive effects (password fills, form submits, file uploads) go through a human confirmation gate; submissions are also gated at the request layer.',
+        'Act on the current page: action=click|fill|select|check|uncheck|hover|press|scroll|wait|upload. Use refs from the latest snapshot (stale refs error). Sensitive effects (password fills, credential fills, form submits, file uploads) go through a human confirmation gate; submissions are also gated at the request layer.',
       parameters: {
         action: {
           type: 'string',
           description: 'click | fill | select | check | uncheck | hover | press | scroll | wait | upload',
         },
         ref: { type: 'string', description: 'element ref from the latest snapshot' },
-        value: { type: 'string', description: 'value for fill / select' },
+        value: {
+          type: 'string',
+          description: 'value for fill / select (mutually exclusive with credential_ref)',
+        },
+        credential_ref: {
+          type: 'string',
+          description:
+            'Named credential from the credential store to use as the fill value (the credential secret as-is; for passwords/secrets). Resolved engine-side; the secret never appears in tool arguments or results. fill only; mutually exclusive with value. Classified as a sensitive effect: gated regardless of confirm tier (fail-closed when no confirmation channel).',
+        },
         key: { type: 'string', description: 'key name for press (e.g. Enter, Tab)' },
         deltaY: { type: 'number', description: 'scroll distance for scroll (default 600)' },
         ms: { type: 'number', description: 'wait duration in ms for wait (max 10000)' },
@@ -523,8 +548,10 @@ export function createBrowserTools(
     source: { kind: 'builtin', origin: 'browser', trustLevel: 'builtin' },
     executionMode: 'sequential',
     handler: async (args, ctx) => {
+      // credential_ref 先行解析（fail-fast，不碰浏览器）；密文只进内存 action.value
+      const credentialFill = await resolveCredentialFill(args, options, ctx);
       const session = await resolveSession(service, args.session, ctx, launchFor(ctx), false);
-      const action = buildPageAction(args);
+      const action = buildPageAction(args, credentialFill?.value);
       // upload：路径过包含原语（workspace/effectPolicy 根约束），外发文件进账本
       if (action.kind === 'upload') {
         const cwd = ctx.cwd ?? process.cwd();
@@ -534,6 +561,19 @@ export function createBrowserTools(
       }
       const intent = await session.inspectAction(action);
       const domain = hostOf(session.url);
+      // 密文填充一律敏感（向任何字段灌密文都是外泄面）；密码框沿用 passwordField 种类。
+      // 审批卡必须显名凭证（F3）：两个分支的 description 都带凭证名，只显名不显密文
+      if (credentialFill) {
+        const source = `with credential "${credentialFill.name}"`;
+        if (intent.sensitive === false) {
+          intent.sensitive = { kind: 'credentialFill', description: `fill field ${source}` };
+        } else {
+          intent.sensitive = {
+            ...intent.sensitive,
+            description: `${intent.sensitive.description} ${source}`,
+          };
+        }
+      }
       if (intent.sensitive !== false) {
         await gateSensitiveAction(ctx, options.confirm, intent.sensitive, domain, gateTimeoutMs, () => {
           // 表单提交批准 → 预热请求层缓存（同一 POST 不再二次询问）
@@ -543,6 +583,16 @@ export function createBrowserTools(
         });
         audit(ctx, 'browser.act.sensitive', {
           kind: intent.sensitive.kind,
+          target: intent.target,
+          domain,
+          sessionId: session.id,
+        });
+      }
+      if (credentialFill) {
+        // 密文来源入账（凭证名级；密文永不入账本/结果）；attempt 与结果分离（F4）：
+        // 前置记意图，act 成功后另记结果——stale_ref/异常不冒充已填
+        audit(ctx, 'browser.act.credentialFill.attempt', {
+          credential: credentialFill.name,
           target: intent.target,
           domain,
           sessionId: session.id,
@@ -570,6 +620,15 @@ export function createBrowserTools(
       }
       if (action.kind === 'upload') {
         audit(ctx, 'browser.upload', { path: action.path, sessionId: session.id });
+      }
+      if (credentialFill) {
+        // 结果事件（F4）：act 成功后补记「已注入」，与前置 .attempt 成对
+        audit(ctx, 'browser.act.credentialFill', {
+          credential: credentialFill.name,
+          target: intent.target,
+          domain,
+          sessionId: session.id,
+        });
       }
       return result;
     },
@@ -713,7 +772,53 @@ export function createBrowserTools(
   return [navigateTool, snapshotTool, actTool, screenshotTool, extractTool, closeTool];
 }
 
-function buildPageAction(args: Record<string, unknown>): PageAction {
+/**
+ * credential_ref 解析（SEC-3c 同源语义）：密文经 store.reveal 取出，只进内存填充值，
+ * 不进工具参数/结果/账本。仅 fill；与 value 互斥；store 缺席、无档、无材料一律 fail-loud。
+ * 已知边界（评审 F5）：填入的是凭证 secret 原文、对 kind 无感知——`header_map` 复合
+ * 密文（"Header-Name: value"）不适合填表、`basic` 的用户名在元数据里不可经此引用，
+ * 属注册形态错配，不做静默变形。
+ *
+ * @param args - 工具原始参数（credential_ref/value/action 在此校验）
+ * @param options - 工具选项（credentials/requireBindings）
+ * @param ctx - 执行上下文（requireCredentialBindings 强制档）
+ * @returns 凭证名 + 明文值（短命，调用方禁止日志/持久化）；无 credential_ref 时 undefined
+ */
+async function resolveCredentialFill(
+  args: Record<string, unknown>,
+  options: BrowserToolOptions,
+  ctx: ToolExecutionContext,
+): Promise<{ name: string; value: string } | undefined> {
+  const raw = args.credential_ref;
+  if (raw === undefined) return undefined;
+  const name = String(raw).trim();
+  if (!name) throw new Error('browser_act: credential_ref must be a non-empty credential name');
+  if (String(args.action ?? '') !== 'fill') {
+    throw new Error('browser_act: credential_ref is only supported for fill');
+  }
+  if (args.value !== undefined) {
+    throw new Error('browser_act: pass either value or credential_ref, not both');
+  }
+  const store = options.credentials;
+  if (!store) {
+    throw new Error('browser_act: credential_ref requires a configured CredentialStore');
+  }
+  // 只紧不松：context（untrusted 严档）/ options 任一为 true 即强制绑定检查
+  const requireBindings =
+    ctx.requireCredentialBindings === true || options.requireBindings === true;
+  // 凭证域归属（arch/multi-tenancy.md §4）：租户 run 锚定本域，宿主面不限域
+  const runTenantId = getRunScope()?.principal?.tenantId;
+  const secret = await store.reveal(name, BROWSER_CONSUMER, {
+    ...(requireBindings ? { requireBindings: true } : {}),
+    ...(runTenantId ? { tenantId: runTenantId } : {}),
+  });
+  if (secret == null) {
+    throw new Error(`credential not found or secret unavailable: ${name}`);
+  }
+  return { name, value: secret };
+}
+
+function buildPageAction(args: Record<string, unknown>, fillSecret?: string): PageAction {
   const kind = String(args.action ?? '');
   const ref =
     typeof args.ref === 'string' && args.ref.trim() ? (args.ref.trim() as ElementRef) : undefined;
@@ -723,8 +828,9 @@ function buildPageAction(args: Record<string, unknown>): PageAction {
       return { kind: 'click', ref };
     case 'fill': {
       requireRef(kind, ref);
-      const value = args.value === undefined ? '' : String(args.value);
-      return { kind: 'fill', ref, value };
+      // fillSecret = credential_ref 解析结果（内存直传，不经 args.value）；secret 标记进契约
+      const value = fillSecret ?? (args.value === undefined ? '' : String(args.value));
+      return { kind: 'fill', ref, value, ...(fillSecret !== undefined ? { secret: true } : {}) };
     }
     case 'select': {
       requireRef(kind, ref);

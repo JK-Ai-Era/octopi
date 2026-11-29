@@ -7,7 +7,8 @@
  * 效应语义（arch/browser-capability.md §3.6）：
  * - 浏览器 = 网络出口（外泄通道）+ 不可逆外部写；工具面须走确认闸门/审计。
  * - {@link BrowserSession.inspectAction} 在执行前暴露敏感效应分类（密码字段 /
- *   表单提交），由工具层决定是否过 {@link import('@octopi-agent/core/types.js').HitlDecision}。
+ *   表单提交 / 文件上传；密文填充 `credentialFill` 由工具层对 credential_ref 填充合成），
+ *   由工具层决定是否过 {@link import('@octopi-agent/core/types.js').HitlDecision}。
  * - ref 生命周期绑定快照代数：导航/上下文失效后旧 ref 一律 `stale_ref` 报错，
  *   不静默重试（避免对错误元素操作）。
  */
@@ -211,10 +212,15 @@ export interface PageSnapshot {
   truncated?: boolean;
 }
 
-/** 页面动作（可辨识联合） */
+/**
+ * 页面动作（可辨识联合）
+ *
+ * `fill.secret: true` = `value` 是保险库密文（credential_ref 注入）：实现方禁止
+ * 日志/持久化/回显该值，一切结果面（快照/act/goto/extract 的字符串字段）须脱敏。
+ */
 export type PageAction =
   | { kind: 'click'; ref: ElementRef }
-  | { kind: 'fill'; ref: ElementRef; value: string }
+  | { kind: 'fill'; ref: ElementRef; value: string; secret?: boolean }
   | { kind: 'select'; ref: ElementRef; value: string }
   | { kind: 'check'; ref: ElementRef }
   | { kind: 'uncheck'; ref: ElementRef }
@@ -230,9 +236,10 @@ export interface ActionIntent {
   action: PageAction;
   /**
    * 敏感效应分类：`false` = 常规；对象 = 需过确认闸门的不可逆外部写。
-   * `passwordField` = 向密码字段填写；`formSubmit` = 提交表单；`fileUpload` = 上传本地文件。
+   * `passwordField` = 向密码字段填写；`formSubmit` = 提交表单；`fileUpload` = 上传本地文件；
+   * `credentialFill` = 用命名凭证密文填写任意字段（非密码字段的密文灌注也须过闸）。
    */
-  sensitive: false | { kind: 'passwordField' | 'formSubmit' | 'fileUpload'; description: string };
+  sensitive: false | { kind: 'passwordField' | 'formSubmit' | 'fileUpload' | 'credentialFill'; description: string };
   /** 目标元素（审计/UI 展示） */
   target?: { role: string; name: string };
 }

@@ -317,7 +317,10 @@ const PAGE_WALK_FN = (arg: unknown) => {
         };
         const tags = tagsOf(child);
         if (tags.length) entry.tags = tags;
-        if (child.value !== undefined && child.value !== '') entry.value = child.value.slice(0, 200);
+        // 密码框值不进快照：credential_ref 密文不得经快照回流上下文（模型未见的密文永不回显）
+        if (child.type !== 'password' && child.value !== undefined && child.value !== '') {
+          entry.value = child.value.slice(0, 200);
+        }
         if (child.type === 'checkbox' || child.type === 'radio') entry.checked = Boolean(child.checked);
         out.push(entry);
       } else if (!interactiveOnly && (isHeading || isTexty)) {
@@ -350,6 +353,8 @@ export class PlaywrightBrowserSession implements BrowserSession {
   /** 最近一次被策略拦截的 URL/原因（goto 报错时给人话，不裸抛 ERR_BLOCKED_BY_CLIENT） */
   private lastBlock: { url: string; reason: string } | undefined;
   private closed = false;
+  /** 经 credential_ref 注入的密文（会话内存态，不持久化）：结果面一切字符串命中即整段脱敏 */
+  private readonly secretValues = new Set<string>();
 
   constructor(
     private readonly browser: PwBrowser,
@@ -396,6 +401,30 @@ export class PlaywrightBrowserSession implements BrowserSession {
     this.refMeta.clear();
   }
 
+  /**
+   * 密文脱敏（结果面单点）：字符串字段命中 secretValues 即整段 `[redacted]`——
+   * 整段替换不做子串缝合，杜绝部分回显。覆盖 value 回显、contenteditable 的
+   * innerText 名字回显、页面反射文本、URL 串带密文（oninput 自动 GET 残余项）。
+   */
+  private scrub<T>(value: T): T {
+    if (this.secretValues.size === 0) return value;
+    if (typeof value === 'string') {
+      for (const secret of this.secretValues) {
+        if (secret && value.includes(secret)) return '[redacted]' as unknown as T;
+      }
+      return value;
+    }
+    if (Array.isArray(value)) return value.map((v) => this.scrub(v)) as unknown as T;
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[k] = this.scrub(v);
+      }
+      return out as unknown as T;
+    }
+    return value;
+  }
+
   get url(): string {
     return this.page.url();
   }
@@ -415,7 +444,7 @@ export class PlaywrightBrowserSession implements BrowserSession {
     // 无 HTTP 响应（同文档导航/特殊 scheme）时省略 status，不编造
     const status = resp?.status();
     if (typeof status === 'number') result.status = status;
-    return result;
+    return this.scrub(result);
   }
 
   /** 策略拦截导致的失败 → 报人话原因（不裸抛 ERR_BLOCKED_BY_CLIENT） */
@@ -430,12 +459,15 @@ export class PlaywrightBrowserSession implements BrowserSession {
   async snapshot(options?: SnapshotOptions): Promise<PageSnapshot> {
     this.epoch += 1;
     this.refMeta.clear();
-    const raw = await this.page.evaluate(PAGE_WALK_FN, {
-      epoch: this.epoch,
-      interactiveOnly: options?.interactiveOnly ?? false,
-      selector: INTERACTIVE_SELECTOR,
-      textyTags: [...TEXTY_TAGS],
-    });
+    // 快照提取后立即脱敏（F1）：含密文的 name/value 从源头进不了 refMeta 与快照
+    const raw = this.scrub(
+      await this.page.evaluate(PAGE_WALK_FN, {
+        epoch: this.epoch,
+        interactiveOnly: options?.interactiveOnly ?? false,
+        selector: INTERACTIVE_SELECTOR,
+        textyTags: [...TEXTY_TAGS],
+      }),
+    );
 
     const maxChars = options?.maxChars ?? 8000;
     let cost = 0;
@@ -466,12 +498,12 @@ export class PlaywrightBrowserSession implements BrowserSession {
         });
       }
     }
-    return {
+    return this.scrub({
       url: this.page.url(),
       title: await this.page.title(),
       items,
       ...(truncated ? { truncated: true } : {}),
-    };
+    });
   }
 
   async inspectAction(action: PageAction): Promise<ActionIntent> {
@@ -511,7 +543,7 @@ export class PlaywrightBrowserSession implements BrowserSession {
       // act 引起的导航被策略拦截时同样报人话原因（与 goto 同一映射）
       throw this.mapBlockedError(err);
     }
-    return { ok: true, url: this.page.url(), title: await this.page.title() };
+    return this.scrub({ ok: true, url: this.page.url(), title: await this.page.title() });
   }
 
   private async runAction(action: PageAction): Promise<void> {
@@ -536,7 +568,12 @@ export class PlaywrightBrowserSession implements BrowserSession {
       case 'fill': {
         const locator = await locatorFor(action.ref);
         const typing = this.sessionOptions?.humanize?.typingDelayMs;
-        if (typing) {
+        // 密文填充（F6）：先入脱敏名单再原子 fill——逐键 pressSequentially 是追加语义，
+        // 中断重试会留半截密文并重复注入；locator.fill 整值替换，重试幂等
+        if (action.secret) {
+          this.secretValues.add(action.value);
+          await locator.fill(action.value, { timeout: this.actionTimeoutMs });
+        } else if (typing) {
           // P3 拟人化：逐键敲入（每键延迟在区间内随机采样），行为面接近真人
           const [lo, hi] = typing;
           const min = Math.max(0, Math.min(lo, hi));
@@ -611,7 +648,7 @@ export class PlaywrightBrowserSession implements BrowserSession {
 
   /** 确定性结构化抽取（CSS 选择器 → 真实数据；无匹配字段/属性 = null，不编造） */
   async extract(spec: ExtractSpec): Promise<ExtractOutcome> {
-    return this.page.evaluate((rawSpec) => {
+    const outcome = await this.page.evaluate((rawSpec) => {
       const doc = (
         globalThis as unknown as {
           document: {
@@ -652,6 +689,7 @@ export class PlaywrightBrowserSession implements BrowserSession {
       }
       return { data: out, truncated, counts };
     }, spec as unknown);
+    return this.scrub(outcome);
   }
 
   async screenshot(options?: ScreenshotOptions): Promise<ScreenshotResult> {
