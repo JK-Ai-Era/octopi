@@ -2640,6 +2640,10 @@ export class DefaultContextEngine implements ContextEngine {
       result.push({
         role: 'assistant',
         content: getTextContent(msg.content) || null,
+        // 思考汇总按方言回传（DeepSeek 带 tools 必须回传；由 Provider 决定是否上线）
+        ...(typeof msg.metadata?.reasoning === 'string' && msg.metadata.reasoning
+          ? { reasoning: msg.metadata.reasoning }
+          : {}),
         tool_calls: msg.toolCalls.map(tc => {
           const args =
             aging && shouldAgeArgs(tc.id, aging, this.config.historyAging)
@@ -2661,12 +2665,18 @@ export class DefaultContextEngine implements ContextEngine {
       result.push({
         role: msg.role,
         content: llmContent as Array<{ type: string; [key: string]: unknown }>,
+        ...(msg.role === 'assistant' && typeof msg.metadata?.reasoning === 'string' && msg.metadata.reasoning
+          ? { reasoning: msg.metadata.reasoning }
+          : {}),
       });
     } else {
       // 普通文本消息
       result.push({
         role: msg.role,
         content: msg.content,
+        ...(msg.role === 'assistant' && typeof msg.metadata?.reasoning === 'string' && msg.metadata.reasoning
+          ? { reasoning: msg.metadata.reasoning }
+          : {}),
       });
     }
 

@@ -23,6 +23,7 @@ import type { ReliabilityHarness } from '../reliability/run-agent.js';
 import { runAgentWithReliability } from '../reliability/run-agent.js';
 import { withResolvedModel } from '../model/run-scope.js';
 import { withRunScope } from '../run-scope.js';
+import { clampThinkingLevel } from '../../shared/types/thinking-level.js';
 import { integrateAgentHooks, voteAgentToolCall, withAgentRunHooks } from '../../extension/plugin-ecosystem/hooks/run-integration.js';
 import type { ExtensionHookPort } from '../../extension/plugin-ecosystem/hooks/types.js';
 import type { ResolvedModel } from '../model/types.js';
@@ -431,6 +432,22 @@ export class Agent {
       config.beforeStep = hookState.callbacks().beforeStep;
       config.onStepComplete = hookState.callbacks().onStepComplete;
       config.transformLlmMessages = hookState.transformLlmMessages.bind(hookState);
+    }
+    // Host policy（arch/thinking-level.md）：runScope.thinkingLevel 是本 Run 的思考策略——
+    // 首步播种为 loop 初始值，并作为 beforeStep（含插件 transform）动态切换的 ceiling：
+    // 只能收紧，放宽钳回 ceiling。未配置（undefined）= 不管理，维持插件自由切换。
+    const hostThinking = runScope.thinkingLevel;
+    if (hostThinking !== undefined) {
+      const innerBeforeStep = config.beforeStep;
+      let thinkingSeeded = false;
+      config.beforeStep = async (ctx) => {
+        const update = await innerBeforeStep?.(ctx);
+        const requested = update?.thinkingLevel;
+        const clamped = requested === undefined ? undefined : clampThinkingLevel(hostThinking, requested);
+        if (thinkingSeeded && clamped === requested) return update;
+        thinkingSeeded = true;
+        return { ...update, thinkingLevel: clamped ?? hostThinking };
+      };
     }
     let gen = runAgentWithReliability(context, config, harness, signal, {
       toolRuntime: runScope.toolRuntime,

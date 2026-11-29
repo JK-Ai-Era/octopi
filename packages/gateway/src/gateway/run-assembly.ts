@@ -179,6 +179,7 @@ export class RunAssembly {
         agentId: agent.id,
         contextWindow,
         systemPrompt: runSystemPrompt,
+        thinkingLevel: agent.model.thinking,
       },
       pulses: built.pulses,
     };

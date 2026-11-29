@@ -2,7 +2,7 @@
 
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { PluginApi } from './api.js';
 import { CONTRIBUTION_KINDS, assertManifestCoverage, declaredClaims } from './contribution-kinds.js';
 import {
@@ -58,6 +58,29 @@ export interface PluginLoaderConfig {
   blockList?: string[];
   entries?: Record<string, PluginEntryConfig>;
   engineVersion?: string;
+  /**
+   * 加载面 = 出厂插件目录 ∪ loadPaths（默认 true）；测试隔离可显式关闭。
+   * 出厂插件随包只读分发；用户插件目录在 loadPaths 里后置扫入。
+   */
+  includeFactoryPlugins?: boolean;
+}
+
+/**
+ * 出厂插件目录（随包发布、只读）：`dist/plugins/`，相对本模块固定四级。
+ * 源码直跑布局下不存在 → null（调用方跳过，不阻断加载）。
+ */
+export function factoryPluginsRoot(): string | null {
+  const candidate = fileURLToPath(new URL('../../../../plugins/', import.meta.url));
+  return existsSync(candidate) ? candidate : null;
+}
+
+function withFactoryPlugins(config: PluginLoaderConfig): string[] {
+  if (config.includeFactoryPlugins === false) return config.loadPaths;
+  const factory = factoryPluginsRoot();
+  if (!factory) return config.loadPaths;
+  // 归一比较（尾斜杠/相对路径变体）：同一目录只扫一次，否则 duplicate id 双杀
+  const seen = new Set(config.loadPaths.map((p) => resolve(p)));
+  return seen.has(resolve(factory)) ? config.loadPaths : [factory, ...config.loadPaths];
 }
 
 export type PluginDiagnosticStatus = 'disabled' | 'failed' | 'registered';
@@ -101,7 +124,7 @@ export class PluginLoader {
   private diagnostics: PluginDiagnostic[] = [];
 
   constructor(config: PluginLoaderConfig) {
-    this.config = config;
+    this.config = { ...config, loadPaths: withFactoryPlugins(config) };
   }
 
   /** Resolve a loaded plugin's configured hook policy, including legacy aliases. */

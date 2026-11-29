@@ -1,0 +1,11 @@
+{
+  "id": "deepseek",
+  "apiVersion": "1",
+  "version": "0.1.0",
+  "name": "DeepSeek Provider Adapter",
+  "description": "Factory provider contribution `deepseek`: the DeepSeek wire contract — thinking defaults on (explicit off shape), reasoning_effort band mapping low/high/max, reasoning_content history echo. Compose with options for per-instance tuning.",
+  "entry": "index.mjs",
+  "engine": { "octopi": ">=0.101.0" },
+  "configSchema": { "type": "object" },
+  "contributes": { "providers": ["deepseek"] }
+}

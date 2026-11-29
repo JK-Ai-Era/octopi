@@ -968,7 +968,10 @@ export interface ModelPresetDto {
   label: string;
   /** 展示名本地化（缺省回落 label） */
   labels?: Record<string, string>;
-  api: 'openai-completions' | 'anthropic-messages';
+  /** 内置协议；与 plugin 恰好其一（插件 provider 无 api） */
+  api?: 'openai-completions' | 'anthropic-messages';
+  /** 插件 Provider 贡献 id（与 api 恰好其一） */
+  plugin?: string;
   baseUrl: string;
   apiKeyEnvHint: string;
   docsUrl?: string;
@@ -988,7 +991,8 @@ export interface ModelPresetDto {
     id: string;
     label: string;
     labels?: Record<string, string>;
-    api: 'openai-completions' | 'anthropic-messages';
+    api?: 'openai-completions' | 'anthropic-messages';
+    plugin?: string;
     baseUrl: string;
     apiKeyEnvHint?: string;
     keyHints?: Record<string, string>;

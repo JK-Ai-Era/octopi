@@ -63,6 +63,7 @@ export const InlineModelConfigSchema = z.object({
   model: z.string().min(1),
   maxTokens: z.number().positive().optional(),
   contextWindow: z.number().positive().optional(),
+  thinking: z.enum(['off', 'low', 'medium', 'high']).optional(),
 });
 
 export const ModelConfigSchema = z.object({
@@ -71,4 +72,9 @@ export const ModelConfigSchema = z.object({
   maxTokens: z.number().positive().optional(),
   contextWindow: z.number().positive('contextWindow must be a positive number').optional(),
   fallbackModels: z.array(z.union([z.string().min(1), InlineModelConfigSchema])).optional(),
+  /**
+   * 思考档位（Host policy）：run 的 loop 初始值 + 插件动态切换 ceiling。
+   * 缺省 = 不管理（Provider 服务端默认）；off = 显式关闭。见 arch/thinking-level.md。
+   */
+  thinking: z.enum(['off', 'low', 'medium', 'high']).optional(),
 });

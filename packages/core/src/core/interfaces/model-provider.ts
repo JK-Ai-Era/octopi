@@ -33,6 +33,11 @@ export interface LLMMessage {
   }>;
   tool_call_id?: string;
   name?: string;
+  /**
+   * 本条 assistant 消息的思考汇总（与 {@link LLMResponse.reasoning} 对称）。
+   * 是否上线由 Provider 按方言决定（DeepSeek 要求以 reasoning_content 回传）。
+   */
+  reasoning?: string;
 }
 
 /**

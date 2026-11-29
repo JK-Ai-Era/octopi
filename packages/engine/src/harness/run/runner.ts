@@ -325,6 +325,11 @@ export interface RunConfig {
    * 委派子 Run 用它传 `DelegateRequest.rightsCeiling`。
    */
   rightsCeiling?: import('../governance/session-acl/types.js').SessionRights;
+  /**
+   * 本 Run 的思考档位（Host policy：同时是 loop 初始值与插件动态切换的 ceiling）。
+   * 未设置 = 不管理（Provider 服务端默认）；`off` = 显式关闭。
+   */
+  thinkingLevel?: import('@octopi-agent/core/types.js').ThinkingLevel;
 }
 
 /**
@@ -1968,6 +1973,7 @@ export class SessionAwareRunner {
           : undefined,
         systemPrompt: runContext.systemPrompt,
         agentRevision: effectiveRunConfig.agentRevision,
+        thinkingLevel: effectiveRunConfig.thinkingLevel,
         // 交接式摘要素材（F8R-05）：每次装配现取活任务快照（attachSession 同对象）
         taskSnapshot: () => renderSessionTasksInjection(session.tasks ?? [], { includeGuidance: false }),
         toolRuntime: {

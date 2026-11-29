@@ -366,6 +366,15 @@
                             "contextWindow": {
                               "type": "number",
                               "exclusiveMinimum": 0
+                            },
+                            "thinking": {
+                              "type": "string",
+                              "enum": [
+                                "off",
+                                "low",
+                                "medium",
+                                "high"
+                              ]
                             }
                           },
                           "required": [
@@ -375,6 +384,15 @@
                         }
                       ]
                     }
+                  },
+                  "thinking": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "low",
+                      "medium",
+                      "high"
+                    ]
                   }
                 },
                 "required": [

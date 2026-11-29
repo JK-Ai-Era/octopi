@@ -319,6 +319,8 @@ export function ModelSettingsPanel() {
       name: preset.id,
       baseUrl: mode?.baseUrl ?? preset.baseUrl,
       api: mode?.api ?? preset.api,
+      // 插件路由透传（源数据 api|plugin 互斥，undefined 时保存走 api 分支）
+      plugin: mode?.plugin ?? preset.plugin,
       apiKey: (mode?.apiKeyEnvHint ?? preset.apiKeyEnvHint)
         ? `\${${mode?.apiKeyEnvHint ?? preset.apiKeyEnvHint}}`
         : '',

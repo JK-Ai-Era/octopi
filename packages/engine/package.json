@@ -1,6 +1,6 @@
 {
   "name": "@octopi-agent/engine",
-  "version": "0.136.26",
+  "version": "0.136.27",
   "description": "Octopi Engine — Harness product domains, library integrations, and embeddable Agent.run()",
   "type": "module",
   "license": "Apache-2.0",
@@ -34,6 +34,10 @@
     "./plugin-sdk/manifest": {
       "types": "./dist/harness/extension/plugin-ecosystem/plugins/manifest.d.ts",
       "import": "./dist/harness/extension/plugin-ecosystem/plugins/manifest.js"
+    },
+    "./plugin-sdk/openai-compat": {
+      "types": "./dist/integration/providers/openai-compat-provider.d.ts",
+      "import": "./dist/integration/providers/openai-compat-provider.js"
     },
     "./plugin-sdk": {
       "types": "./dist/harness/extension/plugin-ecosystem/plugins/index.d.ts",
@@ -76,7 +80,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "@octopi-agent/core": "0.136.26",
+    "@octopi-agent/core": "0.136.27",
     "@resvg/resvg-js": "^2.6.2",
     "ajv": "^8.20.0",
     "js-yaml": "^4.3.2",

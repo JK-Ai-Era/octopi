@@ -47,6 +47,20 @@ if (existsSync(subSrc)) {
   console.log(`[copy-engine-assets] subsystems: ${copied} asset(s) → ${subDist}`);
 }
 
+// factory plugins（仓库根 plugins/ → dist/plugins/，随包只读分发；loader 经 factoryPluginsRoot() 定位）
+const factorySrc = join(root, '..', '..', 'plugins');
+const factoryDist = join(root, 'dist', 'plugins');
+if (existsSync(factorySrc)) {
+  let copied = 0;
+  for (const file of await walk(factorySrc)) {
+    const dest = join(factoryDist, relative(factorySrc, file));
+    await mkdir(dirname(dest), { recursive: true });
+    await cp(file, dest);
+    copied += 1;
+  }
+  console.log(`[copy-engine-assets] factory plugins: ${copied} file(s) → ${factoryDist}`);
+}
+
 // security vendored wasm（tree-sitter-bash 语法，主解析引擎依赖）
 const vendorSrc = join(root, 'src', 'harness', 'governance', 'security', 'vendor');
 const vendorDist = join(root, 'dist', 'harness', 'governance', 'security', 'vendor');

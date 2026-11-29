@@ -25,6 +25,8 @@ export interface ModelConfig {
   contextWindow?: number;
   /** 回退模型列表（按优先级排序，由 resolveModelConfig 解析后的完整配置） */
   fallbackModels?: ModelConfig[];
+  /** 思考档位（Host policy；run 级默认值 + 插件动态切换 ceiling，见 arch/thinking-level.md） */
+  thinking?: import('@octopi-agent/core/types.js').ThinkingLevel;
 }
 
 /** Agent 定义（产品装配形状，非内核合同） */

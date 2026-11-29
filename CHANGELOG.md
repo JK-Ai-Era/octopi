@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.27 (2026-11-30)
+
+### feat(engine): wire thinkingLevel end to end — host policy, neutral reasoning contract, vendor dialects via provider plugins
+
+- 接线（`arch/thinking-level.md`）：`RunConfig.thinkingLevel`（run 契约入口）与 `agents[].model.thinking`（octopi.json 配置默认，经 gateway `run-assembly` 注入 `runConfigDefaults`）→ `runScope.thinkingLevel` → Harness Host policy → loop。修复「ThinkingLevel 内环完整、静态入口全断」的悬空面——此前 `runScope.thinkingLevel` 无任何调用方写入，只有插件 `before_iteration` transform 能切换思考档位，非插件部署永远无法请求 reasoning
+- **Host policy**（`StepUpdate.thinkingLevel` 注释指定的授权层，本次建立）：`runScope.thinkingLevel` 双职——首步播种为 loop 初始值，并作为 `beforeStep`（含插件 transform）动态切换的 ceiling：只能收紧，放宽钳回 ceiling；`undefined` = 不管理，`off` = 显式关闭。`clampThinkingLevel` 落 harness shared types
+- **中立契约**：`LLMMessage.reasoning`（与 `LLMResponse.reasoning` 对称）——loop 回退转换与 ContextEngine `buildLlmMessages` 两条链把 `metadata.reasoning` 送进请求面；chat（非流式）路径补捕获 `reasoning_content`（此前仅流式累积，`response.reasoning` 不对称）。built-in openai 适配器只认标准 OpenAI 形状（`reasoning_effort: low|medium|high`，off/undefined 不发送；vendor 值集不统一不强发参数），anthropic budget_tokens 映射不变
+- **各家 wire 方言由出厂 provider 插件承载**（`plugins/` 随 npm 包只读分发，加载面=出厂∪用户目录）：`plugins/deepseek`（DeepSeek 契约产品化——`plugin: "deepseek"` 零配置即得 thinking 档位带映射 low→low / medium→high / high→max、思考默认开启的显式 off 形状、`reasoning_content` 历史回传）与 `plugins/openai-compat`（通用形状调节：thinking 四模式含 `fragment` 多字段片段、`thinking.values.off`、`echoReasoning`、`reasoningField`、自定义 auth/extraHeaders/extraBody/path）。机制单源 `@octopi-agent/engine/plugin-sdk/openai-compat`（`integration/providers/openai-compat-provider.ts`），厂商插件只带预设不复制实现；`examples/plugins/openai-compat-dialect` 升格为出厂插件后移除。DeepSeek provider 预设（config-admin 生成器）展开产物即 `plugin: "deepseek"`——api|plugin 恰好其一贯穿预设表 / DTO / 向导 / 设置面板，从预设新建即得契约适配（手改旧配置不受影响）。Anthropic 标准形状已在 built-in（`anthropic.ts`）；anthropic 兼容变体插件与 OpenAI Responses API（built-in 第三标准适配器）记入 `arch/plugin-system-v1.md` 版图，等真实消费者
+- 已知边界（显式不静默）：anthropic extended-thinking 的 thinking block（含 signature）多轮流回传未实现，单独立项；loop 对 `prepareNextStep` 返回的 `StepUpdate.thinkingLevel` 静默忽略（现状不变，均记于 `arch/thinking-level.md` 遗留）
+- 测试：`tests/thinking-level.test.ts` 9 用例（clamp 序语义 / 标准形状映射与 off 语义 / `reasoning:false` 拒绝 / 播种 / ceiling 钳制与放行 / 历史 reasoning 入请求面）；`tests/plugin-provider.test.ts` 新增 4 用例（fragment 多字段 + 显式 off 配方 / fragment 未配置档位 fail-loud / deepseek 出厂预设零配置 wire / echoReasoning 回传与中立字段剥离）；`tests/config-admin.test.ts` 新增 deepseek 预设插件路由用例（api|plugin 恰好其一结构断言）；全量 6273 passed / 9 skipped，lint、五包 build、`arch/check-sync` 全绿
+
 ## v0.136.26 (2026-11-30)
 
 ### feat(engine): browser_act fill credential_ref — vault-sourced fills never enter tool args or results

@@ -395,13 +395,18 @@ export class OpenAIProvider implements ModelProvider {
     } else if (cap) {
       body.max_tokens = cap;
     }
-    // thinkingLevel → reasoning_effort（P5 参数映射）；off/undefined 不发送。
-    // 模型明确声明 reasoning:false 时拒绝显式思考请求；未声明不猜测，交服务端裁决
-    if (request.thinkingLevel !== undefined && request.thinkingLevel !== 'off') {
-      if (modelInfo?.reasoning === false) {
+    // thinkingLevel → wire 方言映射（arch/thinking-level.md）。
+    // 模型明确声明 reasoning:false 时拒绝显式思考请求；未声明不猜测，交服务端裁决。
+    if (request.thinkingLevel !== undefined) {
+      if (request.thinkingLevel !== 'off' && modelInfo?.reasoning === false) {
         throw new Error(`Model "${String(body.model)}" declares no reasoning support; cannot honor thinkingLevel "${request.thinkingLevel}"`);
       }
-      body.reasoning_effort = request.thinkingLevel;
+      if (request.thinkingLevel !== 'off') {
+        // 本 provider 只认标准 OpenAI 形状：`reasoning_effort: low|medium|high`，
+        // off/undefined 不发送（vendor 值集不统一，有的无 minimal）。各家 wire
+        // 方言由 openai-compat-dialect 插件承载，勿在此加厂商分支。
+        body.reasoning_effort = request.thinkingLevel;
+      }
     }
     if (request.tools && request.tools.length > 0) {
       // 兼容接口可能拒绝 maxLength 等未知 schema 关键字
@@ -440,7 +445,9 @@ export class OpenAIProvider implements ModelProvider {
       content,
     };
 
-    // assistant 消息：保留 tool_calls
+    // assistant 消息：保留 tool_calls。思考汇总（reasoning）不进 wire：
+    // 回传是各家方言（如 deepseek 的 reasoning_content），由 openai-compat-dialect
+    // 插件承载；标准 OpenAI 形状对未知字段是拒绝的。
     if (msg.role === 'assistant' && msg.tool_calls?.length) {
       clean.tool_calls = msg.tool_calls;
     }
@@ -500,6 +507,8 @@ export class OpenAIProvider implements ModelProvider {
 
     return {
       content: message.content ?? '',
+      // 与流式路径对称：reasoning_content / reasoning 两种方言字段都收（不进 content）
+      reasoning: message.reasoning_content ?? message.reasoning ?? undefined,
       toolCalls,
       usage: data.usage ? tokenUsageFromOpenAi(data.usage) : undefined,
       model: data.model ?? 'unknown',

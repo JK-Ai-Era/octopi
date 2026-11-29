@@ -2,8 +2,8 @@
  * P5a — Plugin Provider contributions.
  *
  * Covers: manifest↔register contract, createProviderFromConfig plugin routing,
- * built-in adapters' thinkingLevel mapping (deferred item), the real example
- * plugin (examples/plugins/openai-compat-dialect) over a real local HTTP server,
+ * built-in adapters' thinkingLevel mapping (deferred item), the factory
+ * plugins (dist/plugins: openai-compat, deepseek) over a real local HTTP server,
  * and the daemon-equivalent default path through Gateway.discoverPlugins().
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -21,7 +21,7 @@ import { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
 import { InMemorySessionStore } from '@octopi-agent/engine/integration/storage/memory.js';
 import type { AgentDefinition } from '@octopi-agent/engine/harness/shared/types/agent-definition.js';
 
-const EXAMPLE_PLUGINS_DIR = fileURLToPath(new URL('../examples/plugins', import.meta.url));
+const FACTORY_PLUGINS_DIR = fileURLToPath(new URL('../packages/engine/dist/plugins', import.meta.url));
 
 let root: string;
 const servers: Server[] = [];
@@ -295,19 +295,19 @@ describe('built-in adapters — thinkingLevel mapping', () => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// 4. 真实插件 examples/plugins/openai-compat-dialect（wire 级）
+// 4. 出厂插件 dist/plugins（openai-compat / deepseek，wire 级）
 // ─────────────────────────────────────────────────────────────
 
-describe('openai-compat-dialect example plugin (real wire)', () => {
-  async function loadDialect(url: string, options: Record<string, unknown>): Promise<ModelProvider> {
-    const manager = makeManager([EXAMPLE_PLUGINS_DIR], { 'openai-compat-dialect': { enabled: true } });
+describe('openai-compat factory plugin (real wire)', () => {
+  async function loadFactoryPlugin(pluginId: string, url: string, options: Record<string, unknown>): Promise<ModelProvider> {
+    const manager = makeManager([FACTORY_PLUGINS_DIR], { [pluginId]: { enabled: true } });
     await manager.discover();
-    expect(manager.getDiagnostics().find((d) => d.id === 'openai-compat-dialect')?.status).toBe('registered');
+    expect(manager.getDiagnostics().find((d) => d.id === pluginId)?.status).toBe('registered');
     return createProviderFromConfig(
       'gw',
       {
         baseUrl: url,
-        plugin: 'openai-compat',
+        plugin: pluginId,
         apiKey: 'SECRET-KEY',
         models: [{ id: 'kimi-k2', reasoning: true, maxTokens: 200 }],
         options,
@@ -315,6 +315,9 @@ describe('openai-compat-dialect example plugin (real wire)', () => {
       { resolvePluginProvider: (ref) => manager.resolveProviderFactory(ref) },
     );
   }
+
+  const loadDialect = (url: string, options: Record<string, unknown>): Promise<ModelProvider> =>
+    loadFactoryPlugin('openai-compat', url, options);
 
   it('chat: custom auth header, extra headers, extraBody under standard fields, thinking boolean, reasoningField', async () => {
     const { url, requests } = await mockServer((_req, res) => {
@@ -356,6 +359,88 @@ describe('openai-compat-dialect example plugin (real wire)', () => {
     await provider.chat({ ...req, thinkingLevel: 'off' });
     expect(requests[0].body.reasoning_effort).toBe('max');
     expect(requests[1].body.reasoning_effort).toBeUndefined();
+  });
+
+  it('thinking fragment mode: multi-field fragments and explicit off (DeepSeek recipe)', async () => {
+    const { url, requests } = await mockServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ model: 'm', choices: [{ message: { content: '' }, finish_reason: 'stop' }] }));
+    });
+    const provider = await loadDialect(url, {
+      thinking: {
+        mode: 'fragment',
+        values: {
+          off: { thinking: { type: 'disabled' } },
+          low: { thinking: { type: 'enabled' }, reasoning_effort: 'low' },
+          medium: { thinking: { type: 'enabled' }, reasoning_effort: 'high' },
+          high: { thinking: { type: 'enabled' }, reasoning_effort: 'max' },
+        },
+      },
+    });
+    await provider.chat({ ...req, thinkingLevel: 'off' });
+    await provider.chat({ ...req, thinkingLevel: 'high' });
+    await provider.chat({ ...req });
+    // DeepSeek 思考默认开：off 必须显式关（双字段：禁用开关 + 不发强度）
+    expect(requests[0].body.thinking).toEqual({ type: 'disabled' });
+    expect(requests[0].body.reasoning_effort).toBeUndefined();
+    // 档位带映射 low/high/max 是纯配置数据
+    expect(requests[1].body.thinking).toEqual({ type: 'enabled' });
+    expect(requests[1].body.reasoning_effort).toBe('max');
+    // 未请求档位 = 不管理：任何 thinking 字段都不发送
+    expect(requests[2].body.thinking).toBeUndefined();
+    expect(requests[2].body.reasoning_effort).toBeUndefined();
+  });
+
+  it('thinking fragment mode fails loud on an unconfigured non-off level', async () => {
+    const { url } = await mockServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ model: 'm', choices: [{ message: { content: '' }, finish_reason: 'stop' }] }));
+    });
+    const provider = await loadDialect(url, {
+      thinking: { mode: 'fragment', values: { high: { thinking: { type: 'enabled' } } } },
+    });
+    await expect(provider.chat({ ...req, thinkingLevel: 'low' })).rejects.toThrow(/values\.low is required in fragment mode/);
+  });
+
+  it('deepseek factory plugin: preset wire (effort band, explicit off, echo) with zero options', async () => {
+    const { url, requests } = await mockServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ model: 'm', choices: [{ message: { content: '' }, finish_reason: 'stop' }] }));
+    });
+    const provider = await loadFactoryPlugin('deepseek', url, {});
+    await provider.chat({ ...req, thinkingLevel: 'off' });
+    await provider.chat({ ...req, thinkingLevel: 'medium' });
+    await provider.chat({
+      messages: [{ role: 'assistant', content: 'hi', reasoning: 'why', tool_calls: undefined }],
+    });
+    // DeepSeek 思考默认开：off 显式关；档位带映射 medium→high
+    expect(requests[0].body.thinking).toEqual({ type: 'disabled' });
+    expect(requests[1].body.thinking).toEqual({ type: 'enabled' });
+    expect(requests[1].body.reasoning_effort).toBe('high');
+    // reasoning_content 历史回传默认开
+    expect((requests[2].body.messages as Array<Record<string, unknown>>)[0]).toMatchObject({ reasoning_content: 'why' });
+  });
+
+  it('echoReasoning: assistant reasoning echoes under reasoningField; neutral field never travels', async () => {
+    const { url, requests } = await mockServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ model: 'm', choices: [{ message: { content: '' }, finish_reason: 'stop' }] }));
+    });
+    const assistantHistory: LLMRequest = {
+      messages: [{ role: 'assistant', content: 'hi', reasoning: 'why', tool_calls: undefined }],
+    };
+    const withEcho = await loadDialect(url, { echoReasoning: true });
+    await withEcho.chat(assistantHistory);
+    const echoed = (requests[0].body.messages as Array<Record<string, unknown>>)[0];
+    expect(echoed).toMatchObject({ reasoning_content: 'why' });
+    expect(echoed).not.toHaveProperty('reasoning');
+
+    const withoutEcho = await loadDialect(url, {});
+    await withoutEcho.chat(assistantHistory);
+    // 回传关闭时中立字段直接剥离，不得以自己的名字上 wire
+    const stripped = (requests[1].body.messages as Array<Record<string, unknown>>)[0];
+    expect(stripped).not.toHaveProperty('reasoning_content');
+    expect(stripped).not.toHaveProperty('reasoning');
   });
 
   it('stream: content/reasoning/tool_call/done chunks with usage over SSE', async () => {
@@ -410,7 +495,7 @@ describe('openai-compat-dialect example plugin (real wire)', () => {
   });
 
   it('rejects unknown options at factory time (fail loud)', async () => {
-    const manager = makeManager([EXAMPLE_PLUGINS_DIR], { 'openai-compat-dialect': { enabled: true } });
+    const manager = makeManager([FACTORY_PLUGINS_DIR], { 'openai-compat': { enabled: true } });
     await manager.discover();
     await expect(
       createProviderFromConfig(
@@ -427,7 +512,7 @@ describe('openai-compat-dialect example plugin (real wire)', () => {
   });
 
   it('options validation rejects wrong shapes at factory time (m7)', async () => {
-    const manager = makeManager([EXAMPLE_PLUGINS_DIR], { 'openai-compat-dialect': { enabled: true } });
+    const manager = makeManager([FACTORY_PLUGINS_DIR], { 'openai-compat': { enabled: true } });
     await manager.discover();
     const build = (options: Record<string, unknown>) =>
       createProviderFromConfig(
@@ -542,8 +627,8 @@ describe('Gateway discover + factory resolution + registerProvider wiring', () =
         agents: [agent],
         knowledge: { service: { manageLocal: false } },
         plugins: {
-          loadPaths: [EXAMPLE_PLUGINS_DIR],
-          entries: { 'openai-compat-dialect': { enabled: true } },
+          loadPaths: [FACTORY_PLUGINS_DIR],
+          entries: { 'openai-compat': { enabled: true } },
         },
       },
       new InMemorySessionStore(),

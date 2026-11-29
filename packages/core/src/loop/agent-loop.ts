@@ -341,7 +341,8 @@ export async function* agentLoop(
       content: response.content,
       toolCalls: response.toolCalls,
       timestamp: Date.now(),
-      // 思考过程仅落 metadata 供回放折叠展示；不进 content，不回灌 LLM
+      // 思考过程落 metadata 供回放折叠展示与方言回传；不进 content。
+      // 是否回灌 LLM 上下文由 Provider 按方言决定（DeepSeek 带 tools 时要求回传）。
       ...(response.reasoning ? { metadata: { reasoning: response.reasoning } } : {}),
     };
     currentContext.messages.push(assistantMessage);
@@ -952,10 +953,14 @@ function normalizeMessagesForLlm(messages: import('../core/types.js').Message[])
     if (m.role === 'assistant') {
       const hasToolCalls = Boolean(m.toolCalls && m.toolCalls.length > 0);
       const hasContent = typeof m.content === 'string' && m.content.length > 0;
+      // 思考汇总按方言回传（DeepSeek 带 tools 的请求是硬性契约）；是否上线由 Provider 决定
+      const reasoning =
+        typeof m.metadata?.reasoning === 'string' && m.metadata.reasoning ? m.metadata.reasoning : undefined;
       if (hasToolCalls) {
         out.push({
           role: 'assistant',
           content: hasContent && typeof m.content === 'string' ? m.content : null,
+          ...(reasoning ? { reasoning } : {}),
           tool_calls: m.toolCalls!.map((tc) => ({
             id: tc.id,
             type: 'function' as const,
@@ -973,6 +978,7 @@ function normalizeMessagesForLlm(messages: import('../core/types.js').Message[])
       out.push({
         role: 'assistant',
         content: m.content as LLMMessage['content'],
+        ...(reasoning ? { reasoning } : {}),
       });
       continue;
     }

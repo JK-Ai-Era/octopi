@@ -51,8 +51,10 @@ export interface ProviderAccessMode {
   label: string;
   /** 展示名本地化（缺省回落 label） */
   labels?: import('./i18n.js').LocalizedText;
-  /** API 协议（该接入方式下实际可用的协议） */
-  api: 'openai-completions' | 'anthropic-messages';
+  /** API 协议；与 `plugin` 恰好其一（内置协议 vs 插件 Provider 贡献 id，同 ModelProviderConfigSchema 闸） */
+  api?: 'openai-completions' | 'anthropic-messages';
+  /** 插件 Provider 贡献 id（manifest contributes.providers）；与 `api` 恰好其一 */
+  plugin?: string;
   /** baseUrl（逐字，含路径） */
   baseUrl: string;
   /** 建议的 apiKey 环境变量名（缺省回落顶层） */
@@ -75,8 +77,10 @@ export interface ProviderPreset {
   label: string;
   /** 展示名本地化（缺省回落 label；品牌名常两语同形） */
   labels?: import('./i18n.js').LocalizedText;
-  /** API 协议 */
-  api: 'openai-completions' | 'anthropic-messages';
+  /** API 协议；与 `plugin` 恰好其一（内置协议 vs 插件 Provider 贡献 id，同 ModelProviderConfigSchema 闸） */
+  api?: 'openai-completions' | 'anthropic-messages';
+  /** 插件 Provider 贡献 id（manifest contributes.providers）；与 `api` 恰好其一 */
+  plugin?: string;
   /** 默认 baseUrl */
   baseUrl: string;
   /** 建议的 apiKey 环境变量名（表单提示用，非绑定） */
@@ -423,7 +427,7 @@ export const BUILTIN_MODEL_PRESETS: readonly ProviderPreset[] = [
   {
     id: 'deepseek',
     label: 'DeepSeek',
-    api: 'openai-completions',
+    plugin: 'deepseek',
     baseUrl: 'https://api.deepseek.com',
     apiKeyEnvHint: 'DEEPSEEK_API_KEY',
     keyHints: {
@@ -1217,7 +1221,7 @@ export function listProviderAccessModes(preset: ProviderPreset): readonly Provid
     id: 'standard',
     label: '标准 API（按量计费）',
     labels: { en: 'Standard API (pay-as-you-go)' },
-    api: preset.api,
+    ...(preset.plugin !== undefined ? { plugin: preset.plugin } : { api: preset.api }),
     baseUrl: preset.baseUrl,
     apiKeyEnvHint: preset.apiKeyEnvHint,
     ...(preset.keyHints ? { keyHints: preset.keyHints } : {}),
@@ -1263,7 +1267,8 @@ export function resolvePresetMode(
   modeId = 'standard',
 ): {
   mode: ProviderAccessMode;
-  api: ProviderPreset['api'];
+  api?: ProviderPreset['api'];
+  plugin?: string;
   baseUrl: string;
   apiKeyEnvHint: string;
   keyHints?: import('./i18n.js').LocalizedText;
@@ -1275,7 +1280,7 @@ export function resolvePresetMode(
   if (!mode) throw new Error(`unknown access mode for preset ${preset.id}: ${modeId}`);
   return {
     mode,
-    api: mode.api,
+    ...(mode.plugin !== undefined ? { plugin: mode.plugin } : { api: mode.api }),
     baseUrl: mode.baseUrl,
     apiKeyEnvHint: mode.apiKeyEnvHint ?? preset.apiKeyEnvHint,
     ...(mode.keyHints ?? preset.keyHints ? { keyHints: mode.keyHints ?? preset.keyHints } : {}),
@@ -1321,7 +1326,8 @@ export function expandProviderPreset(
   return {
     baseUrl: resolved.baseUrl,
     apiKey: apiKeyDefault,
-    api: resolved.api,
+    // api | plugin 恰好其一（schema superRefine 同闸）；插件路由时不输出 api
+    ...(resolved.plugin !== undefined ? { plugin: resolved.plugin } : { api: resolved.api }),
     models: preset.custom ? [] : resolved.models.map((m) => ({ ...m })),
     ...overrides,
   };
