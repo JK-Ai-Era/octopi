@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.25 (2026-11-29)
+
+### docs: correct six inaccurate README claims (EN + zh)
+
+- 主张审计（GTM §5.1 A–F）落地修正，中英同改：①工具环检测不再借用「Rabin–Karp」算法名，改述为稳定内容哈希指纹（实际 `sha256(stableStringify(params)).digest('hex').slice(0,16)`，`harness/run/concurrency/tool-loop-detection-core.ts` → `digestStable`）；②「Six degradation strategies」改七种预定义降级（`degradation.ts` 实际七种：curl|sh 落盘、内联代码落盘、安全删除、安全 force push、sudo 安装、安全 chmod、安全重定向）；③Client Tools 清单剔除零实现的 `mic_listen`/`voice_play`（全仓 `*.ts` 零命中）；④Shell 解析改述为主引擎 tree-sitter + 四层字符串解析器为降级防线（`shell-parser-treesitter.ts` / `shell-parser-fallback.ts`）；⑤「两层 TaskSupervisor」旧名改正为 RunGuard；⑥出厂子系统四件改五件（补 `planning-judge`，语义裁判，经 events 桥启用，`dist/subsystems` 实证出厂）
+- `docs/domains.yaml`：「横切能力（2）」标题计数勘正为 3（与 `capability_count: 3` 及清单一致）
+- 依据：官网仓 `docs/octopi-gtm-plan-2026-11.md` §5.1 主张审计（2026-11-29 全量重核）
+
 ## v0.136.24 (2026-11-29)
 
 ### fix(engine): export createFileDeleteTool from the package root

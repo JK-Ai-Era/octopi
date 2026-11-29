@@ -321,9 +321,9 @@ Information ──蒸馏──► Memory ──织网──► Cognition ──�
 ### 4. 权力的治理——安全与效应是原语
 
 - **两层安全**：规则引擎永远在线、**没有任何 bypass 选项**（守卫契约里根本不存在 `skip`/`disable`），外加可选的 LLM 安全智能体处理语义边缘。
-- **五层守卫**——输入、输出、工具调用、工具输出、行为。Shell 解析深达四层（引号感知拆分 → 命令识别 → 重定向解析 → wrapper 识别）：`rm -rf /` 是 `critical`，`rm -rf ./dist` 是 `low`。确定性注入模式（`$(...)`、反引号、`| bash`）在边界上直接剪断。
-- **六种降级策略**，不是一刀切：替换命令、收紧范围、要求确认、加护栏、拒绝、移交安全智能体。
-- **Client Tools——设备是受治理的一等工具。** 客户端能力（`photo_capture`、`html_ui`、`mic_listen`、`voice_play`、`location_watch`……）注册为模型可调用的普通 tool——但敏感设备必须显式声明 `purpose` 并获得同意（`none / prompt / strict` 三档）。红线：禁静默采集、禁伪造同意、禁空成功、禁大字节进上下文。身份是四根正交轴——Principal · ClientInstance · Agent · Run——设备属于*人*，不属于 agent。
+- **五层守卫**——输入、输出、工具调用、工具输出、行为。Shell 解析以 tree-sitter 为主引擎，另保留四层字符串解析器作降级防线（引号感知拆分 → 命令识别 → 重定向解析 → wrapper 识别）：`rm -rf /` 是 `critical`，`rm -rf ./dist` 是 `low`。确定性注入模式（`$(...)`、反引号、`| bash`）在边界上直接剪断。
+- **七种预定义降级策略**，不是一刀切：`curl | sh` → 先落盘、内联代码 → 脚本文件、安全删除、安全 force push、sudo 安装、安全 chmod、安全重定向——可测试、可审计、不可被 LLM 操控。
+- **Client Tools——设备是受治理的一等工具。** 客户端能力（`photo_capture`、`html_ui`、`location_watch`……）注册为模型可调用的普通 tool——但敏感设备必须显式声明 `purpose` 并获得同意（`none / prompt / strict` 三档）。红线：禁静默采集、禁伪造同意、禁空成功、禁大字节进上下文。身份是四根正交轴——Principal · ClientInstance · Agent · Run——设备属于*人*，不属于 agent。
 - **检索到的知识按"资料"包装，不按"指令"**——grounding 块标注为不可信参考内容，审计保留全文。检索投毒在包装层就被拆掉引信。
 
 ### 5. 运行的工程学——可靠性与激活
@@ -331,9 +331,9 @@ Information ──蒸馏──► Memory ──织网──► Cognition ──�
 - **预算 ⊥ 守卫，这是设计判断。** 资源上限不是行为异常。账本**只记录、永不杀进程**；策略是部署方 opt-in；控制优雅降级：`observe → warn → compact → wrap-up → stop`。引擎不会因为 token 名义和就腰斩一个健康的多工具任务——这个 bug 真的杀过运行（31 轮被虚幻的"2M tokens"拦腰斩断），重构后它在结构上不可能再发生。
 - **Cache-aware 计量**——`inputUncached / inputCached / inputCacheWrite` 是一等物理量；禁止用减法编造 cache。
 - **失败的分类学**——Spin · Thrash · Drift · Stall · Blowup · Burn——配恢复升级阶梯：`inject_hint → 更硬的 hint → 截断 → 停止`。同一失败形态连续三次恢复无效，运行必停。
-- **可靠性工具箱**：planning-only 重试、空响应重试、No-op 检测、工具循环检测（Rabin–Karp 指纹）、熔断器、两层 TaskSupervisor（规则检测 → LLM 审查）。
+- **可靠性工具箱**：planning-only 重试、空响应重试、No-op 检测、工具循环检测（稳定内容哈希指纹）、熔断器、两层 RunGuard（规则检测 → LLM 审查）。
 - **激活——刺激变成受监督的运行。** 定时、事件、升级、agent 信号、webhook 被*编译*成运行（Trigger → Dispatch → Coalesce），带去重和唯一会话互斥——没有第二个执行队列。两次用户消息之间，事情会*发生*。
-- **自主子系统**，五维模型——`Sense + Think + Act + Signal + Boundary`——声明式目录（`SUBSYSTEM.md` + `config.yaml` + `handler.ts`）。出厂四个：`memory-steward`、`wisdom-steward`、`cognition-steward`、`safety-guard`。steward 们就是基质越长越大还保持干净的原因。
+- **自主子系统**，五维模型——`Sense + Think + Act + Signal + Boundary`——声明式目录（`SUBSYSTEM.md` + `config.yaml` + `handler.ts`）。出厂五个：`memory-steward`、`wisdom-steward`、`cognition-steward`、`safety-guard`、`planning-judge`（语义裁判，经 events 桥启用）。steward 们就是基质越长越大还保持干净的原因。
 
 ---
 

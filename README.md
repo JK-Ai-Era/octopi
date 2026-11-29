@@ -439,15 +439,17 @@ owned, budgeted pipeline**:
   option** (there is no `skip`/`disable` in the guard contract), plus an
   optional LLM safety agent for semantic edge cases.
 - **Five guards** — input, output, tool call, tool output, behavior. Shell
-  parsing is four layers deep (quote-aware splitting → command recognition →
-  redirection parsing → wrapper recognition): `rm -rf /` is `critical`,
+  parsing runs on tree-sitter, with a four-layer string parser kept as the
+  fallback (quote-aware splitting → command recognition → redirection parsing
+  → wrapper recognition): `rm -rf /` is `critical`,
   `rm -rf ./dist` is `low`. Deterministic injection patterns (`$(...)`,
   backticks, `| bash`) are cut at the boundary.
-- **Six degradation strategies**, not one blunt rejection: substitute command,
-  restrict scope, require confirmation, add guardrails, reject, defer to safety
-  agent.
+- **Seven predefined degradation strategies**, not one blunt rejection:
+  `curl | sh` → save to disk, inline code → script file, safe delete, safe
+  force push, sudo install, safe chmod, safe redirect — each testable,
+  auditable, and impossible for the LLM to manipulate.
 - **Client Tools — devices as governed first-class tools.** Client capabilities
-  (`photo_capture`, `html_ui`, `mic_listen`, `voice_play`, `location_watch`, …)
+  (`photo_capture`, `html_ui`, `location_watch`, …)
   register as tools the model can call like any other — but sensitive devices
   require an explicit `purpose` and consent (`none / prompt / strict`). Red
   lines: no silent collection, no forged consent, no empty success, no raw bulk
@@ -472,16 +474,17 @@ owned, budgeted pipeline**:
   with a recovery escalation ladder: `inject_hint → stronger hint → truncate →
   stop`. Three consecutive recoveries of the same failure kind end the run.
 - **The reliability toolbox**: planning-only retry, empty-response retry, no-op
-  detection, tool-loop detection (Rabin–Karp fingerprinting), circuit breakers,
-  and a two-layer TaskSupervisor (rule detection → LLM review).
+  detection, tool-loop detection (stable content-hash call fingerprints), circuit
+  breakers, and a two-layer RunGuard (rule detection → LLM review).
 - **Activation — stimuli become supervised runs.** Schedules, events,
   escalations, agent signals and webhooks are *compiled* into runs
   (Trigger → Dispatch → Coalesce) with de-duplication and a single session
   mutex — no second execution queue. Between two user messages, things happen.
 - **Autonomous subsystems** with a five-dimension model —
   `Sense + Think + Act + Signal + Boundary` — declared as directories
-  (`SUBSYSTEM.md` + `config.yaml` + `handler.ts`). Four ship in the box:
-  `memory-steward`, `wisdom-steward`, `cognition-steward`, `safety-guard`.
+  (`SUBSYSTEM.md` + `config.yaml` + `handler.ts`). Five ship in the box:
+  `memory-steward`, `wisdom-steward`, `cognition-steward`, `safety-guard`, and
+  `planning-judge` (the semantic judge, activated through the events bridge).
   The stewards are how the substrate stays clean as it grows.
 
 ---
