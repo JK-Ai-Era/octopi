@@ -6,6 +6,13 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.23 (2026-11-29)
+
+### fix(engine): export createFileSearchTool from the public barrels
+
+- 包根与 `harness` 桶此前只导出 `createFileReadTool`/`createFileListTool`，`createFileSearchTool` 只在 `tools/index.ts` 可达——外部宿主想搭只读沙箱（read/list/search 三件套）只能 `getBuiltinTools()` 全量再过滤，与 read/list 的直导口径不对称（官网 repo 工具面迁移时暴露）；现两桶补直达导出，源自定义模块 `tools/file-search.js`
+- 测试：`tests/harness/tool-factory-exports.test.ts` 钉住导出面契约——具名导入即编译期锚，导出被删测试即红
+
 ## v0.136.22 (2026-11-29)
 
 ### fix(engine): budget config entry fail-loud; stop default clobber

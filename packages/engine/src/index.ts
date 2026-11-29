@@ -248,6 +248,7 @@ export type {
   ClientToolRouteDecision,
 } from './harness/extension/plugin-ecosystem/client-tools/index.js';
 export { getBuiltinTools, createShellTool, createFileReadTool, createFileWriteTool, createFileListTool } from './harness/extension/plugin-ecosystem/tools/builtin.js';
+export { createFileSearchTool } from './harness/extension/plugin-ecosystem/tools/file-search.js';
 export { createToolSet } from './harness/extension/plugin-ecosystem/tools/tool-set.js';
 export { readGitStatusSnapshot, parsePorcelainV2 } from './harness/extension/plugin-ecosystem/tools/git-status-snapshot.js';
 export type {

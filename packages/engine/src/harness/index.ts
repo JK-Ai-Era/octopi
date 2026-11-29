@@ -187,6 +187,7 @@ export { validateManifest, parseManifest, validatePluginConfig, PLUGIN_API_VERSI
 export type { PluginManifest, PluginContributions, PluginHookName, PluginSessionOpName } from './extension/plugin-ecosystem/plugins/manifest.js';
 export { DefaultToolBus } from './extension/plugin-ecosystem/tools/tool-bus.js';
 export { getBuiltinTools, createShellTool, createFileReadTool, createFileWriteTool, createFileDeleteTool, createFileListTool } from './extension/plugin-ecosystem/tools/builtin.js';
+export { createFileSearchTool } from './extension/plugin-ecosystem/tools/file-search.js';
 export { readGitStatusSnapshot, parsePorcelainV2 } from './extension/plugin-ecosystem/tools/git-status-snapshot.js';
 export type {
   GitStatusSnapshot,
