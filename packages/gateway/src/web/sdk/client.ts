@@ -129,6 +129,8 @@ export interface ModelCatalogItem {
   model: string;
   /** thinkingLevel 档位可表达集（[] = 明确不支持；缺省 = 不管理/未知） */
   thinkingLevels?: Array<'off' | 'low' | 'medium' | 'high'>;
+  /** true = provider 经适配插件路由（档位映射受契约保证，可暴露全档）；缺省 = 标准协议（UI 只给开/关） */
+  thinkingAdapted?: boolean;
   /** 未配置时为 null */
   contextWindow: number | null;
   maxOutputTokens?: number;

@@ -254,6 +254,8 @@ export interface ModelCatalogItem {
   reasoning?: boolean;
   /** thinkingLevel 档位可表达集（[] = 明确不支持；缺省 = 不管理/未知） */
   thinkingLevels?: Array<'off' | 'low' | 'medium' | 'high'>;
+  /** true = provider 经适配插件路由（档位映射受契约保证，可暴露全档）；缺省 = 标准协议（UI 只给开/关） */
+  thinkingAdapted?: boolean;
   input?: Array<'text' | 'image' | 'audio' | 'video'>;
   known: boolean;
   source: string;
@@ -300,7 +302,7 @@ function toCatalogItem(e: {
   input?: Array<'text' | 'image' | 'audio' | 'video'>;
   known: boolean;
   source: string;
-}): ModelCatalogItem {
+}, thinkingAdapted?: boolean): ModelCatalogItem {
   return {
     id: e.id,
     provider: e.provider,
@@ -309,6 +311,7 @@ function toCatalogItem(e: {
     maxOutputTokens: e.maxOutputTokens,
     reasoning: e.reasoning,
     ...(e.thinkingLevels === undefined ? {} : { thinkingLevels: e.thinkingLevels }),
+    ...(thinkingAdapted ? { thinkingAdapted: true } : {}),
     input: e.input,
     known: e.known,
     source: e.source,
@@ -3204,6 +3207,16 @@ export class Gateway {
     return this.pluginManager.resolveProviderFactory(ref);
   }
 
+  /**
+   * provider 是否经适配插件路由（models.providers[].plugin 非空）。
+   *
+   * @param providerName - provider 配置名
+   * @returns true = 档位映射受插件契约保证
+   */
+  private isPluginProvider(providerName: string): boolean {
+    return this.config.modelProviders?.[providerName]?.plugin !== undefined;
+  }
+
   /** 插件 Channel 工厂解析（channels[].plugin → 命名贡献）。 */
   resolvePluginChannelFactory(ref: string): PluginChannelRecord | undefined {
     return this.pluginManager.resolveChannelFactory(ref);
@@ -3840,7 +3853,7 @@ export class Gateway {
         providers: this.providers,
         explicit,
       });
-      return toCatalogItem(e);
+      return toCatalogItem(e, this.isPluginProvider(providerName));
     };
 
     for (const [providerName, provider] of this.providers) {
@@ -3934,7 +3947,7 @@ export class Gateway {
           }
         : undefined,
     });
-    return toCatalogItem(e);
+    return toCatalogItem(e, this.isPluginProvider(providerName));
   }
 
   /**

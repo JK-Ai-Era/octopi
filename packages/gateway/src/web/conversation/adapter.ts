@@ -405,6 +405,11 @@ export class ConversationAdapter {
       // ── Stream fallback：流失败/空流 → 同步 chat ──
       case 'stream.fallback_to_sync': {
         const reason = String((event.data as { reason?: string } | undefined)?.reason ?? 'stream_error');
+        // 两种成因措辞分开：empty_stream 是「流正常结束但无正文」，不是中断——
+        // 混用「中断」会把排查引向传输层（误导过一次，勿合并回来）
+        const detail = reason === 'empty_stream'
+          ? '流式响应未包含正文，已切换为同步获取'
+          : `流式响应中断，已切换为同步获取（${reason}）`;
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
@@ -412,7 +417,7 @@ export class ConversationAdapter {
           sessionId,
           source: 'runtime',
           kind: 'warning',
-          message: `流式响应中断，已切换为同步获取（${reason}）`,
+          message: detail,
         };
         items = [...items, notice];
         changed = true;

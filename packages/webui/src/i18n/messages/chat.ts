@@ -173,9 +173,11 @@ export const zh = {
   // 消息级思考档位
   'chatWorkspace.thinkingAria': '思考档位（本条消息）',
   'chatWorkspace.thinkingTitle': '思考档位：只作用于之后发出的这条消息，不改 Agent 默认；实际效果因提供商而异',
+  'chatWorkspace.thinkingTitleBinary': '思考档位：只作用于之后发出的这条消息；标准协议仅提供开/关，实际深度由提供商决定',
   'chatWorkspace.thinkingUnsupported': '该模型不支持思考',
   'chatWorkspace.thinkingDefault': '思考:默认',
   'chatWorkspace.thinkingOff': '思考:关',
+  'chatWorkspace.thinkingOn': '思考:开',
   'chatWorkspace.thinkingLow': '思考:低',
   'chatWorkspace.thinkingMedium': '思考:中',
   'chatWorkspace.thinkingHigh': '思考:高',
@@ -374,9 +376,11 @@ export const en: Record<keyof typeof zh, string> = {
   // Per-message thinking level
   'chatWorkspace.thinkingAria': 'Thinking level (this message)',
   'chatWorkspace.thinkingTitle': 'Thinking level: applies only to the next message you send, not the agent default; actual effect varies by provider',
+  'chatWorkspace.thinkingTitleBinary': 'Thinking level: applies only to the next message you send; standard protocol offers on/off only, actual depth is decided by the provider',
   'chatWorkspace.thinkingUnsupported': 'This model does not support thinking',
   'chatWorkspace.thinkingDefault': 'Thinking: default',
   'chatWorkspace.thinkingOff': 'Thinking: off',
+  'chatWorkspace.thinkingOn': 'Thinking: on',
   'chatWorkspace.thinkingLow': 'Thinking: low',
   'chatWorkspace.thinkingMedium': 'Thinking: medium',
   'chatWorkspace.thinkingHigh': 'Thinking: high',

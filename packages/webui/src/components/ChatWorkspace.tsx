@@ -1703,20 +1703,26 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     ? (sessionModel?.modelId ?? sessionModel?.defaultModelId ?? agentDefaultModelId)
     : (selectedModelId || agentDefaultModelId);
 
-  // 思考能力快照（引擎同源）：reasoning=false 或 thinkingLevels=[] = 不支持；thinkingLevels 缺省 = 未知（不裁剪）
+  // 思考控件三态（能力面驱动）：
+  // - 模型未声明 reasoning（!== true）→ 隐藏（未声明不猜测）
+  // - 标准协议（无适配插件）→ 二态 默认/关/开（档深值集随厂商，不给虚假档位承诺；开 = wire medium，深度交提供商）
+  // - 适配插件（thinkingAdapted）→ 全档 默认/关/低/中/高，缺档灰置（wire 映射契约保证）
   const thinkingCap = modelCatalog.models.find(m => m.id === effectiveModelId)
     ?? (sessionModel?.resolved?.id === effectiveModelId ? sessionModel.resolved : undefined);
-  const thinkingUnsupported = thinkingCap?.reasoning === false || thinkingCap?.thinkingLevels?.length === 0;
+  const thinkingHidden = thinkingCap?.reasoning !== true;
+  const thinkingAdapted = thinkingCap?.thinkingAdapted === true;
+  const thinkingOptions = thinkingAdapted
+    ? THINKING_LEVEL_OPTIONS
+    : THINKING_LEVEL_OPTIONS.filter(o => o.value === 'default' || o.value === 'off' || o.value === 'medium');
   const thinkingLevelAllowed = (v: string): boolean => {
-    if (v === 'default' || thinkingUnsupported) return v === 'default';
+    if (v === 'default') return true;
+    if (thinkingHidden) return false;
+    if (!thinkingAdapted) return v === 'off' || v === 'medium';
     return thinkingCap?.thinkingLevels === undefined
       || (thinkingCap.thinkingLevels as string[]).includes(v);
   };
-  const thinkingSelectTitle = thinkingUnsupported
-    ? t('chatWorkspace.thinkingUnsupported')
-    : t('chatWorkspace.thinkingTitle');
 
-  // 换模型后当前档若不在新模型能力集内 → 回默认（不发送必炸的档）
+  // 换模型后当前档不适用（隐藏/二态/灰档）→ 回默认（不发送必炸或误导的档）
   useEffect(() => {
     setThinkingLevel(prev => (thinkingLevelAllowed(prev) ? prev : 'default'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2480,7 +2486,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     const sendScope = draftScopeRef.current.sessionId;
     try {
       await store.sendMessage(text, {
-        ...(thinkingLevel !== 'default' && !thinkingUnsupported ? { thinkingLevel } : {}),
+        ...(thinkingLevel !== 'default' && !thinkingHidden ? { thinkingLevel } : {}),
         attachmentIds,
       });
       // 发送期间用户可能切走：清空只作用于发起会话，不碰当前会话的草稿与待发附件
@@ -3462,21 +3468,23 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
                     </option>
                   ))}
                 </select>
-                {/* 消息级思考档位：五态（默认=不覆盖）；灰档 = 已知 wire 不可表达（跑必炸），禁选 */}
-                <select
-                  aria-label={t('chatWorkspace.thinkingAria')}
-                  className="model-select thinking-select"
-                  value={thinkingLevel}
-                  onChange={(e) => setThinkingLevel(e.target.value as 'default' | 'off' | 'low' | 'medium' | 'high')}
-                  disabled={connection !== 'connected' || !agentId || thinkingUnsupported}
-                  title={thinkingSelectTitle}
-                >
-                  {THINKING_LEVEL_OPTIONS.map(o => (
-                    <option key={o.value} value={o.value} disabled={!thinkingLevelAllowed(o.value)}>
-                      {t(o.key)}
-                    </option>
-                  ))}
-                </select>
+                {/* 消息级思考档位（默认=不覆盖）；形态三态：未声明 reasoning 隐藏 / 标准协议二态 / 插件适配全档 */}
+                {!thinkingHidden && (
+                  <select
+                    aria-label={t('chatWorkspace.thinkingAria')}
+                    className="model-select thinking-select"
+                    value={thinkingLevel}
+                    onChange={(e) => setThinkingLevel(e.target.value as 'default' | 'off' | 'low' | 'medium' | 'high')}
+                    disabled={connection !== 'connected' || !agentId}
+                    title={thinkingAdapted ? t('chatWorkspace.thinkingTitle') : t('chatWorkspace.thinkingTitleBinary')}
+                  >
+                    {thinkingOptions.map(o => (
+                      <option key={o.value} value={o.value} disabled={!thinkingLevelAllowed(o.value)}>
+                        {o.value === 'medium' && !thinkingAdapted ? t('chatWorkspace.thinkingOn') : t(o.key)}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   className="btn-primary small"
                   onClick={() => void sendMessage()}

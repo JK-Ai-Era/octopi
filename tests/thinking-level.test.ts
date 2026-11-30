@@ -275,3 +275,37 @@ describe('catalog thinkingLevels 合成（resolver）', () => {
     expect(entry3.thinkingLevels).toBeUndefined();
   });
 });
+
+describe('AnthropicProvider thinking 映射（标准 Anthropic 形状）', () => {
+  it('off 发显式 {type:disabled}——默认思考的端点上不发参数关不掉（mimo 实测）', async () => {
+    const { AnthropicProvider } = await import('@octopi-agent/engine/integration/providers/anthropic.js');
+    const p = new AnthropicProvider({ apiKey: 'k', models: [{ name: 'thinker', reasoning: true }] });
+    expect(p.wireBodyFor({ messages: [], thinkingLevel: 'off', maxTokens: 4096 }, 'chat'))
+      .toMatchObject({ thinking: { type: 'disabled' } });
+  });
+
+  it('off 的显式关闭仅发给声明 reasoning 的模型；reasoning:false / 未声明 / undefined 均不发', async () => {
+    const { AnthropicProvider } = await import('@octopi-agent/engine/integration/providers/anthropic.js');
+    // 未声明 reasoning：端点可能不认 thinking 参数，不发（未声明不猜测）
+    const unknown = new AnthropicProvider({ apiKey: 'k', models: ['m'] });
+    expect(unknown.wireBodyFor({ messages: [], thinkingLevel: 'off', maxTokens: 4096 }, 'chat'))
+      .not.toHaveProperty('thinking');
+    // 不管理（undefined）= 不发
+    expect(unknown.wireBodyFor({ messages: [], maxTokens: 4096 }, 'chat')).not.toHaveProperty('thinking');
+    // reasoning:false：off 不发；非 off 档 fail-loud
+    const plain = new AnthropicProvider({ apiKey: 'k', models: [{ name: 'plain', reasoning: false }] });
+    expect(plain.wireBodyFor({ messages: [], thinkingLevel: 'off', maxTokens: 4096 }, 'chat'))
+      .not.toHaveProperty('thinking');
+    expect(() => plain.wireBodyFor({ messages: [], thinkingLevel: 'low', maxTokens: 4096 }, 'chat'))
+      .toThrow(/no reasoning support/);
+  });
+
+  it('档位发 enabled+budget_tokens（适配器预算映射）', async () => {
+    const { AnthropicProvider } = await import('@octopi-agent/engine/integration/providers/anthropic.js');
+    const p = new AnthropicProvider({ apiKey: 'k', models: [{ name: 'thinker', reasoning: true }] });
+    expect(p.wireBodyFor({ messages: [], thinkingLevel: 'low', maxTokens: 4096 }, 'chat'))
+      .toMatchObject({ thinking: { type: 'enabled', budget_tokens: 2048 } });
+    expect(p.wireBodyFor({ messages: [], thinkingLevel: 'high', maxTokens: 65536 }, 'chat'))
+      .toMatchObject({ thinking: { type: 'enabled', budget_tokens: 24576 } });
+  });
+});

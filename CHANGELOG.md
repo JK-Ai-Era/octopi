@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.29 (2026-11-30)
+
+### fix(engine): explicit thinking disable for anthropic shape; capability-aware thinking control
+
+- **anthropic 标准形状补全显式关闭**（实测发现：mimo 类「默认思考」端点上不发参数关不掉）：`thinkingLevel: 'off'` 且模型声明 `reasoning: true` 时发送 `thinking: {type:'disabled'}`（标准 Messages API 的显式关闭形状，mimo 端点实测接受且真关）；`undefined` 维持不管理=不发；`reasoning:false`/未声明的模型不发 thinking 参数（端点可能不认）。openai 标准形状不变（协议无显式关闭字段，off=不发；「默认思考」端点的显式关走 `values.off` 插件映射）。
+- **empty_stream 告警文案拆分**：「流式响应中断」只留给真传输故障；流正常结束但无正文改为「流式响应未包含正文，已切换为同步获取」——排查过一次被旧文案引向传输层，措辞不再混用。
+- **WebUI 思考控件能力三态**（大哥拍板）：①模型未声明 `reasoning`（≠true）→ 控件隐藏（未声明不猜测）；②标准协议（provider 无适配插件）→ 二态「默认/关/开」（档深值集随厂商不给虚假档位承诺，开 = wire `medium`、深度交提供商，tooltip 注明）；③适配插件（catalog 新增 `thinkingAdapted`，来源 `models.providers[].plugin`）→ 全档「默认/关/低/中/高」，缺档灰置不变。换模型后档位不适用自动回默认。
+- 测试：`tests/thinking-level.test.ts` 新增 3 用例（off 显式 disabled / 显式关仅发声明 reasoning 的模型 + reasoning:false 与未声明不发 + fail-loud 不变 / 档位 enabled+budget 映射）；全量 6282 passed / 9 skipped，lint、五包 build 全绿。
+
 ## v0.136.28 (2026-11-30)
 
 ### feat(webui): per-message thinking level control with capability-aware gating

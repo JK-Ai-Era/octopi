@@ -436,8 +436,11 @@ export class AnthropicProvider implements ModelProvider {
     if (systemPrompt) {
       anthropicRequest.system = systemPrompt;
     }
-    // thinkingLevel → extended thinking（P5 参数映射）；off/undefined 不发送。
+    // thinkingLevel → extended thinking（P5 参数映射）。
     // 档位→budget_tokens 为适配器语义；自定义预算走方言插件 options。
+    // off → 显式 {type:'disabled'}（标准形状的显式关闭）：「默认思考」的端点上
+    // 不发参数关不掉（mimo 实测）；仅已声明 reasoning 的模型发送——未声明模型的
+    // 端点可能不认 thinking 参数。undefined 不发送（不管理）。
     // extended thinking 要求 temperature=1（可省略）
     let thinkingBudget: number | undefined;
     if (request.thinkingLevel !== undefined && request.thinkingLevel !== 'off') {
@@ -453,6 +456,8 @@ export class AnthropicProvider implements ModelProvider {
         );
       }
       anthropicRequest.thinking = { type: 'enabled', budget_tokens: thinkingBudget };
+    } else if (request.thinkingLevel === 'off' && modelInfo?.reasoning === true) {
+      anthropicRequest.thinking = { type: 'disabled' };
     }
     if (request.temperature !== undefined) {
       if (thinkingBudget !== undefined && request.temperature !== 1) {
