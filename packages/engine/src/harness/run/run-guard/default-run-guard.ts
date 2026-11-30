@@ -477,7 +477,9 @@ ${summaryText}${taskLine}${recoveryLine}${signalsLine}
 
     try {
       // 不指定温度：由模型配置（ModelInfo.temperature）或服务端默认决定
+      // 一词判定（OK/CONCERN/STOP）：机械映射任务，思考只烧延迟；off 把配额留给判定词本身
       const response = await this.model.chat({
+        thinkingLevel: 'off',
         messages: [{ role: 'user', content: prompt }],
         model: this.config.llmModel || undefined,
       });

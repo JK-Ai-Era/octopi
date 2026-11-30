@@ -197,6 +197,8 @@ describe('Guard recover → escalate stop（e2e 式）', () => {
     await guard.checkpoint(ctx);
 
     expect(chat).toHaveBeenCalled();
+    // 一词判定（OK/CONCERN/STOP）思考缺省关：机械映射任务，配额留给判定词
+    expect(chat.mock.calls[0]![0]).toMatchObject({ thinkingLevel: 'off' });
     const prompt = (chat.mock.calls[0][0] as { messages: Array<{ content: string }> })
       .messages[0].content;
     expect(prompt).toContain('最近恢复尝试');

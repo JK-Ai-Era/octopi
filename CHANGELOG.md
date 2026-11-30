@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.31 (2026-11-30)
+
+### perf(engine): default remaining auxiliary LLM calls to thinking off
+
+- **三处机械辅助调用收口 `thinkingLevel: 'off'`**（接 v0.136.30 摘要两处，全辅助面已关）：①run-guard LLM 判定（一词 OK/CONCERN/STOP 映射）；②附件意图识别（分类小 JSON，`maxTokens` 缺省 300——thinking 计入生成配额会直接截断 JSON）；③子系统 `chatForCompleteOutput`（memory steward 归纳/cognition 概念化等认知生成的完整性包装）。**③的截断账**：其重试语义靠 `finish=length` 触发放大重试，thinking token 挤占生成配额会推高截断率——off 把配额全留给业务输出，不只是省钱。三处均为行为常量（机械任务非部署 tunable），不设配置覆盖口。
+- **`SubsystemLLMPortChatRequest` 契约补 `thinkingLevel?`**（+ port 组装体透传）：此前子系统调用面无法表达思考档位。
+- 测试：三处各加缺省 off 断言（run-guard mock 捕获 / session-attachments intent / consolidate-handler 全请求断言）；全量 6284 passed / 9 skipped，lint、五包 build 全绿。
+
 ## v0.136.30 (2026-11-30)
 
 ### perf(engine): default auxiliary summary calls to thinking off

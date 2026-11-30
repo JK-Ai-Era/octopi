@@ -57,6 +57,10 @@ export async function chatForCompleteOutput<T>(
         systemPrompt: req.systemPrompt,
         messages: req.messages,
         // 温度留空：由模型配置（ModelInfo.temperature）或服务端默认决定
+        // 完整性守卫的重试语义靠 maxTokens 截断触发：thinking token 计入生成配额，
+        // 开思考=配额被挤占→finish=length 重试→仍截断→显式失败；off 把配额全留给
+        // 业务输出（结构化抽取任务，思考增益边际），直接降低截断率
+        thinkingLevel: 'off',
         maxTokens,
       });
     } catch (err) {

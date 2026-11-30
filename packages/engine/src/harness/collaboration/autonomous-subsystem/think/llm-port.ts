@@ -38,6 +38,8 @@ export interface SubsystemLLMPortChatRequest {
   messages: LLMMessage[];
   /** 覆盖认知 prompt；默认使用 port 绑定的 SUBSYSTEM.md 正文 */
   systemPrompt?: string;
+  /** 思考档位（机械辅助调用传 'off' 把生成配额留给业务输出）；缺省 = 不管理 */
+  thinkingLevel?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel;
   temperature?: number;
   maxTokens?: number;
   /** 覆盖默认模型名 */
@@ -131,6 +133,7 @@ export function createSubsystemLLMPort(
         messages,
         model: target.model ?? activeProvider.defaultModel,
         temperature: request.temperature,
+        thinkingLevel: request.thinkingLevel,
         maxTokens: request.maxTokens,
         signal: request.signal,
       };

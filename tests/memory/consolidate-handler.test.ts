@@ -220,6 +220,8 @@ describe('consolidate merge_llm_adjudication', () => {
     );
     expect(out.act?.status).toBe('failed'); // fail-loud
     expect(requests.length).toBeGreaterThanOrEqual(2); // completion-guard 完整性重试后仍失败
+    // 机械辅助调用思考缺省关：thinking token 计入生成配额会推高 finish=length 截断率
+    expect(requests.every(r => r.thinkingLevel === 'off')).toBe(true);
     expect(await store.listMergeCandidates()).toHaveLength(1); // 候选未被误动
     // 显式降级：decay/promote/capacity 不被 LLM 故障吞掉
     expect(String(out.act?.messages?.[0]?.content ?? '')).toContain('decayed=');

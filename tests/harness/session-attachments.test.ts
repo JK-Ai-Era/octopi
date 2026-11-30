@@ -389,13 +389,17 @@ describe('createLlmIntentResolver', () => {
     const { createLlmIntentResolver } = await import(
       '@octopi-agent/engine/harness/session/attachments/llm-intent.js'
     );
+    let capturedReq: { thinkingLevel?: string } | undefined;
     const provider = {
       name: 'test',
-      chat: async () => ({
-        content: '{"mode":"recall_tools","focus":"对 XX 的看法","reason":"local"}',
-        model: 'test',
-        finishReason: 'stop' as const,
-      }),
+      chat: async (req: { thinkingLevel?: string }) => {
+        capturedReq = req;
+        return {
+          content: '{"mode":"recall_tools","focus":"对 XX 的看法","reason":"local"}',
+          model: 'test',
+          finishReason: 'stop' as const,
+        };
+      },
       stream: async function* () {},
       isAvailable: async () => true,
       getModelInfo: () => null,
@@ -409,5 +413,7 @@ describe('createLlmIntentResolver', () => {
     expect(plan.focus).toContain('XX');
     // 不因文件名含「翻译」判 structure
     expect(plan.mode).not.toBe('structure_tools');
+    // 机械分类 + 小 JSON 配额：思考缺省关（挤占 maxTokens 会截断 JSON）
+    expect(capturedReq?.thinkingLevel).toBe('off');
   });
 });

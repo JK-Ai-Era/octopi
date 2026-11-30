@@ -58,6 +58,9 @@ export function createLlmIntentResolver(
       ],
       // 未显式配置即不发送：由模型配置（ModelInfo.temperature）或服务端默认决定
       temperature: opts?.temperature,
+      // 机械分类（小 JSON 输出，maxTokens 缺省 300）：思考挤占生成配额会直接截断 JSON；
+      // off 把配额全留给业务输出
+      thinkingLevel: 'off',
       maxTokens: opts?.maxTokens ?? 300,
     });
 
