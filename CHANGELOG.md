@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.34 (2026-12-01)
+
+### fix(engine): bind tool-call purpose language to the user's latest message
+
+- **purpose 契约补语言绑定**（官网公开实例多语实测驱动）：此前 stub（`Call purpose: what + why, ≤120 chars`）与 `TOOL_PURPOSE_SYSTEM_NOTE` 都不约束语言，只有英文示例暗示——多语部署实测中工具参数语言被模型推理语言（常为中文）漂移：英文提问偶发中文 purpose，persona 层远端指令压不住。现 stub 加 `in the user's message language`（近端，贴参数生成位）、全局注记加一句 `Write it in the language of the user's latest message.`，示例标注 `(English)` 防被当语言模板；两处同向由防漂移测试锁定。
+- **生效面**：全部署、全部工具（含 MCP 转换、委派子 run）——purpose 语言跟随用户最新消息语言。stub 防漂移上限 60→80（允许且仅允许此一句增量，防再膨胀回 55×157 字符重复文案时代）。
+- 测试：`tests/harness/tool-purpose.test.ts` 更新防漂移断言（长度上限 + 语言绑定同向）；全量 6287 passed / 9 skipped，lint、五包 build、`arch/check-sync.sh` 全绿。`arch/tool-call-purpose.md` 演进表补「语言绑定」行。
+
 ## v0.136.33 (2026-11-30)
 
 ### fix(config): zero-config factory plugin routing works on the library path

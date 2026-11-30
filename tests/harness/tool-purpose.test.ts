@@ -217,13 +217,17 @@ describe('TOOL_PURPOSE_PARAM stub ↔ TOOL_PURPOSE_SYSTEM_NOTE（方案 S 防漂
     const { TOOL_PURPOSE_PARAM, TOOL_PURPOSE_SYSTEM_NOTE } =
       await import('@octopi-agent/engine/harness/agent/tool-purpose.js');
     // stub 只作兜底自解释，不应再重复详版（55×157 字符的重复文案已移入全局说明）
-    expect(TOOL_PURPOSE_PARAM.description.length).toBeLessThan(60);
+    // 上限 80：允许且仅允许语言绑定一句，防再膨胀
+    expect(TOOL_PURPOSE_PARAM.description.length).toBeLessThan(80);
     // 详版要素齐全：动词+对象+目的、120 上限、示例、非空要求
     expect(TOOL_PURPOSE_SYSTEM_NOTE).toContain('verb + object + goal');
     expect(TOOL_PURPOSE_SYSTEM_NOTE).toContain('120');
     expect(TOOL_PURPOSE_SYSTEM_NOTE).toContain('overwrite src/a.ts to fix timeout');
     expect(TOOL_PURPOSE_SYSTEM_NOTE).toContain('purpose');
     expect(TOOL_PURPOSE_SYSTEM_NOTE).toContain('MUST');
+    // 语言绑定两处同向（近端 stub + 注记详版）：不绑定时工具参数语言会被推理语言漂移
+    expect(TOOL_PURPOSE_SYSTEM_NOTE).toContain("language of the user's latest message");
+    expect(TOOL_PURPOSE_PARAM.description).toContain('language');
   });
 
   it('wire schema 的 purpose description 就是 stub 本体', async () => {
