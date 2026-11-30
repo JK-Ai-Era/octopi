@@ -14,6 +14,11 @@ export interface CreateProviderSummarizeOptions {
   model?: string;
   /** 摘要温度（默认 0.3，偏确定性） */
   temperature?: number;
+  /**
+   * 工具输出摘要的思考档位（缺省 'off'——机械浓缩任务，思考只烧输出预算与延迟；
+   * 显式关已实测不破前缀缓存）。要开思考的调用方传具体档位。
+   */
+  thinkingLevel?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel;
   /** 模型实际输出上限（评审 F6）：摘要硬顶的源头钳制，防大窗口下 0.1×W 顶穿 max_output_tokens */
   maxOutputTokens?: number;
 }
@@ -40,6 +45,8 @@ export function createProviderSummarize(
       ...(opts?.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
       // 未显式配置即不发送：由模型配置（ModelInfo.temperature）或服务端默认决定
       temperature: options?.temperature,
+      // 工具输出摘要 = 机械浓缩：思考缺省关（显式 off，不破前缀缓存已实测）；options 可覆盖
+      thinkingLevel: options?.thinkingLevel ?? 'off',
       // P3：run 中止 / 摘要超时都靠这个 signal 取消在飞请求（provider 侧 fetch 已接 signal）
       ...(opts?.signal ? { signal: opts.signal } : {}),
       // 源头钳制（评审 F6）：三条摘要路径（manual/proactive/overflow）共用本闭包，

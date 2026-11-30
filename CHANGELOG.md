@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.30 (2026-11-30)
+
+### perf(engine): default auxiliary summary calls to thinking off
+
+- **压缩摘要（summary executor）与工具输出摘要（`createProviderSummarize`）默认 `thinkingLevel: 'off'`**（大哥拍板）：机械抽取/浓缩任务思考增益边际，但长输入 × 思考输出的成本与延迟是实打实的；此前两处不带 thinkingLevel = 不管理，在「默认思考」端点（DeepSeek/mimo 类）上每个摘要调用都在白烧思考 token。显式 off 语义（v0.136.29）落地后此默认才真正可表达。
+- **前缀缓存不受影响**（实测证据）：mimo 同前缀三连探针（enabled → disabled → disabled）——thinking 参数变化后仍命中 `cache_read`，缓存键 = 渲染 prompt 字节（tools→system→messages），「同形前缀吃缓存」的摘要设计不被打破；顺带确认 per-message 调档同样不破缓存。探针留 `scratch/mimo-cache-probe.mjs` 可回归。
+- **可覆盖**：`SummaryPolicy.thinkingLevel` / `CreateProviderSummarizeOptions.thinkingLevel`（缺省 'off'；要开思考的策略/调用方传具体档位），对称 `temperature` 的既有覆盖模式。
+- 测试：`tests/harness/context-wiring-p0.test.ts` 新增 2 用例（两个调用点各一：缺省 off + 可覆盖，成对防漂移）；全量 6284 passed / 9 skipped，lint、五包 build 全绿。
+
 ## v0.136.29 (2026-11-30)
 
 ### fix(engine): explicit thinking disable for anthropic shape; capability-aware thinking control

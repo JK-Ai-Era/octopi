@@ -7,6 +7,7 @@ import { AgentBuilder } from '@octopi-agent/engine/harness/agent/builder.js';
 import type { ModelProvider, LLMRequest } from '@octopi-agent/core/interfaces/model-provider.js';
 import type { Message } from '@octopi-agent/core/types.js';
 import { createProviderSummarize, pickSummarizeProvider } from '@octopi-agent/engine/harness/context/summarize.js';
+import { executeSummary } from '@octopi-agent/engine/harness/context/capabilities/summary/executor.js';
 import { createDefaultSystemPromptAssembler } from '@octopi-agent/engine/harness/context/system-prompt-assembler.js';
 import { DefaultContextEngine } from '@octopi-agent/engine/harness/context/default-context-engine.js';
 import type { ContextEngine } from '@octopi-agent/engine/harness/context/types.js';
@@ -48,6 +49,45 @@ describe('createProviderSummarize', () => {
     expect(text).toBe('summary-ok');
     expect(provider.chatCalls[0]?.model).toBe('mini-model');
     expect(provider.chatCalls[0]?.maxTokens).toBe(100);
+  });
+
+  it('摘要思考缺省关（thinkingLevel off）——机械浓缩不烧思考；options 可覆盖', async () => {
+    const provider = mockProvider();
+    const summarize = createProviderSummarize(provider);
+    await summarize([{ role: 'user', content: 'hello' }], {});
+    expect(provider.chatCalls[0]?.thinkingLevel).toBe('off');
+
+    const provider2 = mockProvider();
+    const summarize2 = createProviderSummarize(provider2, { thinkingLevel: 'medium' });
+    await summarize2([{ role: 'user', content: 'hello' }], {});
+    expect(provider2.chatCalls[0]?.thinkingLevel).toBe('medium');
+  });
+});
+
+describe('executeSummary 思考档位（与 createProviderSummarize 同构，防两处漂移）', () => {
+  const basePolicy = {
+    id: 'test_policy',
+    contentKind: 'file_text',
+    extract: { include: ['facts'], exclude: [] },
+    preserve: ['headings'],
+    budget: { maxInputTokens: 4000, maxOutputTokens: 800 },
+    output: 'text',
+    oversized: { mode: 'truncate', keep: 'head' },
+  } as unknown as Parameters<typeof executeSummary>[0]['policy'];
+
+  it('缺省 thinkingLevel off；policy 可覆盖', async () => {
+    const provider = mockProvider();
+    await executeSummary({ text: 'hello world', kind: 'file_text', policy: basePolicy, provider });
+    expect(provider.chatCalls[0]?.thinkingLevel).toBe('off');
+
+    const provider2 = mockProvider();
+    await executeSummary({
+      text: 'hello world',
+      kind: 'file_text',
+      policy: { ...basePolicy, thinkingLevel: 'high' },
+      provider: provider2,
+    });
+    expect(provider2.chatCalls[0]?.thinkingLevel).toBe('high');
   });
 });
 

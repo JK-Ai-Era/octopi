@@ -77,6 +77,11 @@ export interface SummaryPolicy {
   schema?: Record<string, unknown>;
   oversized: OversizedPolicy;
   temperature?: number;
+  /**
+   * 摘要调用的思考档位（缺省 'off'——机械抽取/浓缩任务，思考只烧输出预算与延迟；
+   * 显式关已实测不破前缀缓存）。要开思考的策略配具体档位。
+   */
+  thinkingLevel?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel;
   systemPromptTemplate?: string;
 }
 

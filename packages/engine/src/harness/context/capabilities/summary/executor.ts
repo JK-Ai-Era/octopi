@@ -121,6 +121,8 @@ export async function executeSummary(params: ExecuteSummaryParams): Promise<Summ
       model,
       // 未显式配置即不发送：由模型配置（ModelInfo.temperature）或服务端默认决定
       temperature: policy.temperature,
+      // 摘要 = 机械抽取/浓缩：思考缺省关（显式 off，不破前缀缓存已实测）；policy 可覆盖
+      thinkingLevel: policy.thinkingLevel ?? 'off',
       maxTokens: maxOut,
       signal: params.signal,
     });
