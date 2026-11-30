@@ -6,6 +6,13 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.33 (2026-11-30)
+
+### fix(config): zero-config factory plugin routing works on the library path
+
+- **修 `resolvePluginProviderOption` 出厂插件发现短路**：「无 `plugins.loadPaths` 即跳过发现」写于出厂插件层（v0.136.27）之前，导致 README 旗舰承诺「`plugin: "deepseek"` 零配置即得」在库路径上是坏的——`buildFromConfigFile` / `octopi health` / 无用户插件的 daemon 一律报 `plugin provider "deepseek" is not registered`（Gateway 路径不受影响，其 discoverPlugins 不走此短路）。修复：仅当无 loadPaths **且**无出厂插件目录（`factoryPluginsRoot() === null`，源码直跑布局）时才跳过发现。官网集成评估（2026-11-30）中经探针复现后回本体修复，不在部署侧绕行。
+- 测试：`tests/config-plugin-provider-option.test.ts`（3 用例：零 loadPaths 解析出厂贡献 / README 零配置示例端到端创建 provider / allowList 语义不回归）；全量 6287 passed / 9 skipped，lint、五包 build 全绿。
+
 ## v0.136.32 (2026-11-30)
 
 ### fix(engine): handover summary template requires time anchors on volatile status claims
