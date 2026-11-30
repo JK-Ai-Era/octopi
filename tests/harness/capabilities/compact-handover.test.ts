@@ -59,6 +59,8 @@ describe('交接式摘要：指令形态与注入', () => {
     expect(request).toHaveLength(prefix.length + 1);
     const tail = String(request[request.length - 1]!.content);
     expect(tail).toContain('handoff summary');
+    // 时间锚纪律（摘要质量评估 2026-11-30）：易变状态断言须标注截至时刻
+    expect(tail).toContain('time anchor');
     expect(tail).toContain('Goal & status');
     expect(tail).toContain('Open items & commitments');
     expect(tail).toContain('Conclusions & decisions');

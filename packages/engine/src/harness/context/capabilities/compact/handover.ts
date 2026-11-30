@@ -27,6 +27,8 @@ export const HANDOVER_SUMMARY_TASK = [
   'Completed work must be verifiable: pair every finished item with its artifact (file path,',
   'commit id, test name) so the next turn can check it - and make explicit that finished work is',
   'finished, so the next turn does not redo it.',
+  'Time-sensitive status claims must carry a time anchor stating as of when they held, so the',
+  'next turn can tell snapshot facts from standing commitments.',
   'Output ONLY the handoff summary as new prose - no dialogue transcript, no role-marker lines,',
   'and no raw tool-call syntax of any kind (describe calls in words instead of replaying their',
   'payloads). Do not quote or replay passages of the input; quoting a single evidence line',

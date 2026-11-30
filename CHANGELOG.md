@@ -6,6 +6,13 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.32 (2026-11-30)
+
+### fix(engine): handover summary template requires time anchors on volatile status claims
+
+- **交接摘要模板补「时间锚纪律」**（大哥拍板，源自 2026-11-30 摘要质量评估的真实漂移案例）：易变状态断言（push/tag 状态、领先计数、服务状态等）必须标注截至时刻，让接手方区分「生成时为真」与「持续有效的承诺」。规则行并入 `HANDOVER_SUMMARY_TASK`（F8 模板单源，manual/proactive/overflow 全路径共用），只写要求不带示例——对齐反回声纪律（负面示例会教坏模型）。
+- 测试：`tests/harness/capabilities/compact-handover.test.ts` 补 `time anchor` 断言防漂移；21 passed，lint 全绿。
+
 ## v0.136.31 (2026-11-30)
 
 ### perf(engine): default remaining auxiliary LLM calls to thinking off
