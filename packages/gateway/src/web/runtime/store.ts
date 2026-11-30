@@ -1636,7 +1636,7 @@ export class OctopiRuntimeStore extends EventTarget {
     return sameSession() && found();
   }
 
-  async sendMessage(content: string, options?: { model?: string; attachmentIds?: string[] }): Promise<void> {
+  async sendMessage(content: string, options?: { model?: string; thinkingLevel?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel; attachmentIds?: string[] }): Promise<void> {
     if (!this.chat.sessionId || !this.chat.agentId) {
       throw new Error('No active session');
     }
@@ -1665,6 +1665,7 @@ export class OctopiRuntimeStore extends EventTarget {
     try {
       this.client.sendChat(this.chat.sessionId, this.chat.agentId, content, {
         ...(runModel ? { model: runModel } : {}),
+        ...(options?.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
         ...(options?.attachmentIds?.length ? { attachmentIds: options.attachmentIds } : {}),
       });
     } catch (err) {

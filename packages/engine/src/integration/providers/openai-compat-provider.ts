@@ -152,6 +152,29 @@ export function parseOpenAICompatOptions(raw: unknown): OpenAICompatOptions {
  * effort field) stay pure config; unset non-off levels fail loud instead of
  * silently dropping the requested level.
  */
+/**
+ * thinkingLevel 可表达集推导（{@link OpenAICompatProvider.getThinkingLevels}）。
+ *
+ * `fragment` 模式取 `values` 键集（`off` 需显式形状——「默认开启」的端点没有
+ * 关闭形状就关不掉，故不承诺）；`value`/`boolean`/`object` 全四档；未配置
+ * thinking = 不管理（undefined）。
+ *
+ * @param thinking - 插件 options.thinking 映射配置
+ * @returns 可表达档位集（恒按 off/low/medium/high 保序）；undefined = 不管理
+ */
+export function thinkingLevelsOf(
+  thinking: OpenAICompatThinking | undefined,
+): import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel[] | undefined {
+  if (!thinking) return undefined;
+  if ((thinking.mode ?? 'value') !== 'fragment') return ['off', 'low', 'medium', 'high'];
+  const levels: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel[] = [];
+  if (thinking.values?.['off'] !== undefined) levels.push('off');
+  for (const level of ['low', 'medium', 'high'] as const) {
+    if (thinking.values?.[level] !== undefined) levels.push(level);
+  }
+  return levels;
+}
+
 function thinkingBodyFor(thinking: OpenAICompatThinking | undefined, level: LLMRequest['thinkingLevel']): Record<string, unknown> {
   if (!thinking || level === undefined) return {};
   const mode = thinking.mode ?? 'value';
@@ -514,6 +537,11 @@ export class OpenAICompatProvider implements ModelProvider {
 
   getModelInfo(modelName: string): ModelInfo | null {
     return this.modelInfoMap.get(modelName) ?? null;
+  }
+
+  /** Wire 档位可表达集（{@link thinkingLevelsOf}；undefined = 不管理） */
+  getThinkingLevels(): import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel[] | undefined {
+    return thinkingLevelsOf(this.opts.thinking);
   }
 
   getModelInfos(): ModelInfo[] {

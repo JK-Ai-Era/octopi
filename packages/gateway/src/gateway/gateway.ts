@@ -252,6 +252,8 @@ export interface ModelCatalogItem {
   maxOutputTokens?: number;
   /** 能力声明（models.providers[].models[] 透传；未声明不下发） */
   reasoning?: boolean;
+  /** thinkingLevel 档位可表达集（[] = 明确不支持；缺省 = 不管理/未知） */
+  thinkingLevels?: Array<'off' | 'low' | 'medium' | 'high'>;
   input?: Array<'text' | 'image' | 'audio' | 'video'>;
   known: boolean;
   source: string;
@@ -294,6 +296,7 @@ function toCatalogItem(e: {
   contextWindow: number | null;
   maxOutputTokens?: number;
   reasoning?: boolean;
+  thinkingLevels?: Array<'off' | 'low' | 'medium' | 'high'>;
   input?: Array<'text' | 'image' | 'audio' | 'video'>;
   known: boolean;
   source: string;
@@ -305,6 +308,7 @@ function toCatalogItem(e: {
     contextWindow: e.contextWindow,
     maxOutputTokens: e.maxOutputTokens,
     reasoning: e.reasoning,
+    ...(e.thinkingLevels === undefined ? {} : { thinkingLevels: e.thinkingLevels }),
     input: e.input,
     known: e.known,
     source: e.source,

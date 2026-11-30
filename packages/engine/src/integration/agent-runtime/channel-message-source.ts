@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import type { ChannelMessage } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
 import type { AgentRuntime } from '@octopi-agent/engine/harness/activation/runtime.js';
 import type { Trigger } from '@octopi-agent/engine/harness/activation/types.js';
+import { isThinkingLevel } from '@octopi-agent/core/types/thinking-level.js';
 
 export interface ChannelMessageSourceOptions {
   runtime: AgentRuntime;
@@ -27,6 +28,16 @@ export function channelMessageToTrigger(
   tenantId?: string,
 ): Trigger {
   const modelOverride = msg.metadata?.model;
+  // 消息级思考档位（UI 临时调档）：客户端可控，白名单校验后透传；非法值显式降级为不管理
+  const rawThinkingLevel = msg.metadata?.thinkingLevel;
+  let thinkingLevelOverride: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel | undefined;
+  if (rawThinkingLevel !== undefined) {
+    if (isThinkingLevel(rawThinkingLevel)) {
+      thinkingLevelOverride = rawThinkingLevel;
+    } else {
+      console.warn(`[channel-message-source] ignoring invalid thinkingLevel: ${JSON.stringify(rawThinkingLevel)}`);
+    }
+  }
   const attachRefs = msg.metadata?.attachments;
   return {
     id: `trg-${randomUUID().slice(0, 12)}`,
@@ -57,6 +68,7 @@ export function channelMessageToTrigger(
               : {}),
           }
         : {}),
+      ...(thinkingLevelOverride === undefined ? {} : { thinkingLevelOverride }),
       ...(Array.isArray(attachRefs) && attachRefs.length > 0
         ? { attachments: attachRefs as import('@octopi-agent/engine/harness/activation/types.js').TriggerAttachmentRef[] }
         : {}),

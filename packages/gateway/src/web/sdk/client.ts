@@ -127,6 +127,8 @@ export interface ModelCatalogItem {
   id: string;
   provider: string;
   model: string;
+  /** thinkingLevel 档位可表达集（[] = 明确不支持；缺省 = 不管理/未知） */
+  thinkingLevels?: Array<'off' | 'low' | 'medium' | 'high'>;
   /** 未配置时为 null */
   contextWindow: number | null;
   maxOutputTokens?: number;
@@ -2433,10 +2435,11 @@ export class OctopiClient {
     sessionId: string,
     agentId: string,
     content: string,
-    options?: { model?: string; attachmentIds?: string[] },
+    options?: { model?: string; thinkingLevel?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel; attachmentIds?: string[] },
   ): void {
     const metadata: Record<string, unknown> = {};
     if (options?.model) metadata.model = options.model;
+    if (options?.thinkingLevel) metadata.thinkingLevel = options.thinkingLevel;
     if (options?.attachmentIds?.length) metadata.attachmentIds = options.attachmentIds;
     this.send({
       type: 'chat',

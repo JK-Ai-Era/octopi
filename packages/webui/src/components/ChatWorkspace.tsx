@@ -871,6 +871,15 @@ interface ChatWorkspaceProps {
   openSessionRequest?: { id: string; token: number } | null;
 }
 
+/** 消息级思考档位选项（'default' = 不覆盖，跟随 agent 配置） */
+const THINKING_LEVEL_OPTIONS = [
+  { value: 'default', key: 'chatWorkspace.thinkingDefault' },
+  { value: 'off', key: 'chatWorkspace.thinkingOff' },
+  { value: 'low', key: 'chatWorkspace.thinkingLow' },
+  { value: 'medium', key: 'chatWorkspace.thinkingMedium' },
+  { value: 'high', key: 'chatWorkspace.thinkingHigh' },
+] as const satisfies ReadonlyArray<{ value: 'default' | 'off' | 'low' | 'medium' | 'high'; key: string }>;
+
 export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOpenArchives, openSessionRequest }: ChatWorkspaceProps) {
   // 连接参数调用时读取（resolveDefaultBase/getConsoleKey）——设置-服务改地址/密钥后
   // 重连即生效，无需刷新页面（打磨批 M3；勿退回模块级常量/伪 state）。
@@ -1040,6 +1049,9 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
   /** 下拉框选中的模型 id；会话打开时等于 sessionModel，否则为新建会话的预选 */
   const [selectedModelId, setSelectedModelId] = useState('');
   const [modelError, setModelError] = useState<string | null>(null);
+  // 消息级思考档位（'default' = 不覆盖，跟随 agent 配置）；per-session 持久（与输入草稿同思路）
+  const [thinkingLevel, setThinkingLevel] = useState<'default' | 'off' | 'low' | 'medium' | 'high'>('default');
+  const thinkingScopeRef = useRef<string | null>(null);
   const [compactMsg, setCompactMsg] = useState<string | null>(null);
   const [compacting, setCompacting] = useState(false);
   const [sessions, setSessions] = useState<Array<{
@@ -1068,6 +1080,29 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     setCompactMsg(null);
     setCompacting(false);
   }, [activeSessionId]);
+
+  // 思考档位 per-session 恢复（键 octopi.composer.thinkingLevel.<sessionId>；无记录 = 默认）
+  useEffect(() => {
+    let saved: string | null = null;
+    try {
+      saved = activeSessionId ? localStorage.getItem(`octopi.composer.thinkingLevel.${activeSessionId}`) : null;
+    } catch { /* 存储被禁（Safari 隐私模式）：回默认即可 */ }
+    setThinkingLevel(
+      saved === 'off' || saved === 'low' || saved === 'medium' || saved === 'high' || saved === 'default'
+        ? saved
+        : 'default',
+    );
+    thinkingScopeRef.current = activeSessionId;
+  }, [activeSessionId]);
+
+  // 档位选择持久化（写入当时绑定的会话键；切换会话由上方 effect 重绑 scope，本 effect 只在用户选档时跑）
+  useEffect(() => {
+    const scope = thinkingScopeRef.current;
+    if (!scope) return;
+    try {
+      localStorage.setItem(`octopi.composer.thinkingLevel.${scope}`, thinkingLevel);
+    } catch { /* 存储被禁：会话内仍可用，仅不持久 */ }
+  }, [thinkingLevel]);
   const [conversationItems, setConversationItems] = useState<ConversationItem[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>('history');
   const [stream, setStream] = useState('');
@@ -1667,6 +1702,25 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
   const effectiveModelId = activeSessionId
     ? (sessionModel?.modelId ?? sessionModel?.defaultModelId ?? agentDefaultModelId)
     : (selectedModelId || agentDefaultModelId);
+
+  // 思考能力快照（引擎同源）：reasoning=false 或 thinkingLevels=[] = 不支持；thinkingLevels 缺省 = 未知（不裁剪）
+  const thinkingCap = modelCatalog.models.find(m => m.id === effectiveModelId)
+    ?? (sessionModel?.resolved?.id === effectiveModelId ? sessionModel.resolved : undefined);
+  const thinkingUnsupported = thinkingCap?.reasoning === false || thinkingCap?.thinkingLevels?.length === 0;
+  const thinkingLevelAllowed = (v: string): boolean => {
+    if (v === 'default' || thinkingUnsupported) return v === 'default';
+    return thinkingCap?.thinkingLevels === undefined
+      || (thinkingCap.thinkingLevels as string[]).includes(v);
+  };
+  const thinkingSelectTitle = thinkingUnsupported
+    ? t('chatWorkspace.thinkingUnsupported')
+    : t('chatWorkspace.thinkingTitle');
+
+  // 换模型后当前档若不在新模型能力集内 → 回默认（不发送必炸的档）
+  useEffect(() => {
+    setThinkingLevel(prev => (thinkingLevelAllowed(prev) ? prev : 'default'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveModelId, thinkingCap]);
 
   const modelOptions = (() => {
     const items = [...modelCatalog.models];
@@ -2426,6 +2480,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     const sendScope = draftScopeRef.current.sessionId;
     try {
       await store.sendMessage(text, {
+        ...(thinkingLevel !== 'default' && !thinkingUnsupported ? { thinkingLevel } : {}),
         attachmentIds,
       });
       // 发送期间用户可能切走：清空只作用于发起会话，不碰当前会话的草稿与待发附件
@@ -3404,6 +3459,21 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
                   {modelOptions.levelItems.map(lv => (
                     <option key={`level-${lv.levelName}`} value={lv.id}>
                       [{lv.levelName}] → {lv.id}
+                    </option>
+                  ))}
+                </select>
+                {/* 消息级思考档位：五态（默认=不覆盖）；灰档 = 已知 wire 不可表达（跑必炸），禁选 */}
+                <select
+                  aria-label={t('chatWorkspace.thinkingAria')}
+                  className="model-select thinking-select"
+                  value={thinkingLevel}
+                  onChange={(e) => setThinkingLevel(e.target.value as 'default' | 'off' | 'low' | 'medium' | 'high')}
+                  disabled={connection !== 'connected' || !agentId || thinkingUnsupported}
+                  title={thinkingSelectTitle}
+                >
+                  {THINKING_LEVEL_OPTIONS.map(o => (
+                    <option key={o.value} value={o.value} disabled={!thinkingLevelAllowed(o.value)}>
+                      {t(o.key)}
                     </option>
                   ))}
                 </select>

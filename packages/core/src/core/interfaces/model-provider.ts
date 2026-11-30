@@ -155,6 +155,14 @@ export interface ModelProvider {
   getModelInfos(): ModelInfo[];
 
   /**
+   * 查询 thinkingLevel 档位可表达集（可选）
+   *
+   * 返回本 provider wire 层可表达的 ThinkingLevel 集合（UI 亮档/裁剪依据）；
+   * undefined = 不管理（thinkingLevel 无 wire 效果）。缺省实现视为空能力声明。
+   */
+  getThinkingLevels?(): import('../types/thinking-level.js').ThinkingLevel[] | undefined;
+
+  /**
    * 释放 transport 资源（可选）：热更退役或宿主停机时收口连接池等底层资源。
    * 实现必须重复调用安全；未实现的 provider 视为无可释放资源。
    */

@@ -433,6 +433,9 @@ export class AgentRuntime {
         human,
         modelOverride: trigger.metadata?.modelOverride,
         modelProvider: trigger.metadata?.modelProvider,
+        thinkingLevelOverride: trigger.metadata?.thinkingLevelOverride as
+          | import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel
+          | undefined,
         trigger,
         onEvent,
         message: compiledMessage,

@@ -53,6 +53,8 @@ export interface Trigger {
     modelOverride?: string;
     /** modelOverride 为裸名时的 provider */
     modelProvider?: string;
+    /** 消息级思考档位覆盖（UI 临时调档）；合法档位由 channel-message-source 白名单闸保证 */
+    thinkingLevelOverride?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel;
     /** 会话附件指针（OP-15）；compile 后进 FileBlock */
     attachments?: TriggerAttachmentRef[];
     /** 引擎合成的默认指令（空正文+附件） */
@@ -88,6 +90,11 @@ export interface RunRequest {
   modelOverride?: string;
   /** modelOverride 为裸名时的 provider */
   modelProvider?: string;
+  /**
+   * 消息级思考档位覆盖（UI 临时调档）。
+   * 来自 Trigger.metadata.thinkingLevelOverride；缺省沿用 Host policy 播种（agent.model.thinking）。
+   */
+  thinkingLevelOverride?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel;
   /**
    * per-run systemPrompt 覆盖（委派子 run：模板 persona + 编排指令，delegation §9.4）。
    * 显式值覆盖挂载默认；缺省沿用挂载体 defaults。

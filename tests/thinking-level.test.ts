@@ -153,3 +153,125 @@ describe('Agent.run Host policy 接线', () => {
     expect(assistantWire?.reasoning).toBe('先前的思考');
   });
 });
+
+describe('thinkingLevelsOf（wire 档位可表达集推导）', () => {
+  it('未配置 thinking = 不管理（undefined）', async () => {
+    const { thinkingLevelsOf } = await import('@octopi-agent/engine/plugin-sdk/openai-compat');
+    expect(thinkingLevelsOf(undefined)).toBeUndefined();
+  });
+
+  it('value/boolean/object 模式全四档可表达', async () => {
+    const { thinkingLevelsOf } = await import('@octopi-agent/engine/plugin-sdk/openai-compat');
+    for (const mode of ['value', 'boolean', 'object'] as const) {
+      expect(thinkingLevelsOf({ mode, field: 'effort' })).toEqual(['off', 'low', 'medium', 'high']);
+    }
+  });
+
+  it('fragment 模式取 values 键集；off 需显式形状才可表达', async () => {
+    const { thinkingLevelsOf } = await import('@octopi-agent/engine/plugin-sdk/openai-compat');
+    // DeepSeek 形状：values.off + 三档全配
+    expect(
+      thinkingLevelsOf({
+        mode: 'fragment',
+        values: {
+          off: { thinking: { type: 'disabled' } },
+          low: { thinking: { type: 'enabled' }, reasoning_effort: 'low' },
+          medium: { thinking: { type: 'enabled' }, reasoning_effort: 'high' },
+          high: { thinking: { type: 'enabled' }, reasoning_effort: 'max' },
+        },
+      }),
+    ).toEqual(['off', 'low', 'medium', 'high']);
+    // 缺 values.off（默认开启端点关不掉）→ off 不可表达
+    expect(
+      thinkingLevelsOf({ mode: 'fragment', values: { low: { a: 1 }, high: { a: 2 } } }),
+    ).toEqual(['low', 'high']);
+    // 键集保序、缺档不虚构
+    expect(thinkingLevelsOf({ mode: 'fragment', values: { off: { b: 0 }, medium: { b: 1 } } })).toEqual(['off', 'medium']);
+  });
+});
+
+describe('消息级 thinkingLevel 白名单桥（channel-message-source）', () => {
+  it('合法档位透传为 Trigger.metadata.thinkingLevelOverride', async () => {
+    const { channelMessageToTrigger } = await import(
+      '@octopi-agent/engine/integration/agent-runtime/channel-message-source.js'
+    );
+    const trigger = channelMessageToTrigger(
+      {
+        id: 'm1',
+        channel: 'ws',
+        senderId: 'u',
+        conversationId: 'c1',
+        content: 'hi',
+        timestamp: Date.now(),
+        metadata: { thinkingLevel: 'high', model: 'p/m' },
+      },
+      'agent',
+      'sess',
+    );
+    expect(trigger.metadata?.thinkingLevelOverride).toBe('high');
+    expect(trigger.metadata?.modelOverride).toBe('p/m');
+  });
+
+  it('非法档位显式丢弃（warn + 不透传），不进 RunConfig', async () => {
+    const { channelMessageToTrigger } = await import(
+      '@octopi-agent/engine/integration/agent-runtime/channel-message-source.js'
+    );
+    const trigger = channelMessageToTrigger(
+      {
+        id: 'm2',
+        channel: 'ws',
+        senderId: 'u',
+        conversationId: 'c1',
+        content: 'hi',
+        timestamp: Date.now(),
+        metadata: { thinkingLevel: 'ultra' },
+      },
+      'agent',
+      'sess',
+    );
+    expect(trigger.metadata?.thinkingLevelOverride).toBeUndefined();
+    expect(trigger.metadata?.modelOverride).toBeUndefined();
+  });
+});
+
+describe('catalog thinkingLevels 合成（resolver）', () => {
+  it('reasoning=false → []（明确不支持）；其余取 provider wire 能力', async () => {
+    const { resolveCatalogEntry } = await import('@octopi-agent/engine/harness/run/model/resolver.js');
+    const provider = {
+      name: 'p',
+      defaultModel: 'm',
+      models: ['m'],
+      isAvailable: async () => true,
+      getModelInfo: () => null,
+      getModelInfos: () => [],
+      getThinkingLevels: () => ['off', 'high'] as const,
+      chat: async () => ({ content: '', model: 'm', finishReason: 'stop' as const }),
+      stream: async function* () { yield { type: 'done' as const }; },
+    };
+    const providers = new Map([['p', provider as never]]);
+    // provider wire 能力透传
+    const entry = resolveCatalogEntry({ providerName: 'p', modelName: 'm', providers });
+    expect(entry.thinkingLevels).toEqual(['off', 'high']);
+    // reasoning=false 显式声明 → []
+    const noThinking = {
+      ...provider,
+      getModelInfo: () => ({ reasoning: false }),
+      getThinkingLevels: () => ['off', 'low', 'medium', 'high'] as const,
+    };
+    const entry2 = resolveCatalogEntry({
+      providerName: 'p',
+      modelName: 'm',
+      providers: new Map([['p', noThinking as never]]),
+    });
+    expect(entry2.thinkingLevels).toEqual([]);
+    // 未实现 getThinkingLevels → 字段不下发（未知不猜测）
+    const unknown = { ...provider };
+    delete (unknown as Record<string, unknown>).getThinkingLevels;
+    const entry3 = resolveCatalogEntry({
+      providerName: 'p',
+      modelName: 'm',
+      providers: new Map([['p', unknown as never]]),
+    });
+    expect(entry3.thinkingLevels).toBeUndefined();
+  });
+});

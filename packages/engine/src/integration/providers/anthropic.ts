@@ -123,6 +123,11 @@ export class AnthropicProvider implements ModelProvider {
     return this.modelInfoMap.get(modelName) ?? null;
   }
 
+  /** 标准 Anthropic 形状全四档可表达（off = 不启用 extended thinking） */
+  getThinkingLevels(): import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel[] {
+    return ['off', 'low', 'medium', 'high'];
+  }
+
   getModelInfos(): ModelInfo[] {
     return Array.from(this.modelInfoMap.values());
   }

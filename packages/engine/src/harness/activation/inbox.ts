@@ -26,6 +26,8 @@ export interface SessionInboxSignal {
   /** 消息级模型覆盖；与活跃 Run 同模型时仍可接续（会话级选择 ≠ 显式换模型）。 */
   modelOverride?: string;
   modelProvider?: string;
+  /** 消息级思考档位覆盖（UI 临时调档）；缺省沿用 Host policy 播种。 */
+  thinkingLevelOverride?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel;
   /** 原 Trigger：Run 关闭未确认时按它重投，保留附件等完整来源。 */
   trigger?: Trigger;
   /** 调用方的收尾通道（频道回复捕获等）；消费时由 Runner 转发事件。 */
@@ -42,6 +44,8 @@ export interface SessionInboxEntry {
   readonly triggerType?: Trigger['type'];
   readonly modelOverride?: string;
   readonly modelProvider?: string;
+  /** 消息级思考档位覆盖（UI 临时调档）；缺省沿用 Host policy 播种 */
+  readonly thinkingLevelOverride?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel;
   readonly trigger?: Trigger;
   readonly onEvent?: (event: AgentEvent) => void;
   readonly receivedAt: number;
@@ -131,6 +135,7 @@ export class SessionInbox {
       triggerType: signal.triggerType ?? signal.trigger?.type,
       modelOverride: signal.modelOverride,
       modelProvider: signal.modelProvider,
+      thinkingLevelOverride: signal.thinkingLevelOverride,
       trigger: signal.trigger,
       onEvent: signal.onEvent,
       receivedAt: Date.now(),

@@ -144,6 +144,15 @@ export function buildRunRequest(
       break;
     }
   }
+  // 思考档位覆盖：同款「最后一条带值的 trigger 为准」（与 modelOverride 各自独立聚合）
+  let thinkingLevelOverride: RunRequest['thinkingLevelOverride'];
+  for (let i = triggers.length - 1; i >= 0; i--) {
+    const meta = triggers[i]?.metadata;
+    if (meta?.thinkingLevelOverride) {
+      thinkingLevelOverride = meta.thinkingLevelOverride as RunRequest['thinkingLevelOverride'];
+      break;
+    }
+  }
 
   return {
     requestId: randomUUID(),
@@ -153,6 +162,7 @@ export function buildRunRequest(
     messages: compileMessages(triggers),
     modelOverride,
     modelProvider,
+    thinkingLevelOverride,
     actorId: principal?.actorId,
     actorType: principal?.actorType,
     tenantId: principal?.tenantId,

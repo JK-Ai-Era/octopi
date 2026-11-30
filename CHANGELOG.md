@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.28 (2026-11-30)
+
+### feat(webui): per-message thinking level control with capability-aware gating
+
+- **对话界面消息级思考档位**（大哥拍板「每条消息可调」）：输入区新增五态选择器（默认/关/低/中/高）；「默认」= 不发送 thinkingLevel（Provider 服务端默认），「关」= 显式 `off`——两语义分开不合并。每条消息经既有消息级覆盖链进 `RunConfig.thinkingLevel`（`metadata.thinkingLevel` → `Trigger.metadata.thinkingLevelOverride` → `RunRequest` → `RunConfig`，与 `modelOverride` 全链对称；消息级 > agent 播种 `agents[].model.thinking`，Host policy ceiling 钳制不变）。委派子 run 同档继承。per-session localStorage 持久（与输入草稿同思路）；换模型后非法档自动回默认。
+- **supportedLevels 能力面**（「有的 provider 不提供 thinking / 各家档位值集不同」）：新增 `ModelProvider.getThinkingLevels?()`（可选）——档位可表达集从 wire 映射配置推导（单一真相源：`openai-compat` 的 `fragment` 模式取 `values` 键集、`off` 需显式形状才可表达；`value`/`boolean`/`object` 全四档；未配置 thinking = 不管理）；内置 openai/anthropic 全四档。合成进 `ModelCatalogEntry.thinkingLevels`（模型 `reasoning:false` → `[]` 明确不支持）→ gateway catalog → WebUI：不支持整体禁用、已知缺档灰置（wire 层必 fail-loud 的档不给选）、未知不裁剪（运行时拒绝显式报错兜底）。各家档位值集差异仍是插件映射层职责，UI 只讲中立四档。
+- **白名单闸**：core 新增 `THINKING_LEVELS` 常量与 `isThinkingLevel` 守卫；客户端可控的 `metadata.thinkingLevel` 在 `channel-message-source` 入口校验，非法档位 warn + 显式丢弃（不进 RunConfig）。
+- 测试：`tests/thinking-level.test.ts` 新增 6 用例（`thinkingLevelsOf` 推导 3：不管理/value 全档/fragment 键集与 off 表达；白名单桥 2：合法透传/非法 warn 丢弃；catalog 合成 1：reasoning=false→[]、能力透传、未知不下发）；全量 6279 passed / 9 skipped，lint、五包 build 全绿。
+
 ## v0.136.27 (2026-11-30)
 
 ### feat(engine): wire thinkingLevel end to end — host policy, neutral reasoning contract, vendor dialects via provider plugins

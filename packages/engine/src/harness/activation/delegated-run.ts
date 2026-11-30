@@ -65,6 +65,7 @@ export function buildDelegatedRunRequest(
     ...(runConfig.principal?.tenantId === undefined ? {} : { tenantId: runConfig.principal.tenantId }),
     ...(runConfig.model === undefined ? {} : { modelOverride: runConfig.model }),
     ...(runConfig.modelProvider === undefined ? {} : { modelProvider: runConfig.modelProvider }),
+    ...(runConfig.thinkingLevel === undefined ? {} : { thinkingLevelOverride: runConfig.thinkingLevel }),
     ...(runConfig.systemPrompt === undefined ? {} : { systemPrompt: runConfig.systemPrompt }),
     ...(runConfig.rightsCeiling === undefined ? {} : { rightsCeiling: runConfig.rightsCeiling }),
   };

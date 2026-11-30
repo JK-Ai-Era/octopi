@@ -742,6 +742,7 @@ export function withWireDump(inner: ModelProvider, sink: WireDumpSink): ModelPro
     isAvailable: () => inner.isAvailable(),
     getModelInfo: (modelName: string) => inner.getModelInfo(modelName),
     getModelInfos: () => inner.getModelInfos(),
+    getThinkingLevels: () => inner.getThinkingLevels?.(),
     chat: async (request) => {
       const handle = tryCapture(request, 'chat');
       const startedAt = Date.now();

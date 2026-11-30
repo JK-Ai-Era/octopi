@@ -50,6 +50,7 @@ export class SessionRunnerDispatcher implements RunDispatcher {
       modelProvider: req.modelProvider,
       // per-run 覆盖（委派子 run）：显式值后置胜出；rightsCeiling 由 Runner
       // 与模板天花板取交集（D3 只能收紧），此处透传不放宽。
+      ...(req.thinkingLevelOverride === undefined ? {} : { thinkingLevel: req.thinkingLevelOverride }),
       ...(req.systemPrompt === undefined ? {} : { systemPrompt: req.systemPrompt }),
       ...(req.rightsCeiling === undefined ? {} : { rightsCeiling: req.rightsCeiling }),
       ...(req.actorId === undefined && req.actorType === undefined && req.tenantId === undefined ? {} : {
@@ -69,6 +70,7 @@ export class SessionRunnerDispatcher implements RunDispatcher {
       triggerType: trigger.type,
       modelOverride: index === req.triggers.length - 1 ? req.modelOverride : undefined,
       modelProvider: index === req.triggers.length - 1 ? req.modelProvider : undefined,
+      thinkingLevelOverride: index === req.triggers.length - 1 ? req.thinkingLevelOverride : undefined,
       receivedAt: trigger.timestamp ?? Date.now(),
     }));
     for (const entry of entries) {
@@ -77,6 +79,7 @@ export class SessionRunnerDispatcher implements RunDispatcher {
         ...runConfig,
         model: entry.modelOverride ?? runConfig.model,
         modelProvider: entry.modelProvider ?? runConfig.modelProvider,
+        thinkingLevel: entry.thinkingLevelOverride ?? runConfig.thinkingLevel,
       };
       // 每条各开各关：inbox 生命周期 ⊂ session 锁；合批后续条目不进前一条的接收队列
       const binding: SessionInboxBinding = {

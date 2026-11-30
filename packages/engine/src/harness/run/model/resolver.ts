@@ -55,6 +55,7 @@ export function bindModelName(provider: ModelProvider, model: string): ModelProv
     defaultModel: model,
     getModelInfo: (modelName: string) => provider.getModelInfo(modelName),
     getModelInfos: () => provider.getModelInfos(),
+    getThinkingLevels: () => provider.getThinkingLevels?.(),
     isAvailable: () => provider.isAvailable(),
     chat: (request) => provider.chat({ ...request, model: request.model ?? model }),
     stream: (request) => provider.stream({ ...request, model: request.model ?? model }),
@@ -247,6 +248,7 @@ export function resolveCatalogEntry(input: {
     isOverride: false,
   });
   if (resolved) {
+    const thinkingLevels = composeThinkingLevels(input.providers, input.providerName, resolved.reasoning);
     return {
       id: resolved.ref,
       provider: resolved.providerName,
@@ -254,6 +256,7 @@ export function resolveCatalogEntry(input: {
       contextWindow: resolved.contextWindow ?? null,
       maxOutputTokens: resolved.maxOutputTokens,
       reasoning: resolved.reasoning,
+      ...(thinkingLevels === undefined ? {} : { thinkingLevels }),
       input: resolved.input,
       known: resolved.known,
       source: resolved.source,
@@ -263,6 +266,7 @@ export function resolveCatalogEntry(input: {
     modelName: input.modelName,
     explicit: input.explicit,
   });
+  const thinkingLevels = composeThinkingLevels(input.providers, input.providerName, cap.reasoning);
   return {
     id: `${input.providerName}/${input.modelName}`,
     provider: input.providerName,
@@ -270,10 +274,29 @@ export function resolveCatalogEntry(input: {
     contextWindow: cap.contextWindow ?? null,
     maxOutputTokens: cap.maxOutputTokens,
     reasoning: cap.reasoning,
+    ...(thinkingLevels === undefined ? {} : { thinkingLevels }),
     input: cap.input,
     known: cap.known,
     source: cap.known ? 'config' : 'unknown',
   };
+}
+
+/**
+ * 档位可表达集合成：模型明确不支持推理 → []（UI 整体禁用）；
+ * 否则取 provider wire 能力声明（undefined = 不管理/未知）。
+ *
+ * @param providers - provider 注册表
+ * @param providerName - provider 名
+ * @param reasoning - 模型推理能力声明
+ * @returns 档位可表达集；undefined = 不管理/未知
+ */
+function composeThinkingLevels(
+  providers: ReadonlyMap<string, ModelProvider>,
+  providerName: string,
+  reasoning: boolean | undefined,
+): import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel[] | undefined {
+  if (reasoning === false) return [];
+  return providers.get(providerName)?.getThinkingLevels?.();
 }
 
 /**

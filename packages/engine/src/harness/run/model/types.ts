@@ -66,6 +66,8 @@ export interface ModelCatalogEntry {
   maxOutputTokens?: number;
   /** 能力声明（models.providers[].models[] 透传；未声明不猜测） */
   reasoning?: boolean;
+  /** thinkingLevel 档位可表达集（provider wire 能力；模型明确不支持时 []；缺省 = 不管理/未知） */
+  thinkingLevels?: import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel[];
   input?: ModelInputType[];
   known: boolean;
   source: ModelCapabilitySource;
