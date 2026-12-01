@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.35 (2026-12-01)
+
+### feat(engine): add sixth always-on stance "Revisit is not progress" to the constitution
+
+- **宪法 C 章新增第六条常驻范式「Revisit is not progress」**（大哥拍板 2026-12-01；源自 AWS 迁移排查中的真实推理打转——对组织归属悬案在无新输入下反复思考，被大哥定位为「反复思考 ≠ 反复取证」）：开放问题（未证实根因 / 证据冲突 / 等待信息的设计分叉）只在有新输入（新事实、新测试结果、新消息）时保持开放。先问「是否改变下一步动作」：不改变 → 以一条附注（最可能读法 + 备选读法）停放并继续，停放即披露（no guessing / surface what you find 不要求转圈）；改变 → 一次性收口（一次端到端验证或一次直接提问）。无新输入的重访 = 循环不是思考，停放换轨；停放问题永不主导执行。与 Think to the root 第 4 点配对：决策的终止器是选择，悬案的终止器是停放。
+- **计数更新**：C 章开篇 "the five below are always on" → "the six below"（全文件仅此一处 five，已核对）。
+- **生效面**：`load-constitution.ts` 整文注入 system prompt，无解析/计数逻辑；测试无正文快照（`constitution-tool-names.test.ts` 仅查工具名一致性），无需消费方适配。
+
 ## v0.136.34 (2026-12-01)
 
 ### fix(engine): bind tool-call purpose language to the user's latest message
