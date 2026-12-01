@@ -125,7 +125,7 @@ Product context model has **eight layers** (see constitution §1.3 and `docs/arc
 
 1. Wisdom  2. Persona  3. Skills  4. Knowledge  5. Cognition  6. Memory  7. **Runtime**  8. **Information**
 
-- **System prompt (ContextLayer contract, layers 1–7 including Runtime)**: produced under `harness/context/` (`ContextLayer` / `DefaultContextAssembler` / `system-prompt-assembler.ts`).
+- **System prompt (ContextLayer contract, layers 1–7 including Runtime)**: produced under `harness/context/` (`ContextLayer` / `DefaultContextAssembler` / `system-prompt-assembler.ts`). Placement is by stability, not layer order: stable content freezes into the system prompt prefix (write-once, cache-stable); volatile content (per-query recalled Memory/Cognition/Wisdom, datetime, task snapshot) is assembled into a turn-scoped `runtimeSnapshot` and never enters the system prompt (E8).
 - **Information (layer 8)**: session messages via `DefaultContextEngine` — **not** a ContextLayer.
 - Distillation (knowledge formation): Information → Memory → Cognition → Wisdom.
 - Ownership: Agent substrate vs Run/Runtime vs Session/Information — see constitution; do not hang session state on `Agent.context`.

@@ -6,6 +6,13 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.36 (2026-12-02)
+
+### docs(agents): clarify context assembly placement in the eight-layer summary
+
+- **AGENTS.md「Context Intelligence」概括句补 placement 双组语义**（大哥拍板 2026-12-02；源自 GTM P2 写作中实证踩坑——误信 knowledge 索引旧快照的「前七层构成 system prompt」口径）：原句 "System prompt (ContextLayer contract, layers 1–7 including Runtime)" 可读成「1–7 层构成 system prompt」，而实际 1–7 层内容按**稳定/易变双组**装配——稳定内容冻结 system prompt 前缀（write-once，保缓存），易变内容（随查询择取的 Memory/Cognition/Wisdom、datetime、任务快照）装配为 turn 级 `runtimeSnapshot`，永不进 system prompt（E8）。本条仅增补一句 placement 语义，与 `docs/context-layer-contracts.md` + 宪法 E8 对齐。
+- **生效面**：AGENTS.md 概括句一处；无代码/测试消费方（层契约文档与宪法原文未动）。
+
 ## v0.136.35 (2026-12-01)
 
 ### feat(engine): add sixth always-on stance "Revisit is not progress" to the constitution
