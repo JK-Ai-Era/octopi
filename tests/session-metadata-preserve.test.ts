@@ -110,7 +110,7 @@ describe('JsonlSessionStore metadata preserve (gateway restart)', () => {
           {
             toolCallId: 'c1',
             name: 'send_file',
-            result: { kind: 'value', data: { shown: true, ...fileRef } },
+            result: { kind: 'value', data: { delivered: true, ...fileRef } },
           },
         ],
       } as never,

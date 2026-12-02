@@ -147,7 +147,7 @@ const WEBUI_SAMPLE_CLIENT_TOOLS: ClientToolDescriptorDto[] = [
   {
     name: 'html_ui',
     description:
-      'Show an HTML UI on the user device. mode="display" (default): pure presentation, returns immediately {shown:true}. mode="form": embedded HTML form; returns {submitted:true,values} when the user submits or clicks done. Pass a complete HTML document in `html`. Prefer forms over asking for free-text when collecting structured input.',
+      'Show an HTML UI on the user device. mode="display" (default): pure presentation, returns immediately {delivered:true} (the user sees it whenever they open the session). mode="form": embedded HTML form; returns {submitted:true,values} when the user submits or clicks done. Pass a complete HTML document in `html`. Prefer forms over asking for free-text when collecting structured input.',
     parameters: {
       title: { type: 'string', description: 'View title shown above the page', required: true },
       html: { type: 'string', description: 'Complete HTML document (inline CSS/JS allowed)', required: true },
@@ -176,7 +176,7 @@ const WEBUI_SAMPLE_CLIENT_TOOLS: ClientToolDescriptorDto[] = [
     name: 'send_file',
     description:
       'Send a gateway file to the user (any format). Text and markdown open in the right File tab; images, audio, and video render in the conversation with local cache and save-as. ' +
-      'Returns only a small confirmation (fileId, mime, size) — never the file body. Prefer this over dumping long file text into chat. ' +
+      'Returns a small delivery confirmation ({delivered:true,fileId,mime,size}) immediately — the user sees the file whenever they open the session; never returns the file body. Prefer this over dumping long file text into chat. ' +
       'For LLM-side reading of file contents use file_read instead. Paths are limited to the agent workspace and session attachments.',
     parameters: {
       path: {
@@ -1120,6 +1120,10 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
   const [renderedWebViews, setRenderedWebViews] = useState<RenderedWebView[]>([]);
   const [deliveredFiles, setDeliveredFiles] = useState<Array<{ ref: FileRef; createdAt: number }>>([]);
   const [focusFileId, setFocusFileId] = useState<string | null>(null);
+  /** 已见过的交付文件 id：live 首现才聚焦/切 tab（openSession 恢复不切） */
+  const seenFileIdsRef = useRef<Set<string>>(new Set());
+  /** openSession 恢复窗口：live 新文件只入列不聚焦/切 tab（防刷新自动打开弹浮层抢焦点） */
+  const suppressFileFocusRef = useRef(false);
   const [input, setInput] = useState(() => readComposerDraft({ sessionId: null }));
   /**
    * 输入框草稿与会话绑定。
@@ -1318,8 +1322,39 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     store.addEventListener('clientToolCalls', ((e: CustomEvent) => {
       const calls = (e.detail.calls ?? []) as ClientToolCallDto[];
       setClientToolCalls(calls);
-      // 仅收集当前会话的文件，避免切会话后残留
+      // born-terminal 展示接线（delivery 语义）：终态 html_ui 预览随事件合并，
+      // 不再依赖 pending 卡片挂载回传（onWebView）
+      setRenderedWebViews((prev) => {
+        const merged = [...prev];
+        for (const v of webViewsFromCalls(calls)) {
+          if (!merged.some((x) => x.id === v.id)) merged.push(v);
+        }
+        return merged;
+      });
+      // 仅收集当前会话的文件，避免切会话后残留；无当前会话（空态 / 刷新自动
+      // 打开窗口）不收任何会话的文件也不聚焦——防止弹出文件模态浮层抢焦点
       const curId = activeSessionIdRef.current;
+      const extracted: Array<{ ref: FileRef; createdAt: number }> = [];
+      if (curId) {
+        for (const c of calls) {
+          const callSid = (c as { sessionId?: string }).sessionId;
+          if (callSid && callSid !== curId) continue;
+          const ref = fileRefFromCall(c);
+          if (!ref) continue;
+          extracted.push({
+            ref: { ...ref, ...(callSid ? { sessionId: callSid } : {}) } as FileRef,
+            createdAt: c.createdAt || Date.now(),
+          });
+        }
+      }
+      // live 新到文件 → 聚焦右栏文件（对齐旧 onFileRef 行为）；seen 认「首次
+      // 出现」，openSession 恢复路径只置 focus 不切 tab（恢复窗口内抑制聚焦）
+      const fresh = extracted.filter((x) => !seenFileIdsRef.current.has(x.ref.fileId));
+      for (const x of extracted) seenFileIdsRef.current.add(x.ref.fileId);
+      if (fresh.length > 0 && !suppressFileFocusRef.current) {
+        setFocusFileId(fresh[fresh.length - 1]!.ref.fileId);
+        setRightTab('file');
+      }
       setDeliveredFiles((prev) => {
         const next = curId
           ? prev.filter((x) => {
@@ -1327,16 +1362,9 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
               return sid === undefined || sid === curId;
             })
           : [...prev];
-        for (const c of calls) {
-          const callSid = (c as { sessionId?: string }).sessionId;
-          if (curId && callSid && callSid !== curId) continue;
-          const ref = fileRefFromCall(c);
-          if (!ref) continue;
-          if (!next.some((x) => x.ref.fileId === ref.fileId)) {
-            next.push({
-              ref: { ...ref, ...(callSid ? { sessionId: callSid } : {}) } as FileRef,
-              createdAt: c.createdAt || Date.now(),
-            });
+        for (const entry of extracted) {
+          if (!next.some((x) => x.ref.fileId === entry.ref.fileId)) {
+            next.push(entry);
           }
         }
         next.sort((a, b) => a.createdAt - b.createdAt);
@@ -1822,7 +1850,19 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     await refresh();
   };
 
+  /** 打开会话。恢复窗口抑制 live 文件聚焦：store.openSession 内部同步 dispatch
+   * clientToolCalls，listener 先于 restore 的 seen 记账跑，不抑制的话刷新后自动
+   * 打开会话会把「文件」模态浮层弹出来抢焦点（恢复只置 focus 不切 tab）。 */
   const openSession = async (sessionId: string, opts?: { keepSidebarSelection?: boolean }) => {
+    suppressFileFocusRef.current = true;
+    try {
+      await openSessionInner(sessionId, opts);
+    } finally {
+      suppressFileFocusRef.current = false;
+    }
+  };
+
+  const openSessionInner = async (sessionId: string, opts?: { keepSidebarSelection?: boolean }) => {
     const store = storeRef.current;
     if (!store) return;
     await store.openSession(sessionId);
@@ -1887,6 +1927,8 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
       // 列表失败时仅依赖 clientToolCalls / history
     }
     restored.sort((a, b) => a.createdAt - b.createdAt);
+    // 恢复的文件标记为已见：之后迟到的重复事件不再聚焦/切 tab
+    for (const r of restored) seenFileIdsRef.current.add(r.ref.fileId);
     setDeliveredFiles(restored);
     setFocusFileId(restored.length ? restored[restored.length - 1]!.ref.fileId : null);
     setConversationItems(state.chat.conversation ?? []);

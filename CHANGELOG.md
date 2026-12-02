@@ -6,6 +6,60 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.2 (2026-12-03)
+
+### fix(client-tools): send_file / html_ui display 投递即完成，不再挂起等 UI 回执
+
+**问题**（2026-12-03 大哥报告）：send_file 发文件时用户不在 session，工具一直 running
+等「客户端回执」；running 中切回 session 也不补回执，一直挂到 TTL 超时。
+
+**根因**（两层）：
+- 直接 bug：WebUI `ClientToolCallCard`「挂载即 resolve」的 effect 竞态——`firedRef`
+  在 setTimeout 回调前就置位，而 effect 依赖 `[locked, onReady]`（onReady 每渲染
+  新内联引用），任何一次重渲染都会 cleanup 掉未触发的 timer，随后 effect 因
+  firedRef 已置位直接 return，回执永不补发。切回会话的 `openSession` 必然产生
+  渲染突发（多批 setState + `listSessionFiles` await + live overlay 重取），
+  回执被吞、挂到 `ttlAt` 超时。
+- 结构根因：回执定义是「UI 挂载卡片」，把**送达**与**被看见**耦合——文件已持久化
+  （file release + 历史重建 FileCard），用户不在场却阻塞 Run 到超时，还把送达
+  误报 `expired` 失败给 LLM。
+
+**改动**：
+- **delivery 语义**（`gateway/gateway/client-tools-host.ts`）：`send_file` 与
+  `html_ui`（mode≠form）**投递即完成**——`releaseFile`/`saveHtmlAsset` 成功即终态
+  `succeeded`（结果 `data.delivered:true`，send_file 附 fileId/name/mime/sizeBytes），
+  不挂 pending、不发 `client_tool.pending`、**不需要 live 路由**（无 provider
+  照常投递；路由有则记 targetClientInstanceId 审计）。判定唯一实现
+  `isDeliveryCall`（按名判定，产品契约不随客户端 descriptor 漂移；send_file 恒是；
+  html_ui 仅 mode='form' 等人）；迟到 UI 回执按已终态拒。输入型（html_ui form /
+  photo_capture）仍挂 pending 等人（`arch/client-tools.md` §4.5）。资产落盘失败
+  fail-loud 返回 error，不谎报 delivered。
+- **effect 竞态修复**（webui `ClientToolCallCard.tsx`）：firedRef 只在回调真正
+  执行时置位 + latest-ref 回调（`ClientToolCallCard.resolve.test.tsx` 回归锚，
+  修复前 2/3 失败；含 form 模式不得自动回执的负向锚）。
+- **WebUI born-terminal 展示接线**（`ChatWorkspace.tsx`）：终态 call 随
+  `clientToolCalls` 事件合并 html_ui 预览（`webViewsFromCalls`）；live 新到文件
+  聚焦右栏文件 tab（对齐旧 onFileRef 行为）。openSession 恢复窗口抑制聚焦、
+  空态不收文件不聚焦——防刷新自动打开会话弹「文件」模态浮层抢焦点。
+- **openSession 竞态窗口**（`web/runtime/store.ts`）：`clientToolCalls` 拉取与
+  live 事件的陈旧窗口改**单调合并**（`pickClientToolCall` 终态优先 = 唯一规则，
+  live 入口同规则防终态回退；`mergeClientToolCalls` 并集 + 尾部 200 上限）；
+  切换分支订阅建立后重取一次补齐 chat 提交前丢失的事件（带会话守卫防跨会话污染）。
+- 契约文案更新（html_ui `{shown:true}` → `{delivered:true}`；卡片残余回执路径同步）；
+  `fileRefFromToolResult` 保持对旧 `{shown:true}` 历史结果兼容（含用例）。
+
+**测试**：`gateway-client-tools`（send_file 投递即完成 / 无 live 路由可投递 /
+迟到回执被拒；html_ui display 即完成、无路由可投递、资产落盘失败 fail-loud、
+form 仍等人）、`ClientToolCallCard.resolve`（重渲染不吞回执 + form 不自动回执）、
+`client-tool-calls-merge`（单调规则 / 截尾 8 用例）。独立评审（fresh-eyes）2 major
+4 minor 已核实修复；全量 6334 passed / 9 skipped，lint、五包 build 绿。
+
+**已知限制**：WebUI 心跳只覆盖 activeSessionId，切走 >90s provider 过期——
+输入型工具在用户久离后调用仍 `client_unavailable` 快速失败（同属「在场耦合」，
+本次未动，另行处理）。
+
+---
+
 ## v0.137.1 (2026-12-03)
 
 ### feat(providers): volcengine-ark factory plugin + anthropic-compat dialect mechanism

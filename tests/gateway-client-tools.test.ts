@@ -522,7 +522,7 @@ describe('ClientToolHost', () => {
   });
 });
 
-describe('ClientToolHost send_file release', () => {
+describe('ClientToolHost send_file delivery', () => {
   const sendFile: ClientToolDescriptor = {
     name: 'send_file',
     description: 'Release a gateway file for the user.',
@@ -559,7 +559,7 @@ describe('ClientToolHost send_file release', () => {
     return { host, events };
   }
 
-  it('stamps fileRef on pending call and resolves with small value', async () => {
+  it('completes at delivery time without UI receipt (born-terminal)', async () => {
     const { host, events } = makeSendFileHost(async () => ({
       fileId: 'f_abc',
       name: 'report.md',
@@ -568,7 +568,7 @@ describe('ClientToolHost send_file release', () => {
     }));
 
     const invoker = host.createInvoker();
-    const invokeP = invoker(
+    const outcome = await invoker(
       {
         name: 'send_file',
         args: { path: 'report.md', title: 'report' },
@@ -579,35 +579,74 @@ describe('ClientToolHost send_file release', () => {
       },
       makeToolContext({ sessionId: 's1', agentId: 'a1' }),
     );
-    await Promise.resolve();
 
-    const pending = events.find((e) => e.type === 'client_tool.pending');
-    expect(pending).toBeTruthy();
-    const call = pending!.data.call as {
+    // 投递即完成：不挂 pending、不等 UI 挂载回执
+    expect(outcome.status).toBe('ok');
+    if (outcome.status === 'ok' && outcome.result.kind === 'value') {
+      expect(outcome.result.data).toEqual({
+        delivered: true,
+        fileId: 'f_abc',
+        name: 'report.md',
+        mime: 'text/markdown',
+        sizeBytes: 20,
+      });
+    }
+    expect(events.some((e) => e.type === 'client_tool.pending')).toBe(false);
+    const resolved = events.find((e) => e.type === 'client_tool.resolved');
+    expect(resolved).toBeTruthy();
+    const call = resolved!.data.call as {
+      state: string;
       fileRef?: { fileId: string; name: string; mime: string; sizeBytes: number };
       args: Record<string, unknown>;
       preview?: unknown;
     };
+    expect(call.state).toBe('succeeded');
     expect(call.fileRef?.fileId).toBe('f_abc');
     expect(call.fileRef?.mime).toBe('text/markdown');
     expect(call.preview).toBeUndefined();
     expect(call.args.path).toBe('report.md');
+    // 已终态：迟到的 UI 回执被拒（不再存在可丢的回执）
+    expect(
+      host.resolveCall('ctc_send1', {
+        status: 'ok',
+        result: { kind: 'value', data: { shown: true } },
+      }),
+    ).toBeNull();
+  });
 
-    host.resolveCall('ctc_send1', {
-      status: 'ok',
-      result: {
-        kind: 'value',
-        data: {
-          shown: true,
-          fileId: 'f_abc',
-          name: 'report.md',
-          mime: 'text/markdown',
-          sizeBytes: 20,
-        },
-      },
+  it('completes even with no live client (delivery needs no route)', async () => {
+    const registry = new ClientToolRegistry();
+    const host = new ClientToolHost({
+      registry,
+      registerGlobalTool: () => {},
+      unregisterGlobalTool: () => {},
+      syncAgentTools: () => {},
+      emitSessionEvent: () => {},
+      releaseFile: async () => ({
+        fileId: 'f_orphan',
+        name: 'a.txt',
+        mime: 'text/plain',
+        sizeBytes: 1,
+      }),
+      makeCallId: () => 'ctc_send2',
+      defaultTimeoutMs: 5_000,
     });
-    const outcome = await invokeP;
+    // 不注册任何 client provider：delivery 不依赖 live 路由
+
+    const invoker = host.createInvoker();
+    const outcome = await invoker(
+      {
+        name: 'send_file',
+        args: { path: 'a.txt' },
+        sessionId: 's1',
+        agentId: 'a1',
+        callId: 'ctc_send2',
+        ttlAt: Date.now() + 5_000,
+      },
+      makeToolContext({ sessionId: 's1', agentId: 'a1' }),
+    );
     expect(outcome.status).toBe('ok');
+    expect(host.getCall('ctc_send2')?.state).toBe('succeeded');
   });
 
   it('maps PATH_FORBIDDEN to permission_denied without hanging', async () => {
@@ -656,6 +695,152 @@ describe('ClientToolHost send_file release', () => {
     expect(outcome.status).toBe('error');
     if (outcome.status === 'error') {
       expect(outcome.reason).toBe('invalid_arguments');
+    }
+  });
+});
+
+describe('ClientToolHost html_ui delivery semantics', () => {
+  const htmlUi: ClientToolDescriptor = {
+    name: 'html_ui',
+    description: 'HTML UI on client.',
+    parameters: {
+      title: { type: 'string', description: 'title', required: true },
+      html: { type: 'string', description: 'html', required: true },
+      mode: { type: 'string', description: 'mode', enum: ['display', 'form'] },
+    },
+    interaction: 'ui',
+    resultKinds: ['value'],
+  };
+
+  function makeHtmlHost() {
+    const registry = new ClientToolRegistry();
+    const events: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const host = new ClientToolHost({
+      registry,
+      registerGlobalTool: () => {},
+      unregisterGlobalTool: () => {},
+      syncAgentTools: () => {},
+      emitSessionEvent: (_sid, event) => {
+        events.push({ type: event.type, data: event.data });
+      },
+      saveHtmlAsset: async () => ({ assetId: 'att1', mime: 'text/html', sizeBytes: 3 }),
+      makeCallId: () => 'ctc_html1',
+      defaultTimeoutMs: 5_000,
+    });
+    host.registerClientTools({
+      sessionId: 's1',
+      clientInstanceId: 'web-1',
+      descriptors: [htmlUi],
+    });
+    return { host, events };
+  }
+
+  it('display mode completes at delivery time', async () => {
+    const { host, events } = makeHtmlHost();
+    const invoker = host.createInvoker();
+    const outcome = await invoker(
+      {
+        name: 'html_ui',
+        args: { title: 't', html: '<p>x</p>', mode: 'display' },
+        sessionId: 's1',
+        agentId: 'a1',
+        callId: 'ctc_html1',
+        ttlAt: Date.now() + 5_000,
+      },
+      makeToolContext({ sessionId: 's1', agentId: 'a1' }),
+    );
+    expect(outcome.status).toBe('ok');
+    if (outcome.status === 'ok' && outcome.result.kind === 'value') {
+      expect(outcome.result.data).toEqual({ delivered: true });
+    }
+    expect(events.some((e) => e.type === 'client_tool.pending')).toBe(false);
+  });
+
+  it('form mode still waits for the user', async () => {
+    const { host, events } = makeHtmlHost();
+    const invoker = host.createInvoker();
+    const invokeP = invoker(
+      {
+        name: 'html_ui',
+        args: { title: 't', html: '<form></form>', mode: 'form' },
+        sessionId: 's1',
+        agentId: 'a1',
+        callId: 'ctc_html1',
+        ttlAt: Date.now() + 5_000,
+      },
+      makeToolContext({ sessionId: 's1', agentId: 'a1' }),
+    );
+    await Promise.resolve();
+    expect(events.some((e) => e.type === 'client_tool.pending')).toBe(true);
+
+    host.resolveCall('ctc_html1', {
+      status: 'ok',
+      result: { kind: 'value', data: { submitted: true, values: { a: 1 } } },
+    });
+    const outcome = await invokeP;
+    expect(outcome.status).toBe('ok');
+  });
+
+  it('display mode delivers even with no live client (no route needed)', async () => {
+    const registry = new ClientToolRegistry();
+    const host = new ClientToolHost({
+      registry,
+      registerGlobalTool: () => {},
+      unregisterGlobalTool: () => {},
+      syncAgentTools: () => {},
+      emitSessionEvent: () => {},
+      saveHtmlAsset: async () => ({ assetId: 'att1', mime: 'text/html', sizeBytes: 3 }),
+      makeCallId: () => 'ctc_html2',
+      defaultTimeoutMs: 5_000,
+    });
+    // 不注册任何 client provider：delivery 不依赖 live 路由
+
+    const invoker = host.createInvoker();
+    const outcome = await invoker(
+      {
+        name: 'html_ui',
+        args: { title: 't', html: '<p>x</p>', mode: 'display' },
+        sessionId: 's1',
+        agentId: 'a1',
+        callId: 'ctc_html2',
+        ttlAt: Date.now() + 5_000,
+      },
+      makeToolContext({ sessionId: 's1', agentId: 'a1' }),
+    );
+    expect(outcome.status).toBe('ok');
+  });
+
+  it('display mode fails loud when html asset save fails (no false delivered)', async () => {
+    const registry = new ClientToolRegistry();
+    const host = new ClientToolHost({
+      registry,
+      registerGlobalTool: () => {},
+      unregisterGlobalTool: () => {},
+      syncAgentTools: () => {},
+      emitSessionEvent: () => {},
+      saveHtmlAsset: async () => {
+        throw new Error('disk full');
+      },
+      makeCallId: () => 'ctc_html3',
+      defaultTimeoutMs: 5_000,
+    });
+
+    const invoker = host.createInvoker();
+    const outcome = await invoker(
+      {
+        name: 'html_ui',
+        args: { title: 't', html: '<p>x</p>', mode: 'display' },
+        sessionId: 's1',
+        agentId: 'a1',
+        callId: 'ctc_html3',
+        ttlAt: Date.now() + 5_000,
+      },
+      makeToolContext({ sessionId: 's1', agentId: 'a1' }),
+    );
+    expect(outcome.status).toBe('error');
+    if (outcome.status === 'error') {
+      expect(outcome.reason).toBe('internal');
+      expect(outcome.hint).toMatch(/html asset save failed/);
     }
   });
 });

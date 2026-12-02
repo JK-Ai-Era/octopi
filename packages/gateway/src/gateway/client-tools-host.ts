@@ -441,14 +441,18 @@ export class ClientToolHost {
     abortSignal?: AbortSignal;
   }): Promise<ClientToolCallOutcome> {
     this.reapStale();
+    // delivery 型（isDeliveryCall）不依赖客户端回执：路由仅作审计/展示元数据，
+    // 无 live provider 也照常投递（见 isDeliveryCall 注释）
+    const delivery = isDeliveryCall(input.name, input.args);
     const route = this.deps.registry.resolveTarget(input.sessionId, input.name);
-    if (!route.ok) {
+    if (!route.ok && !delivery) {
       return {
         status: 'error',
         reason: route.reason === 'ambiguous' ? 'unsupported' : route.reason,
         hint: route.hint,
       };
     }
+    const routed = route.ok ? route : undefined;
 
     const call: ClientToolCall = {
       id: input.callId,
@@ -457,11 +461,11 @@ export class ClientToolHost {
       runId: input.runId,
       agentId: input.agentId,
       args: input.args,
-      targetClientInstanceId: route.clientInstanceId,
+      targetClientInstanceId: routed?.clientInstanceId,
       state: 'pending',
-      processing: route.descriptor.processing ?? 'server',
-      sensitivity: route.descriptor.device?.sensitivity ?? 'public',
-      pinnedClient: Boolean(route.descriptor.clientFilter?.instanceId),
+      processing: routed?.descriptor.processing ?? 'server',
+      sensitivity: routed?.descriptor.device?.sensitivity ?? 'public',
+      pinnedClient: Boolean(routed?.descriptor.clientFilter?.instanceId),
       createdAt: Date.now(),
       ttlAt: input.ttlAt,
     };
@@ -477,8 +481,17 @@ export class ClientToolHost {
             html,
           });
           call.assetId = asset.assetId;
-        } catch {
-          // 落盘失败不阻塞展示；call 仍带 args.html
+        } catch (err) {
+          // delivery 型的「已写入会话」承诺依赖资产落盘（args.html 大正文在
+          // metadata 落盘会被截断），失败必须 fail-loud，不得返回 delivered:true
+          if (delivery) {
+            return {
+              status: 'error',
+              reason: 'internal',
+              hint: `html asset save failed: ${err instanceof Error ? err.message : String(err)}`,
+            };
+          }
+          // pending 型（form）：落盘失败不阻塞展示；call 仍带 args.html
         }
       }
     }
@@ -522,6 +535,16 @@ export class ClientToolHost {
           hint: message,
         };
       }
+    }
+
+    // delivery 型（send_file / html_ui 非 form）：投递即完成——资产已持久化
+    // （file release / html asset），用户回到会话即可见。「是否被看过」不属于
+    // 工具结果，也不阻塞 Run 等 UI 挂载回执：不挂 pending、不发
+    // client_tool.pending，UI 侧不存在可丢的回执（2026-12-03 语义）。
+    if (delivery) {
+      const outcome = deliveryOutcome(call);
+      this.completeCall(call, outcome);
+      return outcome;
     }
 
     const outcome = await new Promise<ClientToolCallOutcome>((resolve, reject) => {
@@ -585,35 +608,36 @@ export class ClientToolHost {
     if (pending.abortSignal && pending.onAbort) {
       pending.abortSignal.removeEventListener('abort', pending.onAbort);
     }
-    pending.call.state = outcome.status === 'ok' ? 'succeeded' : 'failed';
-    pending.call.outcome = outcome;
-    if (outcome.processing) pending.call.processing = outcome.processing;
-    if (
-      outcome.status === 'ok' &&
-      pending.call.targetClientInstanceId
-    ) {
+    this.calls.delete(callId);
+    this.completeCall(pending.call, outcome);
+    pending.resolve(outcome);
+  }
+
+  /** 终态迁移 + 事件 + 持久化（pending 等待与 delivery 即时完成共用唯一路径） */
+  private completeCall(call: ClientToolCall, outcome: ClientToolCallOutcome): void {
+    call.state = outcome.status === 'ok' ? 'succeeded' : 'failed';
+    call.outcome = outcome;
+    if (outcome.processing) call.processing = outcome.processing;
+    if (outcome.status === 'ok' && call.targetClientInstanceId) {
       this.deps.registry.notePreferred(
-        pending.call.sessionId,
-        pending.call.name,
-        pending.call.targetClientInstanceId,
+        call.sessionId,
+        call.name,
+        call.targetClientInstanceId,
       );
     }
-    this.calls.delete(callId);
-    this.pushRecentTerminal(pending.call);
+    this.pushRecentTerminal(call);
 
-    this.deps.emitSessionEvent(pending.call.sessionId, {
+    this.deps.emitSessionEvent(call.sessionId, {
       type: 'client_tool.resolved',
-      sessionId: pending.call.sessionId,
+      sessionId: call.sessionId,
       timestamp: Date.now(),
-      data: { call: publicCall(pending.call) },
-      agentId: pending.call.agentId,
+      data: { call: publicCall(call) },
+      agentId: call.agentId,
     });
 
-    void Promise.resolve(this.deps.persistCall?.(pending.call)).catch(() => {
+    void Promise.resolve(this.deps.persistCall?.(call)).catch(() => {
       // 持久化失败不改变工具结局；权威在内存 call 与 tool_result
     });
-
-    pending.resolve(outcome);
   }
 
   private pushRecentTerminal(call: ClientToolCall): void {
@@ -678,6 +702,33 @@ export class ClientToolHost {
     }
     return createSinkStreamTool(descriptor, { transport, openChannel, handleKey });
   }
+}
+
+/**
+ * delivery 型调用：投递即完成，不等 UI 挂载回执。
+ *
+ * 判定按**名字**（产品契约，不随客户端 descriptor 漂移）：send_file 恒为
+ * delivery（文件 release 已持久化，用户回到会话即可从 FileCard/历史重建看到）；
+ * html_ui 仅 mode='form' 是用户输入型（真等人），其余（display）为 delivery。
+ * photo_capture 等 device 型永远等用户。客户端把 send_file/html_ui 注册成
+ * device/consent 型不改变其投递语义——这两个名字的语义由 Host 拥有。
+ */
+function isDeliveryCall(name: ClientToolName, args: Record<string, unknown>): boolean {
+  if (name === 'send_file') return true;
+  if (name === 'html_ui') return args.mode !== 'form';
+  return false;
+}
+
+/** delivery 型的完成结果：结果 =「已写入会话」，不含「是否被看过」 */
+function deliveryOutcome(call: ClientToolCall): ClientToolCallOutcome {
+  const data: Record<string, unknown> = { delivered: true };
+  if (call.fileRef) {
+    data.fileId = call.fileRef.fileId;
+    data.name = call.fileRef.name;
+    data.mime = call.fileRef.mime;
+    data.sizeBytes = call.fileRef.sizeBytes;
+  }
+  return { status: 'ok', result: { kind: 'value', data } };
 }
 
 function publicCall(call: ClientToolCall): Record<string, unknown> {

@@ -103,6 +103,39 @@ export class ToolEvent extends RuntimeEvent<{ tools: ToolRun[] }> {}
 export class ApprovalEvent extends RuntimeEvent<{ approvals: PendingApproval[] }> {}
 export class QuestionsEvent extends RuntimeEvent<{ questions: PendingQuestion[] }> {}
 export class ClientToolCallsEvent extends RuntimeEvent<{ calls: ClientToolCallDto[] }> {}
+
+/**
+ * 终态优先挑选（单调规则唯一实现）：终态（succeeded/failed）不可逆，迟到的
+ * pending 帧不回退终态；其余情况 incoming 覆盖。
+ */
+export function pickClientToolCall(
+  existing: ClientToolCallDto | undefined,
+  incoming: ClientToolCallDto,
+): ClientToolCallDto {
+  if (!existing) return incoming;
+  if (existing.state !== 'pending' && incoming.state === 'pending') return existing;
+  return incoming;
+}
+
+/**
+ * clientToolCalls 合并（单调：终态优先，见 pickClientToolCall）。openSession 的
+ * 拉取与 live 事件各有陈旧窗口——拉取可能缺「拉取后新到」的 call，live 列表可能
+ * 缺「拉取前已推进终态」的更新；整表替换会让后写覆盖先写（并发写残片）。
+ * 双 pending 时取 incoming：校准重取的 fetched 更新；同会话路径的 fetched 可能
+ * 略旧，但 pending 载荷几乎相同，覆盖无害。上限与 live 入口同口径（尾部 200）。
+ */
+export function mergeClientToolCalls(
+  live: ClientToolCallDto[],
+  fetched: ClientToolCallDto[],
+): ClientToolCallDto[] {
+  const out = [...live];
+  for (const c of fetched) {
+    const idx = out.findIndex((x) => x.id === c.id);
+    if (idx < 0) out.push(c);
+    else out[idx] = pickClientToolCall(out[idx], c);
+  }
+  return out.length > 200 ? out.slice(-200) : out;
+}
 export class ClientStreamsEvent extends RuntimeEvent<{
   streams: ClientStreamChannelDto[];
   samples: Map<string, unknown[]>;
@@ -1077,9 +1110,18 @@ export class OctopiRuntimeStore extends EventTarget {
 
     // ── 同会话重开：live 为权威，刷新 tasks/approvals/questions/clientToolCalls ──
     if (isSameSession) {
-      // 会话元数据与 chat 一起提交（原子）：此后再无可能让两者分属不同会话
+      // 会话元数据与 chat 一起提交（原子）：此后再无可能让两者分属不同会话。
+      // clientToolCalls 单调合并而非整表替换：await 窗口内 live 事件已写入的
+      // call（含拉取后才终态的）不能被拉取快照覆盖回退
       this.currentSession = view;
-      this.chat = { ...this.chat, tasks, schedules, approvals, questions, clientToolCalls };
+      this.chat = {
+        ...this.chat,
+        tasks,
+        schedules,
+        approvals,
+        questions,
+        clientToolCalls: mergeClientToolCalls(this.chat.clientToolCalls, clientToolCalls),
+      };
       this.dispatch('session', new SessionEvent('session', { session: this.currentSession }));
       this.dispatch('tasks', new TasksEvent('tasks', { tasks }));
       this.dispatch('schedules', new SchedulesEvent('schedules', { schedules }));
@@ -1345,6 +1387,19 @@ export class OctopiRuntimeStore extends EventTarget {
       } catch {
         // 校准失败不影响会话打开（后续 WS 事件自愈）
       }
+    }
+
+    // 订阅窗口校准（clientToolCalls）：chat 提交前到达的 pending/resolved 事件
+    // 会被会话过滤丢弃；订阅建立后重取一次并单调合并补齐，随后统一 dispatch
+    try {
+      const callsNow = await this.client.listClientToolCalls(sessionId);
+      // await 期间用户可能已切走（同上方 observer 写回口径）：丢弃本写回，
+      // 防 A 的 calls 并进 B 的 chat（merge 是并集，污染会滞留）
+      if (this.chat.sessionId === sessionId) {
+        this.chat.clientToolCalls = mergeClientToolCalls(this.chat.clientToolCalls, callsNow);
+      }
+    } catch {
+      // 校准失败不影响会话打开（下次重开 / live 事件补齐）
     }
 
     this.dispatch('session', new SessionEvent('session', { session: this.currentSession }));
@@ -2656,11 +2711,10 @@ export class OctopiRuntimeStore extends EventTarget {
     if (!raw?.id) return;
     const idx = this.chat.clientToolCalls.findIndex((c) => c.id === raw.id);
     const next = [...this.chat.clientToolCalls];
-    if (raw.state === 'pending') {
-      if (idx >= 0) next[idx] = raw;
-      else next.push(raw);
-    } else if (idx >= 0) {
-      next[idx] = raw;
+    // 与 mergeClientToolCalls 同一条单调规则（唯一实现 pickClientToolCall）：
+    // 迟到的 pending 帧不回退已终态的 call
+    if (idx >= 0) {
+      next[idx] = pickClientToolCall(next[idx], raw);
     } else {
       // 终态（send_file/html_ui 回放）也要进列表，避免重启后卡片丢失
       next.push(raw);

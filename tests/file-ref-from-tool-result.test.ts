@@ -13,7 +13,15 @@ describe('fileRefFromToolResult', () => {
     sizeBytes: 6,
   };
 
-  it('从 ClientToolCallCard.resolve 的 value.data 恢复', () => {
+  it('从 delivery 结果 value.data 恢复（delivered）', () => {
+    const result = {
+      kind: 'value',
+      data: { delivered: true, ...ref },
+    };
+    expect(fileRefFromToolResult('send_file', result)).toEqual(ref);
+  });
+
+  it('兼容旧版 {shown:true} 结果（升级前的历史 tool_result）', () => {
     const result = {
       kind: 'value',
       data: { shown: true, ...ref },

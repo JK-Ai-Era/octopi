@@ -257,7 +257,7 @@ export function ClientToolCallCard({
           onDisplayReady={() => {
             if (htmlUi.mode !== 'display' || locked) return;
             void finish(
-              { status: 'ok', result: { kind: 'value', data: { shown: true } } },
+              { status: 'ok', result: { kind: 'value', data: { delivered: true } } },
               preview ?? undefined,
             );
           }}
@@ -286,7 +286,7 @@ export function ClientToolCallCard({
               result: {
                 kind: 'value',
                 data: {
-                  shown: true,
+                  delivered: true,
                   fileId: fileRef.fileId,
                   name: fileRef.name,
                   mime: fileRef.mime,
@@ -337,13 +337,21 @@ function SendFileBody({
   onReady: () => void;
 }) {
   const firedRef = useRef(false);
+  // latest-ref：onReady 每次渲染都是新内联引用，不能进 effect deps
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
   const t = useT();
   useEffect(() => {
     if (firedRef.current || locked) return;
-    firedRef.current = true;
-    const timer = setTimeout(onReady, 0);
+    // firedRef 只在回调真正执行时置位。旧写法「先置位再 setTimeout」会在
+    // 依赖变化（onReady 新引用）cleanup 掉 timer 后永不补发——切回会话的
+    // 渲染突发吞掉回执（ClientToolCallCard.resolve.test.tsx 回归锚）。
+    const timer = setTimeout(() => {
+      firedRef.current = true;
+      onReadyRef.current();
+    }, 0);
     return () => clearTimeout(timer);
-  }, [locked, onReady]);
+  }, [locked]);
 
   return (
     <div style={{ display: 'grid', gap: 8 }}>
@@ -380,6 +388,9 @@ function HtmlUiBody({
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [collecting, setCollecting] = useState(false);
   const displayFiredRef = useRef(false);
+  // latest-ref：onDisplayReady 每次渲染都是新内联引用，不能进 effect deps
+  const onDisplayReadyRef = useRef(onDisplayReady);
+  onDisplayReadyRef.current = onDisplayReady;
   const t = useT();
 
   useEffect(() => {
@@ -396,10 +407,13 @@ function HtmlUiBody({
 
   useEffect(() => {
     if (mode !== 'display' || displayFiredRef.current) return;
-    displayFiredRef.current = true;
-    const timer = setTimeout(onDisplayReady, 0);
+    // firedRef 只在回调真正执行时置位（同 SendFileBody：防重渲染吞回执）
+    const timer = setTimeout(() => {
+      displayFiredRef.current = true;
+      onDisplayReadyRef.current();
+    }, 0);
     return () => clearTimeout(timer);
-  }, [mode, onDisplayReady]);
+  }, [mode]);
 
   const collectAndSubmit = () => {
     if (locked || collecting) return;
