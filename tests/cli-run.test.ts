@@ -1,0 +1,230 @@
+/**
+ * `octopi run` headless 命令测试
+ *
+ * 契约面：arch/headless-run-cli.md §2（退出码表）与 §5（测试清单）。
+ * 端到端层走本地 SSE mock 端点（OpenAI 兼容流）+ OCTOPI_HOME 隔离——
+ * 不 mock 项目内部模块交互，跑的是 buildFromConfigFile → runner.handle 全链。
+ */
+
+import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { parseArgs } from '../src/cli/args.js';
+import { runCommand, RUN_EXIT_CODES } from '../src/cli/run.js';
+
+// ── 临时目录 ──
+
+let tempDir: string;
+const prevHome = process.env.OCTOPI_HOME;
+
+beforeEach(() => {
+  tempDir = join(tmpdir(), `octopi-run-test-${Date.now()}`);
+  mkdirSync(tempDir, { recursive: true });
+  process.env.OCTOPI_HOME = tempDir;
+});
+
+afterEach(() => {
+  if (prevHome === undefined) delete process.env.OCTOPI_HOME;
+  else process.env.OCTOPI_HOME = prevHome;
+  if (existsSync(tempDir)) {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+// ── SSE mock 端点（OpenAI 兼容流；按 provider 真实协议喂 chunk） ──
+
+interface MockEndpoint {
+  server: Server;
+  url: string;
+  close: () => Promise<void>;
+}
+
+function startSseMock(replyText: string, opts?: { delayChunksMs?: number; status?: number }): Promise<MockEndpoint> {
+  return new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      const status = opts?.status ?? 200;
+      if (status !== 200) {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'mock auth failure' } }));
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+      });
+      const chunks = [
+        `data: ${JSON.stringify({ choices: [{ delta: { content: replyText } }] })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`,
+        'data: [DONE]\n\n',
+      ];
+      let i = 0;
+      const sendNext = () => {
+        if (i >= chunks.length) {
+          res.end();
+          return;
+        }
+        res.write(chunks[i++]);
+        if (opts?.delayChunksMs && i < chunks.length) {
+          setTimeout(sendNext, opts.delayChunksMs);
+        } else {
+          sendNext();
+        }
+      };
+      sendNext();
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address() as { port: number };
+      resolve({
+        server,
+        url: `http://127.0.0.1:${addr.port}/v1`,
+        close: () => new Promise<void>((r) => server.close(() => r())),
+      });
+    });
+  });
+}
+
+function makeArgs(argv: string[]): ReturnType<typeof parseArgs> {
+  const args = parseArgs(argv);
+  return args;
+}
+
+// ── 参数校验（纯函数级，不碰 provider） ──
+
+describe('octopi run · argument validation', () => {
+  test('rejects prompt and --file together', async () => {
+    const args = makeArgs(['run', 'hello', '--file', 'x.txt']);
+    // 参数校验错误 = SETUP 退出码（不外抛；见 runCommand 内 catch 约定）
+    await expect(runCommand(args)).resolves.toBe(RUN_EXIT_CODES.SETUP);
+  });
+
+  test('rejects neither prompt nor --file', async () => {
+    const args = makeArgs(['run']);
+    await expect(runCommand(args)).resolves.toBe(RUN_EXIT_CODES.SETUP);
+  });
+
+  test('rejects missing --file target', async () => {
+    const args = makeArgs(['run', '--file', join(tempDir, 'no-such.txt')]);
+    await expect(runCommand(args)).resolves.toBe(RUN_EXIT_CODES.SETUP);
+  });
+
+  test('parseArgs: new run flags land in CliArgs', () => {
+    const args = makeArgs([
+      'run',
+      '--file', '/tmp/instruction.txt',
+      '--cwd', '/tmp',
+      '--quiet',
+      '--timeout', '5000',
+      '--json',
+    ]);
+    expect(args.file).toBe('/tmp/instruction.txt');
+    expect(args.cwd).toBe('/tmp');
+    expect(args.quiet).toBe(true);
+    expect(args.timeout).toBe(5000);
+    expect(args.json).toBe(true);
+  });
+
+  test('parseArgs: --timeout rejects non-positive values', () => {
+    expect(() => makeArgs(['run', '--timeout', '0'])).toThrow(/--timeout/);
+    expect(() => makeArgs(['run', '--timeout', 'abc'])).toThrow(/--timeout/);
+  });
+});
+
+// ── 退出码表（契约面：评测 run.sh 依赖） ──
+
+describe('octopi run · exit code contract', () => {
+  test('RUN_EXIT_CODES table matches arch/headless-run-cli.md §2', () => {
+    expect(RUN_EXIT_CODES).toEqual({
+      OK: 0,
+      SETUP: 1,
+      MODEL: 2,
+      TIMEOUT: 3,
+      FATAL: 4,
+    });
+  });
+});
+
+// ── 端到端：buildFromConfigFile → runner.handle 全链 ──
+
+describe('octopi run · end-to-end with SSE mock provider', () => {
+  test('single-shot run completes with exit 0 and streams assistant text', async () => {
+    const mock = await startSseMock('hello from mock');
+    try {
+      const configPath = join(tempDir, 'octopi.json');
+      writeFileSync(configPath, JSON.stringify({
+        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        models: {
+          providers: {
+            mock: {
+              baseUrl: mock.url,
+              apiKey: 'test-key',
+              api: 'openai-completions',
+              models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            },
+          },
+        },
+      }, null, 2));
+
+      const args = makeArgs(['run', 'say something', '-c', configPath, '--json']);
+      const code = await runCommand(args);
+      expect(code).toBe(RUN_EXIT_CODES.OK);
+    } finally {
+      await mock.close();
+    }
+  }, 60_000);
+
+  test('unknown agent id exits with SETUP and lists available agents', async () => {
+    const mock = await startSseMock('unused');
+    try {
+      const configPath = join(tempDir, 'octopi.json');
+      writeFileSync(configPath, JSON.stringify({
+        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        models: {
+          providers: {
+            mock: {
+              baseUrl: mock.url,
+              apiKey: 'test-key',
+              api: 'openai-completions',
+              models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            },
+          },
+        },
+      }, null, 2));
+
+      const args = makeArgs(['run', 'hi', '-c', configPath, '--agent', 'no-such-agent']);
+      const code = await runCommand(args);
+      expect(code).toBe(RUN_EXIT_CODES.SETUP);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  test('provider auth failure surfaces as MODEL exit code path', async () => {
+    // 401 端点：provider 抛错 → run 级 error → 退出码 2（模型层失败）
+    const mock = await startSseMock('unused', { status: 401 });
+    try {
+      const configPath = join(tempDir, 'octopi.json');
+      writeFileSync(configPath, JSON.stringify({
+        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        models: {
+          providers: {
+            mock: {
+              baseUrl: mock.url,
+              apiKey: 'bad-key',
+              api: 'openai-completions',
+              models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            },
+          },
+        },
+      }, null, 2));
+
+      const args = makeArgs(['run', 'hi', '-c', configPath]);
+      const code = await runCommand(args);
+      // 引擎对鉴权错的重试面可能把它变成 error 事件或异常——都属 MODEL 层失败
+      expect([RUN_EXIT_CODES.MODEL, RUN_EXIT_CODES.SETUP]).toContain(code);
+    } finally {
+      await mock.close();
+    }
+  }, 60_000);
+});

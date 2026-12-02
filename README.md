@@ -96,12 +96,24 @@ that key into the WebUI login page's "Access key" field.
 ```bash
 octopi serve start   # gateway + web console; the wizard can do this for you
 octopi chat          # TUI chat, same agent, same config
+octopi run "…"       # headless single-shot run (no TUI, no gateway; exit code = result)
 octopi doctor        # diagnose deployment/config, no LLM needed
 octopi --version     # installed version (also: octopi version, or -v)
 ```
 
 Bare `octopi` follows the same rule: uninitialized → the init wizard,
 initialized → TUI chat.
+
+**Headless / CI**: `octopi run` executes one prompt through the full agent
+mechanism — same config bridge as the gateway (persona, tools, skills, memory,
+session persistence), no TUI and no server. Give the prompt inline or with
+`--file`; the process exit code is the contract (`0` completed, `1` setup,
+`2` model failure, `3` timeout, `4` fatal) and `--json` prints a summary line
+(sessionId, steps, toolCalls, durationMs). Example:
+
+```bash
+octopi run --file task.txt --json -q
+```
 
 **Prefer the browser?** `octopi init --web` starts the service for you if it is
 not running (`serve start`, itself idempotent), then opens the Web wizard at the

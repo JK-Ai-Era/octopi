@@ -112,6 +112,13 @@ async function main(): Promise<void> {
     case 'llmDiff':
       await llmDiffCommand(args);
       break;
+    case 'run': {
+      // headless 单发执行（arch/headless-run-cli.md）：退出码即结果，评测/CI 契约面
+      const { runCommand } = await import('./run.js');
+      const code = await runCommand(args);
+      process.exit(code);
+      break;
+    }
     default:
       console.error(`Unknown command: ${args.command}`);
       showHelp();

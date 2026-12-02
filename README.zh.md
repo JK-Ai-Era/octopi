@@ -82,11 +82,21 @@ octopi init
 ```bash
 octopi serve start   # gateway + Web 控制台（向导可以直接替你起）
 octopi chat          # 终端 TUI 对话，同一个 agent、同一份配置
+octopi run "…"       # headless 单次执行（无 TUI、无 gateway；退出码即结果）
 octopi doctor        # 诊断部署/配置，不需要 LLM
 octopi --version     # 已安装版本（也可: octopi version / -v）
 ```
 
 裸跑 `octopi` 同一规则：未初始化 → 进 init 向导；已初始化 → 进终端对话。
+
+**无人值守 / CI**：`octopi run` 以完整 agent 机制执行一条提示词——与 gateway 同一配置桥
+（persona、工具、技能、记忆、会话持久化），不启 TUI、不启服务。提示词直接内联或用
+`--file` 给文件；进程退出码即契约（`0` 完成、`1` 配置错、`2` 模型失败、`3` 超时、
+`4` 致命错），`--json` 会多打一行摘要（sessionId、steps、toolCalls、durationMs）。示例：
+
+```bash
+octopi run --file task.txt --json -q
+```
 
 **偏好浏览器？** `octopi init --web` 会在服务没跑时替你启动（`serve start` 本身幂等），
 然后按 setup 链接打开 Web 向导。全新部署上这条链接就是 `octopi serve start` 打印的那条：

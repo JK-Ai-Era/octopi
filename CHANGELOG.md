@@ -6,6 +6,25 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.136.37 (2026-12-02)
+
+### feat(cli): add `octopi run` — headless single-shot execution
+
+- New `octopi run [prompt] | --file <path>` command: one prompt through the full
+  agent mechanism (same config bridge as the gateway: persona, tools, skills,
+  memory, session persistence), no TUI, no gateway, no init wizard.
+- Exit-code contract for CI / benchmark harnesses: `0` completed, `1` setup,
+  `2` model failure (via `engine.error`), `3` `--timeout` abort, `4` fatal.
+  `--json` prints a summary line (sessionId, steps, toolCalls, durationMs).
+- Flags: `--file/-f`, `--agent`, `--session`, `--cwd`, `--model`, `--quiet/-q`,
+  `--timeout <ms>`, `--json`.
+- `ask_user` stays unregistered (no UI to answer it); high-risk confirmation
+  keeps its fail-safe reject — headless inherits both, no new code paths.
+- Design: `arch/headless-run-cli.md`; tests: `tests/cli-run.test.ts`
+  (exit-code table, SSE-mock end-to-end, error paths).
+
+---
+
 ## v0.136.36 (2026-12-02)
 
 ### docs(agents): clarify context assembly placement in the eight-layer summary

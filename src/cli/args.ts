@@ -44,6 +44,14 @@ export interface CliArgs {
   positional: string[];
   /** skill reject/approve：审查意见（回传提交会话） */
   findings?: string;
+  /** run：--file 消息文件路径 */
+  file?: string;
+  /** run：RunConfig.cwd 覆盖 */
+  cwd?: string;
+  /** run：静默事件流，仅输出最终文本 */
+  quiet?: boolean;
+  /** run：进程级软超时（ms；到点 abort） */
+  timeout?: number;
 }
 
 /**
@@ -88,6 +96,10 @@ export function parseArgs(argv: string[] = process.argv.slice(2)): CliArgs {
   let provider: string | undefined;
   let model: string | undefined;
   let findings: string | undefined;
+  let file: string | undefined;
+  let cwd: string | undefined;
+  let quiet = false;
+  let timeout: number | undefined;
   const positional: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -191,6 +203,26 @@ export function parseArgs(argv: string[] = process.argv.slice(2)): CliArgs {
       case '--findings':
         findings = requireFlagValue(argv, ++i, '--findings');
         break;
+      case '--file':
+      case '-f':
+        file = requireFlagValue(argv, ++i, '--file');
+        break;
+      case '--cwd':
+        cwd = requireFlagValue(argv, ++i, '--cwd');
+        break;
+      case '--quiet':
+      case '-q':
+        quiet = true;
+        break;
+      case '--timeout': {
+        const raw = requireFlagValue(argv, ++i, '--timeout');
+        // 负数/非数字会让 setTimeout 立即触发误判超时——校验后再生效
+        if (!/^\d+$/.test(raw) || Number(raw) === 0) {
+          throw new Error(`--timeout expects a positive integer (ms), got "${raw}"`);
+        }
+        timeout = Number(raw);
+        break;
+      }
       default:
         positional.push(argv[i]!);
         break;
@@ -225,5 +257,9 @@ export function parseArgs(argv: string[] = process.argv.slice(2)): CliArgs {
     model,
     positional,
     findings,
+    file,
+    cwd,
+    quiet,
+    timeout,
   };
 }

@@ -30,6 +30,8 @@ Commands:
   serve status      Show Gateway server status
   serve fg          Start the Gateway server in foreground (for debugging)
   chat  (or tui)        Interactive TUI chat with an agent
+  run                   Headless single-shot execution (no TUI, no gateway;
+                        exit code is the result — see Exit Codes below)
   agent new           Create an agent wizard (pick type → name → attach knowledge → chat)
   health            Check the health of configured providers
   webui start       Start the Web UI server
@@ -86,6 +88,12 @@ Options:
   --limit <n>           llm-diff: number of calls to show (0 = all, default 20)
   --cache-discount <r>  llm-diff: cache-hit price as a ratio of full price (default 0.1);
                         used for the aging payback estimate
+  --file, -f <path>     run: read the message from a file (mutually exclusive with prompt)
+  --session <id>        run: explicit sessionId (default run:<uuid>)
+  --cwd <path>          run: override the working directory for this run
+  --quiet, -q           run: suppress event stream; print only the final text
+  --timeout <ms>        run: soft timeout; aborts the run at a message boundary
+  --json                run: print a JSON summary line when finished
   --help, -h            Show this help message
 
 Examples:
@@ -100,6 +108,10 @@ Examples:
   octopi serve fg -c ./my-config.json   # foreground mode
   octopi chat -c ./my-config.json
   octopi health -c ./my-config.json
+  octopi run -c ./my-config.json "fix the failing test in tests/a.test.ts"
+  octopi run --file task.txt --json -q
+
+Exit codes for run: 0=completed 1=setup/config error 2=model failure 3=timeout 4=fatal
 `);
 }
 
