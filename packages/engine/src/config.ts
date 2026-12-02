@@ -834,9 +834,9 @@ export interface ModelProviderConfig {
   baseUrl: string;
   /** API Key（支持 ${ENV_VAR} 语法）；省略/空 = 不发鉴权（keyless） */
   apiKey?: string;
-  /** API 协议类型；与 plugin 二选一（恰好设置其一） */
+  /** API 协议族；与 plugin 可叠加（plugin 在协议族上做方言），缺省 openai-completions */
   api?: 'openai-completions' | 'anthropic-messages';
-  /** 插件 Provider 贡献 id（manifest contributes.providers）；与 api 二选一 */
+  /** 插件 Provider 贡献 id（manifest contributes.providers）；可选叠加在 api 之上 */
   plugin?: string;
   /** 此 provider 下的模型列表 */
   models: ModelCapability[];
@@ -1440,8 +1440,9 @@ export async function createWireDumpSinkFromConfig(
 /**
  * 从 ModelProviderConfig 创建 ModelProvider 实例
  *
- * `api` 选择内置适配器（OpenAI / Anthropic）；`plugin` 路由到插件 Provider 工厂。
- * 两者恰好设置其一。使用动态 import 以支持 ESM。
+ * `api` 选择内置适配器（OpenAI / Anthropic）；`plugin` 路由到插件 Provider 工厂，
+ * 可叠加在 `api` 之上（插件按协议族做方言）；两者都未设置时报错。
+ * 使用动态 import 以支持 ESM。
  *
  * @param name - provider 名称
  * @param pc - provider 配置
@@ -1459,8 +1460,8 @@ export async function createProviderFromConfig(
     ) => import('./harness/extension/plugin-ecosystem/plugins/contribution-registry.js').PluginProviderRecord | undefined;
   },
 ): Promise<ModelProvider> {
-  if ((pc.api === undefined) === (pc.plugin === undefined)) {
-    throw new Error(`Provider "${name}": exactly one of api | plugin must be set`);
+  if (pc.api === undefined && pc.plugin === undefined) {
+    throw new Error(`Provider "${name}": one of api | plugin must be set`);
   }
   const models: PluginProviderModelEntry[] = pc.models.map((m) => {
     const entry: PluginProviderModelEntry = { name: m.name ?? m.id };
@@ -1496,6 +1497,7 @@ export async function createProviderFromConfig(
       models,
       ...(defaultModel === undefined ? {} : { defaultModel }),
       ...(pc.timeoutSeconds === undefined ? {} : { timeoutMs: pc.timeoutSeconds * 1000 }),
+      ...(pc.api === undefined ? {} : { api: pc.api }),
       options: pc.options ?? {},
     });
     // 最小契约校验 + name 绑定：工厂结果必须挂在配置键下，

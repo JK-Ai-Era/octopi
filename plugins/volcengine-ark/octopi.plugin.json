@@ -1,0 +1,11 @@
+{
+  "id": "volcengine-ark",
+  "apiVersion": "1",
+  "version": "0.1.0",
+  "name": "Volcano Ark Provider Adapter",
+  "description": "Factory provider contribution `volcengine-ark`: the Volcano Ark thinking dialect, layered on the provider's declared api protocol family — anthropic-messages (thinking.type + output_config.effort, per-family off support with explicit degradation for always-thinking GLM-5.x) or openai-completions (same thinking fields on Chat Completions). Compose with options for per-instance tuning.",
+  "entry": "index.mjs",
+  "engine": { "octopi": ">=0.137.1" },
+  "configSchema": { "type": "object" },
+  "contributes": { "providers": ["volcengine-ark"] }
+}

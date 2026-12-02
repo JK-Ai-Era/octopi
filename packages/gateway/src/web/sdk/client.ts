@@ -856,7 +856,7 @@ export interface RedactedProviderDto {
   models: Array<Record<string, unknown>>;
   timeoutSeconds?: number;
   apiKey: RedactedSecretDto;
-  /** 插件 Provider 贡献 id（与 api 二选一） */
+  /** 插件 Provider 贡献 id；可选叠加在 api 之上 */
   plugin?: string;
   /** 插件自定义旋钮（非密钥；原样透传） */
   options?: Record<string, unknown>;
@@ -972,9 +972,9 @@ export interface ModelPresetDto {
   label: string;
   /** 展示名本地化（缺省回落 label） */
   labels?: Record<string, string>;
-  /** 内置协议；与 plugin 恰好其一（插件 provider 无 api） */
+  /** 内置协议；与 plugin 可叠加（plugin 在协议族上做方言；纯内置 provider 无 plugin） */
   api?: 'openai-completions' | 'anthropic-messages';
-  /** 插件 Provider 贡献 id（与 api 恰好其一） */
+  /** 插件 Provider 贡献 id；可选叠加在 api 之上 */
   plugin?: string;
   baseUrl: string;
   apiKeyEnvHint: string;

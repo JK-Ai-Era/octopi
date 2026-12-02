@@ -47,6 +47,50 @@ describe('resolvePluginProviderOption 出厂插件发现', () => {
     expect(typeof provider.chat).toBe('function');
   });
 
+  it('deepseek 双分支：api=anthropic-messages 走标准形状（空家族），缺省走 openai-compat', async () => {
+    if (factoryPluginsRoot() === null) return;
+    const opt = await resolvePluginProviderOption(configWithPlugins());
+    // anthropic 线：api+plugin 叠加 → AnthropicCompatProvider（空家族 = 标准 wire）
+    const anth = await createProviderFromConfig(
+      'deepseek-anthropic',
+      {
+        baseUrl: 'https://api.deepseek.com/anthropic',
+        apiKey: 'sk-test',
+        api: 'anthropic-messages',
+        plugin: 'deepseek',
+        models: [{ id: 'deepseek-v4-pro', reasoning: true }],
+      },
+      opt,
+    );
+    expect(anth.name).toBe('deepseek-anthropic');
+    const anthWire = (anth as unknown as {
+      wireBodyFor(r: { messages: unknown[]; thinkingLevel?: string; maxTokens: number }, mode: 'chat'): Record<string, unknown>;
+    }).wireBodyFor({ messages: [], thinkingLevel: 'off', maxTokens: 4096 }, 'chat');
+    // 标准 Anthropic off 形状（无家族方言）
+    expect(anthWire).toMatchObject({ thinking: { type: 'disabled' } });
+    expect((anth as unknown as { getThinkingLevels?: (m?: string) => string[] }).getThinkingLevels?.('deepseek-v4-pro'))
+      .toEqual(['off', 'low', 'medium', 'high']);
+    // openai 线（缺省 api）：OpenAICompatProvider 方言（off 显式关闭形状）
+    const oai = await createProviderFromConfig(
+      'deepseek',
+      {
+        baseUrl: 'https://api.deepseek.com',
+        apiKey: 'sk-test',
+        plugin: 'deepseek',
+        models: [{ id: 'deepseek-flash', reasoning: true, contextWindow: 131072 }],
+      },
+      opt,
+    );
+    const oaiWire = (oai as unknown as {
+      wireBodyFor(r: { messages: unknown[]; thinkingLevel?: string; maxTokens: number }, mode: 'chat'): Record<string, unknown>;
+    }).wireBodyFor({ messages: [], thinkingLevel: 'off', maxTokens: 4096 }, 'chat');
+    expect(oaiWire).toMatchObject({ thinking: { type: 'disabled' } });
+    const lowWire = (oai as unknown as {
+      wireBodyFor(r: { messages: unknown[]; thinkingLevel?: string; maxTokens: number }, mode: 'chat'): Record<string, unknown>;
+    }).wireBodyFor({ messages: [], thinkingLevel: 'low', maxTokens: 4096 }, 'chat');
+    expect(lowWire).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: 'low' });
+  });
+
   it('allowList 语义不回归：显式启用名单仍受尊重', async () => {
     if (factoryPluginsRoot() === null) return;
     const { resolvePluginProvider } = await resolvePluginProviderOption(

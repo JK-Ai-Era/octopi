@@ -264,6 +264,13 @@ export class OpenAICompatProvider implements ModelProvider {
   private readonly inflight = new Set<AbortController>();
 
   constructor(context: PluginProviderFactoryContext, opts: OpenAICompatOptions) {
+    if (context.api === 'anthropic-messages') {
+      // 协议族守卫：openai-compat 只适配 OpenAI 协议端点（api 缺省即 openai-completions）
+      throw new Error(
+        'openai-compat: api "anthropic-messages" is not an OpenAI-protocol endpoint; ' +
+          'this dialect mechanism only adapts openai-completions (use an anthropic-compat plugin instead)',
+      );
+    }
     this.name = context.providerName;
     this.opts = opts;
     this.baseUrl = context.baseUrl.replace(/\/$/, '');

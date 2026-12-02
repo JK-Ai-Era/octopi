@@ -34,6 +34,12 @@ export interface PluginProviderRecord {
   id: string;
   factory: PluginProviderFactory;
   /**
+   * The protocol family the factory treats as default when a provider entry
+   * omits `api` (plugin-only legacy wiring). Host-side probing/discovery
+   * honors this as the same default the factory itself branches on.
+   */
+  defaultApi?: 'openai-completions' | 'anthropic-messages';
+  /**
    * Host-private instance-registration hook (see contribution-kinds
    * `bindInstances`). Hosts MUST call it with the accepted factory product —
    * after contract validation, before any Host-side decorator wraps it — so

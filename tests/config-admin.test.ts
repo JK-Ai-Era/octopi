@@ -145,13 +145,14 @@ describe('model presets', () => {
     }
     for (const preset of BUILTIN_MODEL_PRESETS) {
       expect(preset.label.length).toBeGreaterThan(0);
-      // api | plugin 恰好其一（与 ModelProviderConfigSchema 的 superRefine 同闸）
+      // api | plugin 至少其一（与 ModelProviderConfigSchema 的 superRefine 同闸）；两者可叠加
       const routed = [preset.api !== undefined, preset.plugin !== undefined].filter(Boolean).length;
-      expect(routed, `${preset.id}: exactly one of api | plugin must be set`).toBe(1);
+      expect(routed, `${preset.id}: one of api | plugin must be set`).toBeGreaterThanOrEqual(1);
       if (preset.api !== undefined) {
         expect(['openai-completions', 'anthropic-messages']).toContain(preset.api);
-      } else {
-        expect(preset.plugin!.length).toBeGreaterThan(0);
+      }
+      if (preset.plugin !== undefined) {
+        expect(preset.plugin.length).toBeGreaterThan(0);
       }
     }
   });
@@ -232,15 +233,15 @@ describe('model presets', () => {
     expect(getProviderPreset('nope')).toBeUndefined();
   });
 
-  it('deepseek 预设走插件路由：展开产物 plugin:deepseek、无 api（api|plugin 恰好其一）', () => {
+  it('deepseek 预设走插件路由：展开产物 api:openai-completions + plugin:deepseek（叠加）', () => {
     const cfg = expandProviderPreset('deepseek');
     expect(cfg.plugin).toBe('deepseek');
-    expect(cfg.api).toBeUndefined();
+    expect(cfg.api).toBe('openai-completions');
     expect(cfg.baseUrl).toBe('https://api.deepseek.com');
-    // resolvePresetMode 单源与 standard 合成走同一互斥
+    // resolvePresetMode 单源与 standard 合成同透传
     const resolved = resolvePresetMode(getProviderPreset('deepseek')!);
     expect(resolved.plugin).toBe('deepseek');
-    expect(resolved.api).toBeUndefined();
+    expect(resolved.api).toBe('openai-completions');
     expect(getProviderAccessMode('deepseek', 'standard')!.plugin).toBe('deepseek');
   });
 });

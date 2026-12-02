@@ -170,13 +170,37 @@ describe('createProviderFromConfig — plugin routing', () => {
   };
 
   it('rejects neither api nor plugin', async () => {
-    await expect(createProviderFromConfig('p', { ...base })).rejects.toThrow(/exactly one of api \| plugin/);
+    await expect(createProviderFromConfig('p', { ...base })).rejects.toThrow(/one of api \| plugin must be set/);
   });
 
-  it('rejects both api and plugin', async () => {
-    await expect(
-      createProviderFromConfig('p', { ...base, api: 'openai-completions', plugin: 'x' }),
-    ).rejects.toThrow(/exactly one of api \| plugin/);
+  it('api+plugin 叠加为合法路由：工厂收到 api 协议族', async () => {
+    let capturedApi: string | undefined;
+    const fake: ModelProvider = {
+      name: 'p',
+      chat: async () => ({ content: '', model: 'm1', finishReason: 'stop' }),
+      stream: async function* () {},
+      isAvailable: async () => true,
+      getModelInfo: () => null,
+      getModelInfos: () => [],
+    };
+    await createProviderFromConfig(
+      'p',
+      { ...base, api: 'anthropic-messages', plugin: 'x' },
+      {
+        resolvePluginProvider: (ref) =>
+          ref === 'x'
+            ? {
+                pluginId: 'demo',
+                id: 'x',
+                factory: (ctx) => {
+                  capturedApi = ctx.api;
+                  return fake;
+                },
+              }
+            : undefined,
+      },
+    );
+    expect(capturedApi).toBe('anthropic-messages');
   });
 
   it('fails loud when the plugin provider is not registered', async () => {

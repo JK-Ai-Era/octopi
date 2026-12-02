@@ -53,8 +53,30 @@ export interface AnthropicProviderConfig {
   defaultModel?: string;
 }
 
-/** thinkingLevel → extended thinking 预算档位（适配器语义；自定义预算走方言插件 options） */
+/** thinkingLevel → extended thinking 预算档位（适配器语义；自定义预算走方言插件） */
 const THINKING_BUDGET_TOKENS: Record<'low' | 'medium' | 'high', number> = { low: 2048, medium: 8192, high: 24576 };
+
+/** {@link AnthropicProvider.buildThinkingWire} 上下文 */
+export interface AnthropicThinkingContext {
+  /** 当前请求（thinkingLevel / temperature 等） */
+  request: LLMRequest;
+  /** 目标模型名 */
+  modelName: string;
+  /** 模型能力声明（未配置为 null） */
+  modelInfo: ModelInfo | null;
+  /** 本次请求 max_tokens（已与模型能力取小） */
+  maxTokens: number;
+}
+
+/** thinking wire 片段 + 采样约束标记（方言缝合点返回值） */
+export interface AnthropicThinkingWireResult {
+  /** 合入请求体的片段（thinking / output_config 等方言键） */
+  body: Record<string, unknown>;
+  /** 标准 extended thinking 约束：发送 temperature 时必须为 1 */
+  requireTemperatureOne?: boolean;
+  /** 标准 extended thinking：不回落到 modelInfo.temperature */
+  suppressModelTemperature?: boolean;
+}
 
 /**
  * Anthropic Messages Provider
@@ -123,8 +145,13 @@ export class AnthropicProvider implements ModelProvider {
     return this.modelInfoMap.get(modelName) ?? null;
   }
 
-  /** 标准 Anthropic 形状全四档可表达（off = 不启用 extended thinking） */
-  getThinkingLevels(): import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel[] {
+  /**
+   * 标准 Anthropic 形状全四档可表达（off = 不启用 extended thinking）
+   *
+   * @param modelName - 模型名（标准形状与模型无关，忽略）
+   * @returns 全四档
+   */
+  getThinkingLevels(_modelName?: string): import('@octopi-agent/core/types/thinking-level.js').ThinkingLevel[] {
     return ['off', 'low', 'medium', 'high'];
   }
 
@@ -436,12 +463,41 @@ export class AnthropicProvider implements ModelProvider {
     if (systemPrompt) {
       anthropicRequest.system = systemPrompt;
     }
-    // thinkingLevel → extended thinking（P5 参数映射）。
-    // 档位→budget_tokens 为适配器语义；自定义预算走方言插件 options。
-    // off → 显式 {type:'disabled'}（标准形状的显式关闭）：「默认思考」的端点上
-    // 不发参数关不掉（mimo 实测）；仅已声明 reasoning 的模型发送——未声明模型的
-    // 端点可能不认 thinking 参数。undefined 不发送（不管理）。
-    // extended thinking 要求 temperature=1（可省略）
+    // thinkingLevel → thinking wire（方言缝合点：默认 = 标准 Anthropic 形状，
+    // 各家方言走 anthropic-compat 插件机制覆盖 buildThinkingWire）。
+    const thinkingWire = this.buildThinkingWire({ request, modelName, modelInfo: modelInfo ?? null, maxTokens });
+    Object.assign(anthropicRequest, thinkingWire.body);
+    if (request.temperature !== undefined) {
+      if (thinkingWire.requireTemperatureOne && request.temperature !== 1) {
+        throw new Error('Anthropic extended thinking requires temperature 1');
+      }
+      anthropicRequest.temperature = request.temperature;
+    } else if (!thinkingWire.suppressModelTemperature && modelInfo?.temperature !== undefined) {
+      // 请求未指定时采用模型级配置；两者都未配置则不发送该参数（交给服务端默认）
+      anthropicRequest.temperature = modelInfo.temperature;
+    }
+    if (tools && tools.length > 0) {
+      anthropicRequest.tools = tools;
+    }
+
+    return anthropicRequest;
+  }
+
+  /**
+   * thinkingLevel → 请求体 thinking 片段（方言缝合点）。
+   *
+   * 默认实现 = 标准 Anthropic 形状：档位→budget_tokens 为适配器语义；
+   * off → 显式 {type:'disabled'}（「默认思考」的端点上不发参数关不掉，mimo 实测），
+   * 仅已声明 reasoning 的模型发送——未声明模型的端点可能不认 thinking 参数；
+   * undefined 不发送（不管理）。extended thinking 要求 temperature=1 由
+   * `requireTemperatureOne` 标记交调用方统一执行。各家 wire 方言由
+   * anthropic-compat 插件机制覆盖本方法实现（见 `plugin-sdk/anthropic-compat`）。
+   *
+   * @param ctx - thinking wire 上下文（请求 / 模型 / max_tokens）
+   * @returns 请求体片段与采样约束标记
+   */
+  protected buildThinkingWire(ctx: AnthropicThinkingContext): AnthropicThinkingWireResult {
+    const { request, modelName, modelInfo, maxTokens } = ctx;
     let thinkingBudget: number | undefined;
     if (request.thinkingLevel !== undefined && request.thinkingLevel !== 'off') {
       if (modelInfo?.reasoning === false) {
@@ -455,24 +511,16 @@ export class AnthropicProvider implements ModelProvider {
           (limitedByCap ? `; model cap ${modelInfo.maxOutputTokens} is too low for this level` : '; raise maxTokens'),
         );
       }
-      anthropicRequest.thinking = { type: 'enabled', budget_tokens: thinkingBudget };
-    } else if (request.thinkingLevel === 'off' && modelInfo?.reasoning === true) {
-      anthropicRequest.thinking = { type: 'disabled' };
+      return {
+        body: { thinking: { type: 'enabled', budget_tokens: thinkingBudget } },
+        requireTemperatureOne: true,
+        suppressModelTemperature: true,
+      };
     }
-    if (request.temperature !== undefined) {
-      if (thinkingBudget !== undefined && request.temperature !== 1) {
-        throw new Error('Anthropic extended thinking requires temperature 1');
-      }
-      anthropicRequest.temperature = request.temperature;
-    } else if (thinkingBudget === undefined && modelInfo?.temperature !== undefined) {
-      // 请求未指定时采用模型级配置；两者都未配置则不发送该参数（交给服务端默认）
-      anthropicRequest.temperature = modelInfo.temperature;
+    if (request.thinkingLevel === 'off' && modelInfo?.reasoning === true) {
+      return { body: { thinking: { type: 'disabled' } } };
     }
-    if (tools && tools.length > 0) {
-      anthropicRequest.tools = tools;
-    }
-
-    return anthropicRequest;
+    return { body: {} };
   }
 
   /**

@@ -190,6 +190,13 @@ export interface PluginProviderFactoryContext {
   defaultModel?: string;
   timeoutMs?: number;
   /**
+   * API protocol family from `models.providers[key].api` (defaults to
+   * `openai-completions` when unset). Dialect plugins branch on this to pick
+   * the matching protocol base (`anthropic-messages` → Anthropic, otherwise
+   * OpenAI-compatible).
+   */
+  api?: 'openai-completions' | 'anthropic-messages';
+  /**
    * `models.providers[key].options` passed through verbatim. Non-secret tuning
    * knobs only — secrets belong in `apiKey` (credential channel), never here.
    */
@@ -208,6 +215,14 @@ export type PluginProviderFactory = (
 export interface PluginProviderRegistration {
   id: string;
   factory: PluginProviderFactory;
+  /**
+   * The API protocol family this contribution treats as default when a
+   * provider entry omits `api` (legacy `plugin`-only wiring). Protocol-aware
+   * factories declare this so the Host (model discovery/probing) can honor
+   * the same default the factory itself branches on; omitting it leaves the
+   * family unknown and such probing fails loud.
+   */
+  defaultApi?: 'openai-completions' | 'anthropic-messages';
 }
 
 /**
@@ -452,12 +467,29 @@ export class PluginApi {
    * @param id - Stable provider id (globally unique across plugins, like services)
    * @param factory - Builds a Core ModelProvider for one config instance
    */
-  registerProvider(id: string, factory: PluginProviderFactory): void {
+  registerProvider(
+    id: string,
+    factory: PluginProviderFactory,
+    registration?: { defaultApi?: 'openai-completions' | 'anthropic-messages' },
+  ): void {
     const normalized = id.trim();
     if (!CONTRIBUTION_NAME_RE.test(normalized) || typeof factory !== 'function') {
       throw new Error(`Plugin "${this.id}" registered an invalid provider contribution "${id}"`);
     }
-    stageContribution(this.id, PROVIDER_KIND, readStaging(this), { id: normalized, factory });
+    if (
+      registration?.defaultApi !== undefined &&
+      registration.defaultApi !== 'openai-completions' &&
+      registration.defaultApi !== 'anthropic-messages'
+    ) {
+      throw new Error(
+        `Plugin "${this.id}" registered provider contribution "${id}" with invalid defaultApi "${String(registration.defaultApi)}"`,
+      );
+    }
+    stageContribution(this.id, PROVIDER_KIND, readStaging(this), {
+      id: normalized,
+      factory,
+      ...(registration?.defaultApi === undefined ? {} : { defaultApi: registration.defaultApi }),
+    });
   }
 
   /**

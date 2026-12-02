@@ -664,17 +664,26 @@ export class ConfigApplyService {
       | Record<string, unknown>
       | undefined;
     const merged = { ...(stored ?? {}), ...providerConfig };
-    // 插件 Provider（plugin 贡献）不走内置 /v1/models 发现协议：
-    // fail-loud 返回原因，禁止把 plugin 条目错发成 openai-completions 探测。
+    // 模型发现探测按协议族走（api 声明的端点）；叠加的 plugin 方言不改变发现协议。
+    // 协议族判别优先级：api 声明 > 插件注册声明的 defaultApi（工厂内部分支的
+    // 同一缺省——插件知道「无 api 时按哪个协议处理」）> 未知（fail-loud 拒绝
+    // 探测，禁止把协议族未知的条目错发成 openai-completions 探测）。
     // 判别用「这次提交后生效的 api/plugin」（posted 显式字段优先，双缺省才回落 stored），
     // 与 upsertProvider 的整段替换语义一致
-    const effectiveApi = providerConfig.api ?? (providerConfig.plugin === undefined ? stored?.api : undefined);
-    const effectivePlugin = providerConfig.plugin ?? (providerConfig.api === undefined ? stored?.plugin : undefined);
-    if (effectiveApi === undefined && typeof effectivePlugin === 'string' && effectivePlugin.length > 0) {
+    const effectiveApi = providerConfig.api ?? stored?.api;
+    const effectivePlugin = providerConfig.plugin ?? stored?.plugin;
+    let probeApi = effectiveApi;
+    if (probeApi === undefined && typeof effectivePlugin === 'string' && effectivePlugin.length > 0) {
+      // 协议族判别回落：插件注册声明的 defaultApi（工厂内部分支的同一缺省）
+      const record = this.deps.gateway.resolvePluginProviderFactory(effectivePlugin);
+      const declared = record?.defaultApi;
+      if (declared === 'openai-completions' || declared === 'anthropic-messages') probeApi = declared;
+    }
+    if (probeApi === undefined && typeof effectivePlugin === 'string' && effectivePlugin.length > 0) {
       return {
         ok: false,
         models: [],
-        error: `模型发现不支持插件 Provider（plugin=${merged.plugin}）；请手动填写模型清单`,
+        error: `模型发现不支持未声明 API 协议的插件 Provider（plugin=${merged.plugin}）；该插件未声明缺省协议族，请在表单选择 API 协议后重试，或手动填写模型清单`,
       };
     }
     const rawKey = typeof merged.apiKey === 'string' ? merged.apiKey : '';
@@ -694,7 +703,7 @@ export class ConfigApplyService {
     return discoverProviderModels({
       baseUrl: expandEnvPlaceholders(String(merged.baseUrl ?? '')),
       apiKey: expandEnvPlaceholders(rawKey),
-      api: merged.api === 'anthropic-messages' ? 'anthropic-messages' : 'openai-completions',
+      api: (probeApi ?? 'openai-completions') === 'anthropic-messages' ? 'anthropic-messages' : 'openai-completions',
       ...(probeModel ? { probeModel } : {}),
       ...(knownModels.length ? { knownModels } : {}),
     });

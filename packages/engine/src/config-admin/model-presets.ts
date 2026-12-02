@@ -51,9 +51,9 @@ export interface ProviderAccessMode {
   label: string;
   /** 展示名本地化（缺省回落 label） */
   labels?: import('./i18n.js').LocalizedText;
-  /** API 协议；与 `plugin` 恰好其一（内置协议 vs 插件 Provider 贡献 id，同 ModelProviderConfigSchema 闸） */
+  /** API 协议族（api 上的方言语义；缺省 openai-completions） */
   api?: 'openai-completions' | 'anthropic-messages';
-  /** 插件 Provider 贡献 id（manifest contributes.providers）；与 `api` 恰好其一 */
+  /** 插件 Provider 贡献 id（manifest contributes.providers）；叠加在 api 协议族之上做方言 */
   plugin?: string;
   /** baseUrl（逐字，含路径） */
   baseUrl: string;
@@ -77,9 +77,9 @@ export interface ProviderPreset {
   label: string;
   /** 展示名本地化（缺省回落 label；品牌名常两语同形） */
   labels?: import('./i18n.js').LocalizedText;
-  /** API 协议；与 `plugin` 恰好其一（内置协议 vs 插件 Provider 贡献 id，同 ModelProviderConfigSchema 闸） */
+  /** API 协议族；`plugin` 可叠加（方言）；两者都缺省报错（同 ModelProviderConfigSchema 闸） */
   api?: 'openai-completions' | 'anthropic-messages';
-  /** 插件 Provider 贡献 id（manifest contributes.providers）；与 `api` 恰好其一 */
+  /** 插件 Provider 贡献 id（manifest contributes.providers）；叠加在 api 之上 */
   plugin?: string;
   /** 默认 baseUrl */
   baseUrl: string;
@@ -427,6 +427,7 @@ export const BUILTIN_MODEL_PRESETS: readonly ProviderPreset[] = [
   {
     id: 'deepseek',
     label: 'DeepSeek',
+    api: 'openai-completions',
     plugin: 'deepseek',
     baseUrl: 'https://api.deepseek.com',
     apiKeyEnvHint: 'DEEPSEEK_API_KEY',
@@ -456,10 +457,13 @@ export const BUILTIN_MODEL_PRESETS: readonly ProviderPreset[] = [
     modes: [
       {
         // 官方首页两个 base_url 并列：OpenAI 与 Anthropic，同一把 key、同一批模型。
+        // plugin 叠加：该端点走标准形状（探针实测），deepseek 插件 anthropic 线
+        // = anthropic-compat 空家族 → 内置标准 wire；叠加保持与 openai 线同一插件。
         id: 'anthropic',
         label: 'Anthropic 兼容',
         labels: { en: 'Anthropic-compatible' },
         api: 'anthropic-messages',
+        plugin: 'deepseek',
         baseUrl: 'https://api.deepseek.com/anthropic',
       },
     ],
@@ -708,6 +712,7 @@ export const BUILTIN_MODEL_PRESETS: readonly ProviderPreset[] = [
         label: 'Agent Plan（订阅制）',
         labels: { en: 'Agent Plan (subscription)' },
         api: 'anthropic-messages',
+        plugin: 'volcengine-ark',
         baseUrl: 'https://ark.cn-beijing.volces.com/api/plan',
         apiKeyEnvHint: 'ARK_AGENT_PLAN_API_KEY',
         notes: {
@@ -732,6 +737,7 @@ export const BUILTIN_MODEL_PRESETS: readonly ProviderPreset[] = [
         label: 'Coding Plan（订阅制，Anthropic 兼容）',
         labels: { en: 'Coding Plan (subscription, Anthropic-compatible)' },
         api: 'anthropic-messages',
+        plugin: 'volcengine-ark',
         baseUrl: 'https://ark.cn-beijing.volces.com/api/coding',
         notes: {
           zh: '**key 与按量版通用，但必须走此端点**：误用 /api/v3 会按按量计费。额度仅限交互式编程工具，禁止脚本与后端调用',
@@ -1221,7 +1227,8 @@ export function listProviderAccessModes(preset: ProviderPreset): readonly Provid
     id: 'standard',
     label: '标准 API（按量计费）',
     labels: { en: 'Standard API (pay-as-you-go)' },
-    ...(preset.plugin !== undefined ? { plugin: preset.plugin } : { api: preset.api }),
+    ...(preset.plugin !== undefined ? { plugin: preset.plugin } : {}),
+    ...(preset.api !== undefined ? { api: preset.api } : {}),
     baseUrl: preset.baseUrl,
     apiKeyEnvHint: preset.apiKeyEnvHint,
     ...(preset.keyHints ? { keyHints: preset.keyHints } : {}),
@@ -1280,7 +1287,8 @@ export function resolvePresetMode(
   if (!mode) throw new Error(`unknown access mode for preset ${preset.id}: ${modeId}`);
   return {
     mode,
-    ...(mode.plugin !== undefined ? { plugin: mode.plugin } : { api: mode.api }),
+    ...(mode.plugin !== undefined ? { plugin: mode.plugin } : {}),
+    ...(mode.api !== undefined ? { api: mode.api } : {}),
     baseUrl: mode.baseUrl,
     apiKeyEnvHint: mode.apiKeyEnvHint ?? preset.apiKeyEnvHint,
     ...(mode.keyHints ?? preset.keyHints ? { keyHints: mode.keyHints ?? preset.keyHints } : {}),
@@ -1326,8 +1334,9 @@ export function expandProviderPreset(
   return {
     baseUrl: resolved.baseUrl,
     apiKey: apiKeyDefault,
-    // api | plugin 恰好其一（schema superRefine 同闸）；插件路由时不输出 api
-    ...(resolved.plugin !== undefined ? { plugin: resolved.plugin } : { api: resolved.api }),
+    // api | plugin 可叠加（插件在 api 协议族上做方言）；都未设置时才是错误
+    ...(resolved.plugin !== undefined ? { plugin: resolved.plugin } : {}),
+    ...(resolved.api !== undefined ? { api: resolved.api } : {}),
     models: preset.custom ? [] : resolved.models.map((m) => ({ ...m })),
     ...overrides,
   };

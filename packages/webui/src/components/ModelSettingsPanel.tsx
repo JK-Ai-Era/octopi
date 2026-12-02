@@ -30,7 +30,7 @@ interface ModelRow {
 interface ProviderForm {
   name: string;
   baseUrl: string;
-  /** 内置协议（插件 provider 无 api；与 plugin 二选一） */
+  /** 协议族（api+plugin 可叠加：plugin 在协议族上做方言；纯内置 provider 只有 api） */
   api?: 'openai-completions' | 'anthropic-messages';
   /** 插件 Provider 贡献 id（UI 不编辑、透传保留防保存丢数据） */
   plugin?: string;
@@ -124,8 +124,10 @@ function formToProviderConfig(form: ProviderForm): Record<string, unknown> {
     models,
   };
   if (form.plugin !== undefined) {
-    // 插件 provider：只透传 plugin/options，不写 api（二选一契约）；UI 不编辑其旋钮
+    // 插件 provider：透传 plugin/options（api 若有也透传——api+plugin 叠加为方言
+    // 接线）；UI 不编辑其旋钮
     cfg.plugin = form.plugin;
+    if (form.api !== undefined) cfg.api = form.api;
     if (form.options !== undefined) cfg.options = form.options;
   } else {
     cfg.api = form.api ?? 'openai-completions';
@@ -319,7 +321,7 @@ export function ModelSettingsPanel() {
       name: preset.id,
       baseUrl: mode?.baseUrl ?? preset.baseUrl,
       api: mode?.api ?? preset.api,
-      // 插件路由透传（源数据 api|plugin 互斥，undefined 时保存走 api 分支）
+      // 插件路由透传（api+plugin 可叠加；无 plugin 时保存走 api 分支）
       plugin: mode?.plugin ?? preset.plugin,
       apiKey: (mode?.apiKeyEnvHint ?? preset.apiKeyEnvHint)
         ? `\${${mode?.apiKeyEnvHint ?? preset.apiKeyEnvHint}}`
@@ -618,21 +620,34 @@ export function ModelSettingsPanel() {
               </label>
               <label className="set-field">
                 <span>{t('modelSettings.fieldProtocol')}</span>
-                {form.plugin !== undefined ? (
-                  // 插件 provider：协议由贡献决定，UI 不编辑；只读展示防误改
-                  <input className="set-input mono" value={`plugin:${form.plugin}`} readOnly />
-                ) : (
-                  <select
-                    className="set-input"
-                    value={form.api ?? 'openai-completions'}
-                    onChange={(e) =>
-                      setForm((p) => ({ ...p, api: e.target.value as ProviderForm['api'] }))
-                    }
-                  >
-                    <option value="openai-completions">openai-completions</option>
-                    <option value="anthropic-messages">anthropic-messages</option>
-                  </select>
-                )}
+                <select
+                  className="set-input"
+                  value={form.api ?? 'openai-completions'}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, api: e.target.value as ProviderForm['api'] }))
+                  }
+                >
+                  <option value="openai-completions">openai-completions</option>
+                  <option value="anthropic-messages">anthropic-messages</option>
+                </select>
+              </label>
+              <label className="set-field">
+                <span>{t('modelSettings.fieldPlugin')}</span>
+                <input
+                  className="set-input mono"
+                  list="provider-plugin-suggestions"
+                  value={form.plugin ?? ''}
+                  onChange={(e) => {
+                    const v = e.target.value.trim();
+                    setForm((p) => ({ ...p, plugin: v === '' ? undefined : v }));
+                  }}
+                  placeholder={t('modelSettings.fieldPluginPlaceholder')}
+                />
+                <datalist id="provider-plugin-suggestions">
+                  <option value="deepseek" />
+                  <option value="volcengine-ark" />
+                  <option value="openai-compat" />
+                </datalist>
               </label>
               <label className="set-field">
                 <span>API Key</span>

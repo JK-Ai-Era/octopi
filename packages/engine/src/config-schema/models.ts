@@ -25,20 +25,20 @@ const ModelProviderConfigSchema = z.object({
   baseUrl: z.string().min(1),
   /** API Key；省略 = upsert 时保留现有值；'' = 明确无鉴权（keyless，如 Ollama）；推荐 `${ENV_VAR}` 引用 */
   apiKey: z.string().optional(),
-  /** API 协议类型；与 plugin 二选一（恰好设置其一，工厂处 fail-loud） */
+  /** API 协议族（默认 openai-completions）；与 plugin 可叠加：plugin 提供协议族上的方言 */
   api: z.enum(['openai-completions', 'anthropic-messages']).optional(),
-  /** 插件 Provider 贡献 id（manifest contributes.providers）；与 api 二选一 */
+  /** 插件 Provider 贡献 id；可选叠加在 api 之上（方言/预设）；缺省路由按 api 走内置适配器 */
   plugin: z.string().min(1).optional(),
   models: z.array(ModelCapabilitySchema).min(1),
   timeoutSeconds: z.number().positive().optional(),
   /** 插件自定义旋钮（secret 键由 manifest secretOptions 声明并在回显面脱敏；长期密钥仍只走 apiKey） */
   options: z.record(z.string(), z.unknown()).optional(),
 }).superRefine((v, ctx) => {
-  // api | plugin 恰好其一：schema/写盘校验与工厂路由同闸（工厂是第二道闸）
-  if ((v.api === undefined) === (v.plugin === undefined)) {
+  // 至少要声明路由：api | plugin 恰好缺省（都未设置）时报错（工厂处 fail-loud 二道闸）
+  if (v.api === undefined && v.plugin === undefined) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: 'exactly one of api | plugin must be set',
+      message: 'one of api | plugin must be set',
     });
   }
 });

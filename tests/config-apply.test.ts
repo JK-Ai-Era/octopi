@@ -43,6 +43,8 @@ interface GatewayStub {
   getRegisteredAgents: ReturnType<typeof vi.fn>;
   getAgentDefinition: ReturnType<typeof vi.fn>;
   reattestSecurityConfig: ReturnType<typeof vi.fn>;
+  /** 插件 Provider 工厂解析（testProvider 的 defaultApi 回落用） */
+  resolvePluginProviderFactory: ReturnType<typeof vi.fn>;
 }
 
 function makeGatewayStub(): GatewayStub {
@@ -63,6 +65,8 @@ function makeGatewayStub(): GatewayStub {
     })),
     // 宿主未接线守卫 = undefined（不触发 config.reattest 审计）
     reattestSecurityConfig: vi.fn(() => undefined),
+    // 插件工厂解析缺省 undefined（插件未声明 defaultApi 的 fail-loud 分支依赖它）
+    resolvePluginProviderFactory: vi.fn(() => undefined),
   };
 }
 
@@ -272,6 +276,51 @@ describe('ConfigApplyService', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('testProvider：纯 plugin 无 api 时按插件注册声明的 defaultApi 探测（存 401 清单 → 对话探针 degraded）', async () => {
+    // 插件工厂记录声明 defaultApi: 'anthropic-messages'（volcengine-ark 形态）
+    gateway.resolvePluginProviderFactory.mockImplementation((ref: string) =>
+      ref === 'volcengine-ark'
+        ? { pluginId: 'volcengine-ark', id: 'volcengine-ark', defaultApi: 'anthropic-messages' }
+        : undefined,
+    );
+    // 清单路由不存在（先鉴权后路由的 401）→ 最小对话探针成功 → degraded
+    const fetchStub = vi.fn(async (url: unknown, init?: { headers: Record<string, string> }) =>
+      String(url).endsWith('/v1/models')
+        ? new Response('{"error":{"message":"auth-gate"}}', { status: 401 })
+        : new Response(JSON.stringify({ content: [] }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchStub as never);
+    try {
+      const result = await apply.testProvider('ark-plan', {
+        baseUrl: 'https://ark.example/api/plan',
+        plugin: 'volcengine-ark',
+        apiKey: 'ark-key',
+        models: [{ id: 'deepseek-v4.1-flash' }],
+      });
+      expect(result.ok).toBe(true);
+      expect(result.degraded).toBe(true);
+      // 对话探针走 anthropic 形状（x-api-key 头 + /v1/messages 路径）
+      const probeCall = fetchStub.mock.calls.find(([u]) => String(u).endsWith('/v1/messages'));
+      expect(probeCall).toBeDefined();
+      const [, init] = probeCall! as unknown as [string, { headers: Record<string, string> }];
+      expect(init.headers['x-api-key']).toBe('ark-key');
+    } finally {
+      vi.unstubAllGlobals();
+      gateway.resolvePluginProviderFactory.mockImplementation(() => undefined);
+    }
+  });
+
+  it('testProvider：纯 plugin 无 api 且插件未声明 defaultApi → fail-loud 拒绝探测', async () => {
+    const result = await apply.testProvider('mystery', {
+      baseUrl: 'https://mystery.example',
+      plugin: 'no-default-api',
+      models: [{ id: 'm' }],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/未声明 API 协议/);
+    expect(result.error).toMatch(/no-default-api/);
   });
 });
 
