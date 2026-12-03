@@ -6,6 +6,28 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.10 (2026-12-04)
+
+### fix(config): atomic config write-back no longer flattens a symlinked octopi.json
+
+- **Problem**: `FileConfigService.writeNow`'s tmp+rename replaced the
+  `configPath` **link itself** — when `octopi.json` is a symlink (stow / dotfiles
+  setups, real file tracked in a repo, link at the runtime location), a WebUI
+  save or the privileged-ack auto-write flattened the link into a regular file
+  and the real repo file silently kept the old content (next `git status` clean,
+  a later `stow` could revert the update).
+- **Fix**: the write flow now locks onto `realpathSync(configPath)` as its single
+  target — read, mode copy, tmp file placement and the atomic rename all land on
+  the real file, so the symlink survives and the tracked file is what gets
+  updated. The backup stays beside the configured path (a runtime artifact, kept
+  out of the user's dotfiles repo).
+- Applies to every writer of the shared path: WebUI config save, config-apply
+  helpers, and the elevated-startup `privilegedAck` auto-record from v0.137.9.
+- Tests: `tests/config-service.test.ts` gains a dotfiles-shaped case (real file
+  in a repo dir, symlink at the runtime path) asserting the link stays a link,
+  the real file is updated, and the backup holds the old content beside the
+  configured path.
+
 ## v0.137.9 (2026-12-04)
 
 ### feat(cli): elevated startup refusal is now one bilingual confirmation — auto-record privilegedAck and restart

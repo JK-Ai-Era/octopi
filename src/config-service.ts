@@ -118,7 +118,11 @@ export class FileConfigService implements ConfigAdminPort {
     mutate: (raw: Record<string, unknown>) => void,
     expectedHash: string,
   ): Promise<ConfigAdminWriteResult> {
-    const text = readFileSync(this.configPath, 'utf-8');
+    // symlink 形态的配置（stow/dotfiles 管理）：整个写流程锁定 realpath 单一目标——
+    // rename 到链接路径会把链接本身压平成普通文件，真实文件反而得不到更新。
+    // 备份仍写在配置路径旁（运行时产物，不落进用户的 dotfiles 仓库）。
+    const targetPath = realpathSync(this.configPath);
+    const text = readFileSync(targetPath, 'utf-8');
     const currentHash = computeConfigHash(text);
     if (currentHash !== expectedHash) {
       throw new ConfigConflictError(currentHash);
@@ -140,11 +144,11 @@ export class FileConfigService implements ConfigAdminPort {
     validateConfigOrThrow(parsed);
 
     const backupPath = `${this.configPath}.bak.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    copyFileSync(this.configPath, backupPath);
+    copyFileSync(targetPath, backupPath);
 
     // tmp + rename 原子写：保留原文件权限（配置含密钥，chmod 0600 不被降级）+ fsync
-    const { mode } = statSync(this.configPath);
-    const tmpPath = join(dirname(this.configPath), `.octopi.json.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`);
+    const { mode } = statSync(targetPath);
+    const tmpPath = join(dirname(targetPath), `.octopi.json.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`);
     const fd = openSync(tmpPath, 'w', mode);
     try {
       writeFileSync(fd, outText, 'utf-8');
@@ -152,7 +156,7 @@ export class FileConfigService implements ConfigAdminPort {
     } finally {
       closeSync(fd);
     }
-    renameSync(tmpPath, this.configPath);
+    renameSync(tmpPath, targetPath);
 
     return { hash: computeConfigHash(outText), backupPath, warnings };
   }

@@ -2,9 +2,9 @@
  * FileConfigService 单测：乐观锁冲突 / 写前校验失败不动盘 / 备份 / ${ENV} 保留 / 串行写
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { FileConfigService } from '../src/config-service.js';
 import { ConfigConflictError } from '../packages/engine/src/config-admin/port.js';
 import { detectUnknownConfigKeys, assertNoUnknownConfigKeys } from '../src/config-schema/unknown-keys.js';
@@ -222,5 +222,47 @@ describe('unknown config keys（防 Zod strip 吞 typo）', () => {
   it('$schema 等元数据键不报（误报修复锚）', () => {
     const withMeta = { ...minimalConfig(), $schema: './octopi.schema.json' };
     expect(detectUnknownConfigKeys(withMeta)).toEqual([]);
+  });
+});
+
+describe('FileConfigService — symlink 配置（stow/dotfiles 形态）', () => {
+  let dir: string;
+  let realPath: string;
+  let linkPath: string;
+
+  beforeEach(() => {
+    process.env.TEST_OPENAI_KEY = 'sk-test-env';
+    dir = mkdtempSync(join(tmpdir(), 'octopi-config-symlink-'));
+    // dotfiles 形态：真实文件在仓库目录，运行位置的 octopi.json 是指向它的符号链接
+    const repoDir = join(dir, 'dotfiles', 'octopi');
+    mkdirSync(repoDir, { recursive: true });
+    realPath = join(repoDir, 'octopi.json');
+    writeFileSync(realPath, `${JSON.stringify(minimalConfig(), null, 2)}\n`, 'utf-8');
+    mkdirSync(join(dir, 'home'), { recursive: true });
+    linkPath = join(dir, 'home', 'octopi.json');
+    symlinkSync(realPath, linkPath);
+  });
+
+  afterEach(() => {
+    delete process.env.TEST_OPENAI_KEY;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('写回后链接仍是链接、真实文件被更新（原子替换不压平 symlink）', async () => {
+    const service = new FileConfigService({ configPath: linkPath });
+    const before = service.read();
+    const result = await service.write((raw) => {
+      const models = raw.models as { providers: Record<string, Record<string, unknown>> };
+      models.providers.openai!.baseUrl = 'https://proxy.example.com/v1';
+    }, before.hash);
+
+    // 链接仍是链接（lstat 不跟随）
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    // 真实文件被更新（通过链接读回同一份新内容）
+    expect(readFileSync(realPath, 'utf-8')).toContain('https://proxy.example.com/v1');
+    expect(service.read().hash).toBe(result.hash);
+    // 备份是旧内容，放在配置路径旁（运行时产物，不落进 dotfiles 仓库目录）
+    expect(readFileSync(result.backupPath, 'utf-8')).toContain('https://api.openai.com/v1');
+    expect(dirname(result.backupPath)).toBe(join(dir, 'home'));
   });
 });
