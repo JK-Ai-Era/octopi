@@ -6,6 +6,65 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.9 (2026-12-04)
+
+### feat(cli): elevated startup refusal is now one bilingual confirmation — auto-record privilegedAck and restart
+
+- **Problem**: the elevated-startup gate (`privileged_declaration_required`) only
+  printed manual edit instructions (add `effectPolicy.privilegedAck` to your config
+  file yourself, then re-run) — a wall of text users unfamiliar with their machine
+  could not act on.
+- **Interactive confirm (both call sites)**: on an interactive terminal (`serve
+  start` parent after detecting the gate marker, and a directly-run `serve fg`) the
+  CLI now asks once, bilingually, whether to start Octopi with system administrator
+  (root/admin) privileges — explaining the consequence and the normal-terminal
+  escape hatch first. The built-in confirm answers **no on plain Enter**: a
+  privileged deployment must never be granted silently.
+- **Confirm = record + restart**: on yes the acknowledgement is written to the
+  top-level `effectPolicy.privilegedAck` of the actually-loaded config file
+  (`user-confirmed-at-cli-<ISO>`, parallel to init's `user-confirmed-at-init-<ISO>`)
+  and startup is retried automatically — exactly once, so a confirmation loop can
+  never spin. The prompt discloses the declaration is persistent (future elevated
+  starts proceed without asking; delete the field to bring the question back).
+  If the retry is refused again, dedicated troubleshooting guidance is printed
+  (never "add the field again" — it is already written) plus the log pointers,
+  and the run fails loud.
+- **Write path = the existing config write-back single source**: the auto-write
+  delegates to `FileConfigService` (same pipeline as `loadConfig`: load `.env` →
+  expand → migrate → validate — legacy configs that load fine also write fine;
+  unquoted `${ENV}` placeholders are refused with a targeted message instead of a
+  misleading schema error; quoted placeholders are preserved verbatim; concurrent
+  edits are caught by the optimistic hash check instead of silently overwritten;
+  automatic backup + atomic tmp+rename with permissions preserved).
+- **Decline / non-interactive fall back to the manual notice unchanged**: the
+  daemon child keeps writing the machine-readable marker to gateway.log for the
+  parent; piped/CI stdin and redirected stdout get the manual edit instructions.
+  A failed auto-write reports the error and falls back to manual — never
+  disguised as confirmed.
+- **Consent standard aligned across surfaces**: the init wizard's elevated
+  "start services now?" confirm (which records `user-confirmed-at-init-<ISO>`)
+  also defaults to **no** when a privileged declaration is due — plain Enter never
+  grants a privileged deployment anywhere (previously Enter accepted).
+- **Structure**: top-level `effectPolicy.privilegedAck` read/write moved to a
+  shared `src/cli/privileged-ack.ts` (was inline in the onboarding wizard); both
+  refusal call sites share one `handlePrivilegedStartupRefusal` branch (retry-once
+  contract tested); the shared prompt session follows "whoever opens it closes
+  it" (`promptsActive`) so the CLI confirm can never clobber a foreign wizard
+  session; `docs/process-isolation.md` + `.zh.md` updated in both languages.
+  Error prefix renamed `onboarding_privileged_ack:` → `privileged_ack:` (the
+  module is shared now — ops grep should follow).
+- Tests: `tests/wizard-prompt-lifecycle.test.ts` (new, fake-stdin driven: Enter
+  and EOF are never consent, session release/ownership, `isInteractiveTerminal`
+  matrix), `tests/privileged-ack.test.ts` (moved + 4 new: legacy-key config
+  writes fine, unquoted placeholder refused without touching the file, quoted
+  placeholder preserved verbatim, concurrent write conflict reported instead of
+  silently overwritten), and 18
+  new cases in `tests/cli-serve-failure-diagnosis.test.ts` (prompt/accept/decline/
+  retry-exhausted copy, confirmed → real write with ack read-back, decline leaves
+  the config untouched, non-interactive and non-`<top>` scope → manual without
+  prompting, write failure → manual carrying the error, handler restart-once and
+  no-re-prompt red lights).
+
 ## v0.137.8 (2026-12-04)
 
 ### fix(security): SEC-12 closed — protected-path reads grade `medium` on file tools too

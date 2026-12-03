@@ -5,7 +5,7 @@
  *   原因（从子进程日志翻译） + 出路（下一步命令） + 证据位置（日志/前台调试）
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -17,9 +17,16 @@ import {
   waitForKnowledgeLines,
   detectPrivilegedDeclarationFailure,
   renderPrivilegedDeclarationNotice,
+  renderPrivilegedDeclarationPrompt,
+  renderPrivilegedDeclarationAccepted,
+  renderPrivilegedDeclarationDeclined,
+  renderPrivilegedDeclarationRetryExhausted,
+  resolvePrivilegedDeclarationRefusal,
+  handlePrivilegedStartupRefusal,
   resolveElevatedDeclarationScope,
 } from '../src/cli/daemon.js';
 import { assertPrivilegedDeclaration } from '@octopi-agent/engine/harness/extension/execution-environment/privileged-exec.js';
+import { readTopLevelPrivilegedAck } from '../src/cli/privileged-ack.js';
 
 let tempDir: string;
 let logPath: string;
@@ -330,5 +337,277 @@ describe('resolveElevatedDeclarationScope', () => {
     expect(() =>
       assertPrivilegedDeclaration({ elevated: false, privilegedAck: declaration.ack, scope: declaration.name }),
     ).not.toThrow();
+  });
+});
+
+describe('renderPrivilegedDeclarationPrompt', () => {
+  const configPath = 'C:\\Users\\James\\.octopi\\octopi.json';
+  const text = renderPrivilegedDeclarationPrompt({ configPath }).join('\n');
+
+  test('bilingual risk explanation: consequence + normal-terminal escape hatch', () => {
+    expect(text).toContain('【中文】');
+    expect(text).toContain('[EN]');
+    expect(text).toContain('系统管理员（root/admin）权限启动 Octopi');
+    expect(text).toContain('elevated (root/admin) privileges');
+    expect(text).toContain('普通用户权限的终端');
+    expect(text).toContain('normal (non-admin) terminal');
+  });
+
+  test('promises the automatic ack write into this config file, then restart', () => {
+    expect(text).toContain(configPath);
+    expect(text).toContain('自动');
+    expect(text).toContain('privilegedAck');
+    expect(text).toContain('records the acknowledgement');
+    expect(text).toContain('重新启动');
+    expect(text).toContain('then restarts');
+  });
+
+  test('carries the bilingual confirmation question', () => {
+    const lines = renderPrivilegedDeclarationPrompt({ configPath });
+    expect(text).toContain('请问你是否确定使用系统管理员（root/admin）权限启动 Octopi？');
+    expect(lines[lines.length - 1]).toContain('Are you sure you want to start Octopi');
+  });
+
+  test('discloses that the declaration persists (informed consent, not a one-shot)', () => {
+    expect(text).toContain('此后高权限启动不再询问');
+    expect(text).toContain('future elevated starts proceed without asking');
+    expect(text).toContain('手动删除 privilegedAck 字段');
+    expect(text).toContain('delete the privilegedAck field');
+  });
+});
+
+describe('renderPrivilegedDeclarationAccepted / Declined', () => {
+  test('acceptance echoes the exact recorded ack value (user-verifiable)', () => {
+    const text = renderPrivilegedDeclarationAccepted('user-confirmed-at-cli-2026-12-04T04:00:00Z').join('\n');
+    expect(text).toContain('user-confirmed-at-cli-2026-12-04T04:00:00Z');
+    expect(text).toContain('privilegedAck');
+    expect(text).toContain('正在重新启动 Octopi');
+    expect(text).toContain('restarting Octopi');
+  });
+
+  test('decline cancels startup and points at a normal terminal (both languages)', () => {
+    const text = renderPrivilegedDeclarationDeclined().join('\n');
+    expect(text).toContain('已取消启动');
+    expect(text).toContain('Startup cancelled');
+    expect(text).toContain('普通用户权限的终端');
+    expect(text).toContain('normal (non-admin) terminal');
+  });
+});
+
+describe('resolvePrivilegedDeclarationRefusal', () => {
+  let cfgPath: string;
+
+  beforeEach(async () => {
+    // init 脚手架同款配置：自动写入必须落进真实形态的配置
+    const { generateDefaultConfig } = await import('../src/init.js');
+    const base = generateDefaultConfig(tempDir) as Record<string, unknown>;
+    cfgPath = join(tempDir, 'octopi.json');
+    writeFileSync(cfgPath, JSON.stringify(base, null, 2), 'utf8');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('confirm → auto-writes user-confirmed-at-cli-* and returns the recorded ack', async () => {
+    const resolution = await resolvePrivilegedDeclarationRefusal({
+      scope: '<top>',
+      configPath: cfgPath,
+      interactive: true,
+      confirmFn: async () => true,
+    });
+    if (resolution.action !== 'confirmed') throw new Error(`expected confirmed, got ${resolution.action}`);
+    expect(resolution.ack).toMatch(/^user-confirmed-at-cli-\d{4}-\d{2}-\d{2}T/);
+    expect(readTopLevelPrivilegedAck(cfgPath)).toBe(resolution.ack);
+  });
+
+  test('decline → declined and the config stays untouched', async () => {
+    const resolution = await resolvePrivilegedDeclarationRefusal({
+      scope: '<top>',
+      configPath: cfgPath,
+      interactive: true,
+      confirmFn: async () => false,
+    });
+    expect(resolution.action).toBe('declined');
+    expect(readTopLevelPrivilegedAck(cfgPath)).toBeUndefined();
+  });
+
+  test('the bilingual question reaches the confirm primitive', async () => {
+    const questions: string[] = [];
+    await resolvePrivilegedDeclarationRefusal({
+      scope: '<top>',
+      configPath: cfgPath,
+      interactive: true,
+      confirmFn: async (q) => {
+        questions.push(q);
+        return false;
+      },
+    });
+    expect(questions.join('\n')).toContain('确认');
+    expect(questions.join('\n')).toContain('Confirm');
+  });
+
+  test('non-interactive (daemon child / piped stdin) → manual without prompting or writing', async () => {
+    let called = false;
+    const resolution = await resolvePrivilegedDeclarationRefusal({
+      scope: '<top>',
+      configPath: cfgPath,
+      interactive: false,
+      confirmFn: async () => {
+        called = true;
+        return true;
+      },
+    });
+    expect(resolution).toEqual({ action: 'manual', reason: 'non-interactive' });
+    expect(called).toBe(false);
+    expect(readTopLevelPrivilegedAck(cfgPath)).toBeUndefined();
+  });
+
+  test('non-<top> scope → manual (auto-write only defined for the deployment ack)', async () => {
+    let called = false;
+    const resolution = await resolvePrivilegedDeclarationRefusal({
+      scope: 'worker-1',
+      configPath: cfgPath,
+      interactive: true,
+      confirmFn: async () => {
+        called = true;
+        return true;
+      },
+    });
+    expect(resolution).toEqual({ action: 'manual', reason: 'scope' });
+    expect(called).toBe(false);
+    expect(readTopLevelPrivilegedAck(cfgPath)).toBeUndefined();
+  });
+
+  test('ack write failure → manual + reason with the error (never disguised as confirmed)', async () => {
+    const resolution = await resolvePrivilegedDeclarationRefusal({
+      scope: '<top>',
+      configPath: cfgPath,
+      interactive: true,
+      confirmFn: async () => true,
+      writeAckFn: () => {
+        throw new Error('disk full');
+      },
+    });
+    if (resolution.action !== 'manual' || resolution.reason !== 'ack-write-failed') {
+      throw new Error(`expected manual/ack-write-failed, got ${JSON.stringify(resolution)}`);
+    }
+    expect(resolution.error).toContain('disk full');
+    expect(readTopLevelPrivilegedAck(cfgPath)).toBeUndefined();
+  });
+});
+
+describe('renderPrivilegedDeclarationRetryExhausted', () => {
+  const text = renderPrivilegedDeclarationRetryExhausted().join('\n');
+
+  test('does not send the user to add the already-written field again; names real possible causes', () => {
+    expect(text).not.toContain('加入 privilegedAck 字段');
+    expect(text).not.toContain('add a privilegedAck field');
+    expect(text).toContain('-c');
+    expect(text).toContain('被其他程序改回');
+    expect(text).toContain('reverted or overwritten');
+  });
+
+  test('bilingual, and still offers the normal-terminal escape hatch', () => {
+    expect(text).toContain('【中文】');
+    expect(text).toContain('[EN]');
+    expect(text).toContain('普通用户权限的终端');
+    expect(text).toContain('normal (non-admin) terminal');
+    expect(text).toContain('不再询问');
+    expect(text).toContain('not asking again');
+  });
+});
+
+describe('handlePrivilegedStartupRefusal', () => {
+  let cfgPath: string;
+
+  beforeEach(async () => {
+    const { generateDefaultConfig } = await import('../src/init.js');
+    const base = generateDefaultConfig(tempDir) as Record<string, unknown>;
+    cfgPath = join(tempDir, 'octopi.json');
+    writeFileSync(cfgPath, JSON.stringify(base, null, 2), 'utf8');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('confirm → restart exactly once, always carrying privilegedRetry:true', async () => {
+    const restarts: Array<{ privilegedRetry: true }> = [];
+    const outcome = await handlePrivilegedStartupRefusal({
+      scope: '<top>',
+      configPath: cfgPath,
+      interactive: true,
+      privilegedRetry: false,
+      restart: async (o) => {
+        restarts.push(o);
+      },
+      confirmFn: async () => true,
+    });
+    expect(outcome).toEqual({ outcome: 'restarted' });
+    expect(restarts).toEqual([{ privilegedRetry: true }]);
+    expect(readTopLevelPrivilegedAck(cfgPath)).toMatch(/^user-confirmed-at-cli-/);
+  });
+
+  test('privilegedRetry=true（重启后仍被拒）→ 不再询问、不写、不再重启（防确认循环的红灯）', async () => {
+    let asked = false;
+    let restarted = false;
+    const outcome = await handlePrivilegedStartupRefusal({
+      scope: '<top>',
+      configPath: cfgPath,
+      interactive: true,
+      privilegedRetry: true,
+      restart: async () => {
+        restarted = true;
+      },
+      confirmFn: async () => {
+        asked = true;
+        return true;
+      },
+    });
+    expect(outcome).toEqual({ outcome: 'retry-exhausted' });
+    expect(asked).toBe(false);
+    expect(restarted).toBe(false);
+    expect(readTopLevelPrivilegedAck(cfgPath)).toBeUndefined();
+  });
+
+  test('拒绝 → declined 且不重启、不写盘', async () => {
+    let restarted = false;
+    const outcome = await handlePrivilegedStartupRefusal({
+      scope: '<top>',
+      configPath: cfgPath,
+      interactive: true,
+      privilegedRetry: false,
+      restart: async () => {
+        restarted = true;
+      },
+      confirmFn: async () => false,
+    });
+    expect(outcome).toEqual({ outcome: 'declined' });
+    expect(restarted).toBe(false);
+    expect(readTopLevelPrivilegedAck(cfgPath)).toBeUndefined();
+  });
+
+  test('写入失败 → manual/ack-write-failed 带错误、不重启、不伪装 confirmed', async () => {
+    let restarted = false;
+    const outcome = await handlePrivilegedStartupRefusal({
+      scope: '<top>',
+      configPath: cfgPath,
+      interactive: true,
+      privilegedRetry: false,
+      restart: async () => {
+        restarted = true;
+      },
+      confirmFn: async () => true,
+      writeAckFn: () => {
+        throw new Error('disk full');
+      },
+    });
+    expect(outcome).toEqual({ outcome: 'manual', reason: 'ack-write-failed', error: 'disk full' });
+    expect(restarted).toBe(false);
+    expect(readTopLevelPrivilegedAck(cfgPath)).toBeUndefined();
   });
 });

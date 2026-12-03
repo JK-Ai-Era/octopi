@@ -24,6 +24,19 @@ export function stdinExhausted(): boolean {
   return exhausted;
 }
 
+/**
+ * 是否已有活跃的共享 readline 会话（由 askText/choose/confirm 惰性创建）。
+ *
+ * 生命周期契约：**谁开会话谁释放**。收尾方准备 `closePrompts()` 前，应先用本函数
+ * 确认会话是自己开的（自己进入时为 false），否则不得关闭他人会话——closePrompts
+ * 会整体重置共享队列与 EOF 状态，关掉别人的会话会吞掉其排队输入。
+ *
+ * @returns 有活跃会话返回 true
+ */
+export function promptsActive(): boolean {
+  return rl !== undefined;
+}
+
 function getRl(): import('node:readline').Interface {
   if (!rl) {
     rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -205,7 +218,10 @@ function setEchoMasked(masked: boolean, promptText: string): void {
   });
 }
 
-/** 关闭共享 readline（向导结束时调用） */
+/**
+ * 关闭共享 readline（**会话开启方**结束时调用；勿关闭他人会话，见 `promptsActive`）。
+ * 整体重置：会话、排队行、EOF 标志一并清掉。
+ */
 export function closePrompts(): void {
   setEchoMasked(false, ''); // 恢复 output 面（挂起的隐藏输入被 EOF 打断时不留代理）
   rl?.close();

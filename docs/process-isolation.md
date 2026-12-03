@@ -341,7 +341,14 @@ config contradiction rejected at load time (`allowlist` stays contradiction-free
 and keeps its jail). Root deployments get the same treatment from the other
 side: an elevated process (root / Windows admin token, detected by behavior, not
 by a config bit) must carry an explicit top-level `effectPolicy.privilegedAck` or
-the daemon refuses to start. The declaration is deployment-scoped: agent
+the daemon refuses to start. The CLI reduces this to one confirmation: on an
+interactive terminal it asks once whether to start elevated, and on yes records
+`privilegedAck` (value `user-confirmed-at-cli-<ISO>`) in the loaded config and
+restarts — a persistent declaration (future elevated starts proceed without
+asking; delete the field to bring the question back). On decline it cancels the
+startup (pointing at a normal non-admin terminal); on a non-interactive stdin or
+a failed auto-write it prints manual edit instructions instead. The declaration
+is deployment-scoped: agent
 `effectPolicy` blocks do not carry it (their `privilegedAck` has a different job —
 declaring that agent's own `jail: "none"` / `escalation.policy: "full"`). Either way the UI
 and CLI show a **persistent `PRIVILEGED` badge**

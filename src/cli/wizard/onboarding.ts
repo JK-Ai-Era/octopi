@@ -12,7 +12,7 @@
  * @module
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import {
   DEPLOYMENT_MODES,
@@ -38,6 +38,7 @@ import { OctopiConfigSchema } from '../../config-schema/index.js';
 import { readConsoleAccessKey } from '@octopi-agent/engine/config-admin/console-access-key.js';
 import { probeWebUiIdentity, resolveWebUiPort, resolveWebUiProbeHost } from '../webui.js';
 import { askText, choose, closePrompts, confirm, stdinExhausted } from './prompt.js';
+import { readTopLevelPrivilegedAck, writePrivilegedAckDeclaration } from '../privileged-ack.js';
 
 /** 向导结果（不含任何 secret —— m10） */
 export interface OnboardingResult {
@@ -168,54 +169,6 @@ export function printConsoleAccessInfo(configPath: string, zh: boolean): void {
 }
 
 type ProbeLabels = Record<ProbeErrorKind, string>;
-
-/**
- * 顶层 effectPolicy.privilegedAck 读取（elevated 启动闸门的声明面；daemon 只认顶层，同 `<top>` 口径）。
- *
- * @param configPath - 配置文件路径
- * @returns 声明字符串；缺失/损坏按「未声明」处理（落盘路径会 fail-loud）
- */
-export function readTopLevelPrivilegedAck(configPath: string): string | undefined {
-  try {
-    const raw = JSON.parse(readFileSync(configPath, 'utf8')) as { effectPolicy?: { privilegedAck?: unknown } };
-    const ack = raw.effectPolicy?.privilegedAck;
-    return typeof ack === 'string' && ack.trim() ? ack : undefined;
-  } catch {
-    // 吞掉读取/解析失败（文件缺失或损坏）——按「未声明」处理；损坏配置会在落盘/启动路径 fail-loud
-    return undefined;
-  }
-}
-
-/**
- * 把 privileged 声明写进顶层 effectPolicy（启动闸门的显式表态；值表达「用户 init 时确认」）。
- * 落盘前整文件 schema 校验 fail-loud（同 mergeConfigFragment 的 M15 口径，不写坏文件）。
- *
- * @param configPath - 配置文件路径
- * @param ack - 声明值（任意非空字符串）
- */
-export function writePrivilegedAckDeclaration(configPath: string, ack: string): void {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(configPath, 'utf8'));
-  } catch (e) {
-    throw new Error(`onboarding_privileged_ack: 配置读取/解析失败（${String(e)}）——未写盘`);
-  }
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    throw new Error('onboarding_privileged_ack: 配置不是 JSON 对象——未写盘');
-  }
-  const cfg = raw as Record<string, unknown>;
-  const ep = cfg.effectPolicy;
-  if (ep !== undefined && (typeof ep !== 'object' || ep === null || Array.isArray(ep))) {
-    throw new Error('onboarding_privileged_ack: effectPolicy 不是对象——未写盘');
-  }
-  cfg.effectPolicy = { ...((ep as Record<string, unknown>) ?? {}), privilegedAck: ack };
-  const parsed = OctopiConfigSchema.safeParse(cfg);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.slice(0, 3).map((i) => `${i.path.map(String).join('.')}: ${i.message}`);
-    throw new Error(`onboarding_privileged_ack: 合并后配置未过 schema（${issues.join('; ')}）——未写盘`);
-  }
-  writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
-}
 
 function probeLabels(zh: boolean): ProbeLabels {
   // 文案单源在 engine error-copy（批 3-2 四份单源化）；码表由 PROBE_ERROR_KINDS 派生
@@ -469,7 +422,11 @@ async function runStep(
             : '   Decline with n to start later from a regular (non-elevated) terminal.',
         );
       }
-      const go = await confirm(zh ? '现在启动服务？（gateway + webui）' : 'Start services now? (gateway + webui)', { defaultYes: true });
+      // needsAck 时默认答 n：特权部署的知情同意必须显式（与 serve 确认闸同口径，
+      // 回车 ≠ 同意——上方文案也写明「选 y 启动即表示接受」）；非特权场景保留默认 y
+      const go = await confirm(zh ? '现在启动服务？（gateway + webui）' : 'Start services now? (gateway + webui)', {
+        defaultYes: !needsAck,
+      });
       if (!go) {
         // serve start 会一并联动启动 Web UI——不再教用户重复起 webui
         console.log(zh ? '稍后手动启动：octopi serve start（会一并启动 Web UI）' : 'Start later with: octopi serve start (starts the Web UI as well)');
@@ -484,7 +441,7 @@ async function runStep(
       }
       if (needsAck) {
         const ts = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
-        writePrivilegedAckDeclaration(opts.configPath, `user-confirmed-at-init-${ts}`);
+        await writePrivilegedAckDeclaration(opts.configPath, `user-confirmed-at-init-${ts}`);
         console.log(
           zh
             ? '✅ 已写入 effectPolicy.privilegedAck（用户 init 时确认的特权声明）。'

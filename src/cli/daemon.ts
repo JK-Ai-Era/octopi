@@ -32,6 +32,8 @@ import type {
 import { startLoopWatchdog } from '@octopi-agent/engine/integration/observability/loop-watchdog.js';
 import { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
 import { webuiStartCommand, webuiStopCommand } from './webui.js';
+import { writePrivilegedAckDeclaration } from './privileged-ack.js';
+import { confirm, closePrompts, promptsActive } from './wizard/prompt.js';
 import {
   delay,
   describeKillRecovery,
@@ -518,6 +520,210 @@ export function renderPrivilegedDeclarationNotice(opts: {
 }
 
 /**
+ * privileged 声明闸门拒绝后的交互确认提示（双语；「确认 = 自动写入声明 + 重启」的 UX 面）。
+ *
+ * 与 renderPrivilegedDeclarationNotice（手改指引）互补：TTY 可交互时先问一次，
+ * 确认即自动落盘顶层声明并重启；拒绝 / 非交互则回落手改指引。
+ *
+ * @param opts.configPath 实际加载的配置文件路径（明示自动写入会落到哪里）
+ * @returns 逐行提示文本（末行是确认问题）
+ */
+export function renderPrivilegedDeclarationPrompt(opts: { configPath: string }): string[] {
+  return [
+    '【中文】',
+    '你正在以系统管理员（root/admin）权限启动 Octopi，这将使 Octopi 具备系统级权限。',
+    '如果不想以管理员权限运行，请改用普通用户权限的终端启动。',
+    '确认后，Octopi 会自动在下面配置文件的顶层 effectPolicy 写入 privilegedAck（记录本次确认），然后重新启动：',
+    `    ${opts.configPath}`,
+    '该声明会保留在配置文件中（此后高权限启动不再询问）；想恢复询问，手动删除 privilegedAck 字段即可。',
+    '请问你是否确定使用系统管理员（root/admin）权限启动 Octopi？',
+    '',
+    '[EN]',
+    'You are starting Octopi with elevated (root/admin) privileges, which grants it system-level access.',
+    'To run unprivileged, use a normal (non-admin) terminal.',
+    'If you confirm, Octopi records the acknowledgement as top-level effectPolicy.privilegedAck in the config file below, then restarts:',
+    `    ${opts.configPath}`,
+    'The declaration stays in your config file (future elevated starts proceed without asking); delete the privilegedAck field to bring the question back.',
+    'Are you sure you want to start Octopi with system administrator (root/admin) privileges?',
+  ];
+}
+
+/**
+ * 确认通过后的双语回执（回显实际写入的声明值，用户可核对）。
+ *
+ * @param ack 实际写入顶层 effectPolicy.privilegedAck 的声明值
+ * @returns 逐行回执文本
+ */
+export function renderPrivilegedDeclarationAccepted(ack: string): string[] {
+  return [
+    `✅ 已写入顶层 effectPolicy.privilegedAck = "${ack}"（用户在 CLI 确认的特权声明），正在重新启动 Octopi…`,
+    `✅ Top-level effectPolicy.privilegedAck = "${ack}" recorded (user confirmed the privileged deployment in the CLI); restarting Octopi…`,
+  ];
+}
+
+/**
+ * 用户拒绝后的双语收尾：取消启动 + 普通权限终端的出路。
+ *
+ * @returns 逐行收尾文本
+ */
+export function renderPrivilegedDeclarationDeclined(): string[] {
+  return [
+    '已取消启动。如果不想以管理员权限运行，请改用普通用户权限的终端启动 Octopi。',
+    'Startup cancelled. To run unprivileged, start Octopi from a normal (non-admin) terminal.',
+  ];
+}
+
+/** privileged 声明闸门拒绝的交互处置结果 */
+export type PrivilegedDeclarationResolution =
+  | { action: 'confirmed'; ack: string }
+  | { action: 'declined' }
+  | { action: 'manual'; reason: 'non-interactive' | 'scope' }
+  | { action: 'manual'; reason: 'ack-write-failed'; error: string };
+
+/**
+ * privileged 声明闸门拒绝的交互处置：可交互时问一次「是否确认特权启动」，
+ * 确认即自动写入顶层声明（复用 init 的落盘逻辑，写前全量校验 fail-loud）；
+ * 拒绝 / 不可交互 / 非 `<top>` scope / 写入失败都如实转「手改指引」——不静默吞任何分支。
+ *
+ * 自动写入只定义在 `<top>`（部署级声明）；解析保持 scope 无关，其他 scope 转 manual。
+ *
+ * @param opts.scope 断言来源（elevated 启动闸门恒为 `<top>`）
+ * @param opts.configPath 实际加载的配置文件路径（写入目标）
+ * @param opts.interactive stdin 是否可交互（TTY 且非 daemon 子进程）
+ * @param opts.confirmFn 确认原语（测试注入）；缺省用 CLI confirm 且默认答 n——
+ *   闸门的存在就是拒绝静默特权部署，回车不得视为显式同意
+ * @param opts.writeAckFn 声明写入（测试注入）；缺省 writePrivilegedAckDeclaration
+ * @returns 处置结果；`manual` 带原因，调用方回落 renderPrivilegedDeclarationNotice 并 fail-loud
+ */
+export async function resolvePrivilegedDeclarationRefusal(opts: {
+  scope: string;
+  configPath: string;
+  interactive: boolean;
+  confirmFn?: (question: string) => Promise<boolean>;
+  writeAckFn?: (configPath: string, ack: string) => void | Promise<void>;
+}): Promise<PrivilegedDeclarationResolution> {
+  const { scope, configPath, interactive } = opts;
+  if (scope !== '<top>') return { action: 'manual', reason: 'scope' };
+  if (!interactive) return { action: 'manual', reason: 'non-interactive' };
+
+  for (const line of renderPrivilegedDeclarationPrompt({ configPath })) console.log(line);
+  const confirmFn =
+    opts.confirmFn ??
+    (async (question: string): Promise<boolean> => {
+      // 会话生命周期（prompt.ts 契约）：谁开会话谁释放——进入前已有共享会话（如向导）
+      // 时不代其关闭（closePrompts 整体重置共享队列/EOF 状态，会吞掉对方排队输入）
+      const ownsPrompts = !promptsActive();
+      try {
+        return await confirm(question, { defaultYes: false });
+      } finally {
+        if (ownsPrompts) closePrompts();
+      }
+    });
+  const accepted = await confirmFn('确认 / Confirm');
+  if (!accepted) return { action: 'declined' };
+
+  const ts = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  const ack = `user-confirmed-at-cli-${ts}`;
+  try {
+    await (opts.writeAckFn ?? writePrivilegedAckDeclaration)(configPath, ack);
+  } catch (err) {
+    // 写入 fail-loud 转手改指引：绝不把「没写成」伪装成「已确认」
+    return { action: 'manual', reason: 'ack-write-failed', error: err instanceof Error ? err.message : String(err) };
+  }
+  return { action: 'confirmed', ack };
+}
+
+/**
+ * 「自动写入 + 重启后仍被拒」的双语定向排障指引（m2 口径：不再引导用户加一遍已写过的字段）。
+ *
+ * @returns 逐行指引文本
+ */
+export function renderPrivilegedDeclarationRetryExhausted(): string[] {
+  return [
+    '❌ 已写入 privilegedAck 后启动仍被拒绝 / startup is still refused after recording privilegedAck.',
+    '【中文】自动修复没有生效，且再确认也只会重写同一声明，故不再询问。可能原因：',
+    '  - 写入的配置文件与本次启动加载的不是同一份（检查启动命令的 -c 参数指向）',
+    '  - 配置随后被其他程序改回或覆盖',
+    '  - 拒绝另有原因（见日志）',
+    '请核对实际加载的配置含顶层 "effectPolicy": { "privilegedAck": "…" } 后重新启动；',
+    '或改用普通用户权限的终端启动 Octopi。',
+    '[EN] The automatic fix did not take effect, and re-confirming would only rewrite the same declaration — not asking again. Possible causes:',
+    '  - the written config file is not the one this start loaded (check the -c argument)',
+    '  - the config was reverted or overwritten by another program afterwards',
+    '  - the refusal has another cause (see the log)',
+    'Verify the actually-loaded config carries top-level "effectPolicy": { "privilegedAck": "…" }, then start again;',
+    'or start Octopi from a normal (non-admin) terminal.',
+  ];
+}
+
+/** privileged 声明闸门拒绝的启动处置结果（调用方据此决定收尾呈现与退出码） */
+export type PrivilegedStartupRefusalOutcome =
+  | { outcome: 'restarted' }
+  | { outcome: 'declined' }
+  | { outcome: 'retry-exhausted' }
+  | { outcome: 'manual'; reason: 'non-interactive' | 'scope' }
+  | { outcome: 'manual'; reason: 'ack-write-failed'; error: string };
+
+/**
+ * privileged 声明闸门拒绝的启动处置（serve start 父进程与 serve fg 直跑共用一份分支）。
+ *
+ * 分支语义（两个调用点不得各写一份——分支漂移就是确认循环/静默吞错的温床）：
+ * - `privilegedRetry`（自动写入 + 重启后仍被拒）：不再询问（再确认只会重写同一声明），
+ *   打印定向排障指引，返回 retry-exhausted——绝不引导用户再加一遍已写过的字段。
+ * - 确认：打印回执，经 restart({ privilegedRetry: true }) 自动重启一次（递归深度钉死为 1，
+ *   重启回调**必须**携带 privilegedRetry——漏传会让确认循环回归）。
+ * - 拒绝 / 不可交互 / 非 `<top>` / 写入失败：如实返回，调用方回落手改指引（fail-loud）。
+ *
+ * @param opts.restart 重启回调（携带 privilegedRetry: true）
+ * @param opts.confirmFn 确认原语（测试注入，透传 resolvePrivilegedDeclarationRefusal）
+ * @param opts.writeAckFn 声明写入（测试注入，透传 resolvePrivilegedDeclarationRefusal）
+ * @returns 处置结果；仅 outcome='manual' 时调用方需要渲染 renderPrivilegedDeclarationNotice
+ */
+export async function handlePrivilegedStartupRefusal(opts: {
+  scope: string;
+  configPath: string;
+  interactive: boolean;
+  privilegedRetry: boolean;
+  restart: (restartOpts: { privilegedRetry: true }) => Promise<void>;
+  confirmFn?: (question: string) => Promise<boolean>;
+  writeAckFn?: (configPath: string, ack: string) => void | Promise<void>;
+}): Promise<PrivilegedStartupRefusalOutcome> {
+  if (opts.privilegedRetry) {
+    for (const line of renderPrivilegedDeclarationRetryExhausted()) console.error(line);
+    return { outcome: 'retry-exhausted' };
+  }
+  const resolution = await resolvePrivilegedDeclarationRefusal({
+    scope: opts.scope,
+    configPath: opts.configPath,
+    interactive: opts.interactive,
+    confirmFn: opts.confirmFn,
+    writeAckFn: opts.writeAckFn,
+  });
+  if (resolution.action === 'confirmed') {
+    for (const line of renderPrivilegedDeclarationAccepted(resolution.ack)) console.log(line);
+    await opts.restart({ privilegedRetry: true });
+    return { outcome: 'restarted' };
+  }
+  if (resolution.action === 'declined') return { outcome: 'declined' };
+  return resolution.reason === 'ack-write-failed'
+    ? { outcome: 'manual', reason: 'ack-write-failed', error: resolution.error }
+    : { outcome: 'manual', reason: resolution.reason };
+}
+
+/**
+ * 终端是否可交互（stdin/stdout 均为 TTY 且非 daemon 子进程）——privileged 确认提示的
+ * 前置条件。serve start 拉起的子进程 stdio[0]='ignore'（OCTOPI_DAEMON=1），交互只能
+ * 发生在父进程；stdout 被重定向（提示不可见）时同样不询问，回落手改指引。
+ *
+ * @returns 可交互返回 true
+ */
+export function isInteractiveTerminal(): boolean {
+  return (
+    process.env.OCTOPI_DAEMON !== '1' && process.stdin.isTTY === true && process.stdout.isTTY === true
+  );
+}
+
+/**
  * 按 `observability.llmRequestDump` 构造 wire dump sink（未启用时 undefined）
  *
  * 接线细节（RunScope 身份解析、落盘参数）在组合根 factory，与库嵌入路径共用一份实现。
@@ -566,7 +772,11 @@ export async function ensureDaemonConfig(args: CliArgs): Promise<string | undefi
   return result.configPath;
 }
 
-export async function serveStartCommand(args: CliArgs): Promise<void> {
+export async function serveStartCommand(
+  args: CliArgs,
+  opts: { privilegedRetry?: boolean } = {},
+): Promise<void> {
+  const privilegedRetry = opts.privilegedRetry === true;
   const configPath = await ensureDaemonConfig(args);
   const port = resolveListenPort(args, configPath);
   const logPath = getGatewayLogPath();
@@ -683,6 +893,28 @@ export async function serveStartCommand(args: CliArgs): Promise<void> {
       } catch {
         // 极窄窗口内配置文件被移走/不可读：提示本体照常呈现，回退展示缺省路径；
         // 真实的「配置找不到」错误在子进程 loadConfig 已上浮进日志，不会被这里吞掉
+      }
+      const refusal = await handlePrivilegedStartupRefusal({
+        scope: privilegedScope,
+        configPath: noticeConfigPath,
+        interactive: isInteractiveTerminal(),
+        privilegedRetry,
+        restart: (restartOpts) => serveStartCommand(args, restartOpts),
+      });
+      if (refusal.outcome === 'restarted') return;
+      if (refusal.outcome === 'declined') {
+        for (const line of renderPrivilegedDeclarationDeclined()) console.error(line);
+        process.exit(1);
+      }
+      if (refusal.outcome === 'retry-exhausted') {
+        // 定向排障指引已打印（不再引导加一遍已写过的字段）；这里只补证据位置 + 出路
+        console.error(`Full log: ${logPath}`);
+        console.error(`Foreground debug: octopi serve fg${configPath ? ` -c ${configPath}` : ''}`);
+        process.exit(1);
+      }
+      if (refusal.reason === 'ack-write-failed') {
+        console.error('❌ 自动写入 effectPolicy.privilegedAck 失败（未写盘）/ failed to record effectPolicy.privilegedAck (nothing written):');
+        console.error(`   ${refusal.error}`);
       }
       for (const line of renderPrivilegedDeclarationNotice({
         scope: privilegedScope,
@@ -947,7 +1179,12 @@ export async function serveCommand(args: CliArgs): Promise<void> {
   }
 }
 
-async function startGatewayBlocking(configPath: string | undefined, args: CliArgs): Promise<void> {
+async function startGatewayBlocking(
+  configPath: string | undefined,
+  args: CliArgs,
+  opts: { privilegedRetry?: boolean } = {},
+): Promise<void> {
+  const privilegedRetry = opts.privilegedRetry === true;
   installCrashForensics();
   const config = loadConfig(configPath);
   // ops P3 §4.1/拍板 #5：声明了提权就必须真的拿得到——启动期探测，失败拒绝启动，
@@ -1006,6 +1243,28 @@ async function startGatewayBlocking(configPath: string | undefined, args: CliArg
           noticeConfigPath = resolveConfigFilePath(configPath);
         } catch {
           // 极窄窗口内配置文件被移走/不可读：回退展示缺省路径；加载失败的真实错误已在 loadConfig 上浮
+        }
+        // daemon 子进程 stdin='ignore' → manual，由 serve start 父进程检测标记后接手交互；
+        // 直跑 fg 的 TTY 场景在这里交互确认（确认 = 自动写入顶层声明并重启）
+        const refusal = await handlePrivilegedStartupRefusal({
+          scope: '<top>',
+          configPath: noticeConfigPath,
+          interactive: isInteractiveTerminal(),
+          privilegedRetry,
+          restart: (restartOpts) => startGatewayBlocking(configPath, args, restartOpts),
+        });
+        if (refusal.outcome === 'restarted') return;
+        if (refusal.outcome === 'declined') {
+          for (const line of renderPrivilegedDeclarationDeclined()) console.error(line);
+          process.exit(1);
+        }
+        if (refusal.outcome === 'retry-exhausted') {
+          // 定向排障指引已打印（不再引导加一遍已写过的字段）；直跑 fg 无 gateway.log 口径，出路已在指引里
+          process.exit(1);
+        }
+        if (refusal.reason === 'ack-write-failed') {
+          console.error('❌ 自动写入 effectPolicy.privilegedAck 失败（未写盘）/ failed to record effectPolicy.privilegedAck (nothing written):');
+          console.error(`   ${refusal.error}`);
         }
         for (const line of renderPrivilegedDeclarationNotice({
           scope: '<top>',

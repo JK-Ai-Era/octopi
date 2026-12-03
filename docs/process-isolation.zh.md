@@ -282,7 +282,10 @@ privileged 通道执行**任意** argv（`via: "sudo"` 下仍必须显式 `sudo 
 裸跑等于非特权通道假象）。前提严格：`mode: "host"` + `jail: "none"` + `privilegedAck`
 三者齐备，其余组合一律按配置矛盾在加载期拒绝（`allowlist` 档不矛盾、保持原牢笼）。
 root 部署从另一侧受同一约束：高权限进程（root / Windows 管理员令牌，**行为探测**而非
-配置位）必须带显式的**顶层** `effectPolicy.privilegedAck`，否则拒绝启动。该声明是部署级的：
+配置位）必须带显式的**顶层** `effectPolicy.privilegedAck`，否则拒绝启动。CLI 把这一步收成一次
+确认：交互终端下询问一次「是否以高权限启动」，确认即把 `privilegedAck`（值 `user-confirmed-at-cli-<ISO>`）
+写入当前配置并重启——这是持久声明（此后高权限启动不再询问，删除该字段即恢复询问）。
+拒绝则取消启动（提示改用普通权限终端）；stdin 不可交互或自动写入失败时输出手改指引。该声明是部署级的：
 agent 的 effectPolicy 块不承载它（agent 级 `privilegedAck` 另有职责：声明该 agent 自己的
 `jail: "none"` / `escalation.policy: "full"`）。无论哪条路径，WebUI 与 CLI 都**常驻**
 显示 `PRIVILEGED` 标记（app header + Run 观测；`octopi serve status`）——它是
