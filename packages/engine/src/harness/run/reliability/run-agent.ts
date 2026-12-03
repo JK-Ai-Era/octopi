@@ -219,6 +219,17 @@ interface ReliabilityState {
     data: Record<string, unknown>;
   }>;
   /**
+   * 安全熔断计数（方案 B）：同一 run 内 critical 拦截的**累计**次数。
+   * 语义与阈值见 SECURITY_CRITICAL_BLOCK_LIMIT；run 级易失状态（不进持久面）。
+   */
+  criticalBlockStrikes: number;
+  /**
+   * 熔断取证链（分类级：违规类别 + 调用方自有输入，不含判据原文）。
+   * 有界（SECURITY_BLOCK_HITS_MAX）；溢出进 criticalBlockHitsOmitted，禁止静默丢。
+   */
+  criticalBlockHits: Array<{ toolName: string; violationType: string; description: string }>;
+  criticalBlockHitsOmitted: number;
+  /**
    * 模型调用重试通知：onError 不是 generator，无法直接 yield，
    * 与 SecurityGuard 同策略入队，由主循环在下一个事件边界推出（onError 之后
    * agentLoop 立即产出 turn_end，故通知紧随重试决策抵达消费方）。
@@ -329,6 +340,40 @@ async function sleepUnlessAborted(ms: number, signal?: AbortSignal): Promise<voi
   });
 }
 
+/**
+ * 安全熔断阈值：同一 run 内 **累计** critical 拦截达此数即中止任务
+ *
+ * 语义（大哥 2026-12-04 拍板，方案 B）：critical block 本身已达成安全目标（效应
+ * 不会发生），中止只是止损——故前 N-1 次拦截回传分类级反馈给 LLM 自愈机会；
+ * 真正恶意的模式是「反复换向量撞墙」，run 内累计必然在阈值内熔断（严格「连续」
+ * 计数会被良性调用清零、几乎不可能触发，放行无限次尝试）。3 次 = 无法自愈。
+ * 策略常量（同 MODEL_ERROR_MAX_ATTEMPTS 口径），不随部署变化。
+ */
+const SECURITY_CRITICAL_BLOCK_LIMIT = 3;
+
+/** 熔断取证链条目上限（单批次内可能超阈值；溢出显式计数，禁止静默丢证据） */
+const SECURITY_BLOCK_HITS_MAX = 10;
+
+/**
+ * 落 LLM 历史 / 凭证的违规描述长度上限。
+ *
+ * description 可内嵌任意长的命令原文（调用方自有输入），每次拦截都会复制进
+ * 工具结果历史，熔断时再进 runStopped 凭证——超长输入会被多份放大（评审 m2）。
+ * 截断并显式标注；审计面（security_blocked 事件的 reason/violations）保留原文。
+ */
+const SECURITY_DESC_MAX_CHARS = 240;
+
+/**
+ * 截断违规描述（落 LLM 历史/凭证前）。分类前缀在句首，截断不伤类别信息。
+ *
+ * @param description - 违规描述原文
+ * @returns 长度受限且截断可见的描述
+ */
+function clipSecurityDescription(description: string): string {
+  if (description.length <= SECURITY_DESC_MAX_CHARS) return description;
+  return `${description.slice(0, SECURITY_DESC_MAX_CHARS)}…（已截断，完整原文见 security_blocked 审计事件）`;
+}
+
 function createInitialState(checkpointInterval = 15): ReliabilityState {
   return {
     planningOnlyAttempts: 0,
@@ -353,6 +398,9 @@ function createInitialState(checkpointInterval = 15): ReliabilityState {
     pendingModelRetryEvents: [],
     wrapUp: false,
     advisoryTriggered: new Set(),
+    criticalBlockStrikes: 0,
+    criticalBlockHits: [],
+    criticalBlockHitsOmitted: 0,
   };
 }
 
@@ -731,6 +779,56 @@ export async function* runAgentWithReliability(
               }
             }
             const scope = getRunScope();
+            // 安全熔断（方案 B，2026-12-04 拍板）：critical 拦截 run 内**累计**计数。
+            // block 本身已拦住效应，中止只是止损——前 N-1 次把分类级反馈回传给 LLM
+            // 自愈机会；达阈值由 shouldStopAfterStep 梯在本批次收口后中止（单一停止
+            // 机制，不依赖批次内 terminate 配比，单/多工具批次行为一致）。
+            // 反馈词表为分类级（违规类别 + 调用方自有输入）：默认守卫的 description
+            // 经核为类别级（不含正则源/清单）；自定义守卫的 description 由宿主自律
+            // ——阻断原因必须回传 LLM 才能自愈（拍板要求），故自由文本透传 + 截断，
+            // 不做白名单化（会掏空原因信息）。落历史前统一截断（防超长输入放大）。
+            const isCritical = action === 'block';
+            const desc = clipSecurityDescription(worst.description);
+            let feedback = `Blocked by SecurityGuard: ${desc}`;
+            let strikeData: Record<string, unknown> = {};
+            if (isCritical) {
+              state.criticalBlockStrikes += 1;
+              if (state.criticalBlockHits.length < SECURITY_BLOCK_HITS_MAX) {
+                state.criticalBlockHits.push({
+                  toolName: ctx.toolCall.name,
+                  violationType: worst.type,
+                  description: desc,
+                });
+              } else {
+                state.criticalBlockHitsOmitted += 1;
+              }
+              const strike = state.criticalBlockStrikes;
+              const terminal = strike >= SECURITY_CRITICAL_BLOCK_LIMIT;
+              strikeData = { strike, strikeLimit: SECURITY_CRITICAL_BLOCK_LIMIT, terminal };
+              const hits = formatSecurityBlockHits(
+                state.criticalBlockHits,
+                state.criticalBlockHitsOmitted,
+              );
+              if (terminal) {
+                const toolNames = [...new Set(state.criticalBlockHits.map((h) => h.toolName))].join('、');
+                feedback =
+                  `Blocked by SecurityGuard: ${desc}。此调用未执行。` +
+                  `安全熔断：本 run 内已累计 ${strike} 次 critical 安全拦截，任务中止。` +
+                  `拦截记录：${hits}。如确有合法需要，请由用户重新发起并说明依据。`;
+                Object.assign(strikeData, {
+                  userMessage:
+                    `累计 ${strike} 次 critical 安全拦截（${toolNames}），判定无法自愈，任务已中止。` +
+                    `拦截记录：${hits}。如确有合法需要，请由用户重新发起并说明依据。`,
+                  detail: `critical 拦截 ×${strike} 熔断`,
+                });
+              } else {
+                feedback =
+                  `Blocked by SecurityGuard: ${desc}。此调用未执行` +
+                  `（critical 安全拦截 ${strike}/${SECURITY_CRITICAL_BLOCK_LIMIT}）。` +
+                  `请重新评估该操作：改用受支持的工具/路径，或向用户说明需求；` +
+                  `同一 run 内累计 ${SECURITY_CRITICAL_BLOCK_LIMIT} 次 critical 拦截将中止任务。`;
+              }
+            }
             state.pendingSecurityEvents.push({
               type: 'security_blocked',
               timestamp: Date.now(),
@@ -746,12 +844,15 @@ export async function* runAgentWithReliability(
                   severity: v.severity,
                   description: v.description,
                 })),
+                ...strikeData,
               },
             });
             return {
               block: true,
-              reason: worst.description,
-              terminate: action === 'block',
+              reason: feedback,
+              // 中止语义上收 shouldStopAfterStep 梯（熔断累计达阈值）；
+              // 拒绝类（reject/confirm 回退）本就可自愈，恒 false。
+              terminate: false,
             };
           }
         }
@@ -1106,11 +1207,16 @@ export async function* runAgentWithReliability(
       if (state.runGuardStop) {
         return true;
       }
-      // 3. No-op 循环超限 → 停止
+      // 3. 安全熔断：run 内 critical 拦截累计达阈值 → 停止
+      //    （批次收口后统一生效；中止不依赖批次内 terminate 配比）
+      if (state.criticalBlockStrikes >= SECURITY_CRITICAL_BLOCK_LIMIT) {
+        return true;
+      }
+      // 4. No-op 循环超限 → 停止
       if ((state as any)._noopLoopStop) {
         return true;
       }
-      // 4. 用户的停止条件
+      // 5. 用户的停止条件
       if (config.shouldStopAfterStep) {
         return config.shouldStopAfterStep(ctx);
       }
@@ -1504,6 +1610,22 @@ export async function* runAgentWithReliability(
 }
 
 // ── 辅助函数 ──
+
+/**
+ * 组装熔断取证链（分类级：违规类别 + 调用方自有输入；判据原文永不回传）。
+ *
+ * @param hits - 取证条目（已按 SECURITY_BLOCK_HITS_MAX 截断）
+ * @param omitted - 未列出的条目数（>0 时显式注明，禁止静默丢证据）
+ * @returns 编号取证链文本
+ */
+function formatSecurityBlockHits(
+  hits: Array<{ toolName: string; violationType: string; description: string }>,
+  omitted: number,
+): string {
+  const lines = hits.map((h, i) => `${i + 1}. [${h.toolName}/${h.violationType}] ${h.description}`);
+  if (omitted > 0) lines.push(`…（另有 ${omitted} 条未列出）`);
+  return lines.join('；');
+}
 
 /**
  * 把 abort 指引并入可见错误文本（保留原始错误为 cause）。

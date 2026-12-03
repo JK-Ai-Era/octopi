@@ -391,11 +391,18 @@ export function adaptLoopEvent(
     case 'security_blocked':
       // 跟踪停止原因：security
       //
-      // 注意：单次拦截**不是终态**——reject/confirm 路径 `terminate: false`，
+      // 注意：单次拦截**不是终态**——reject/confirm 路径 terminate: false，
       // run 会继续跑完。所以这里只描述拦截事实，不宣称「已停止」；
       // 是否真的停了由 loopEndReason 决定。
       state.stopReason = 'security_stopped';
-      state.stopMessage ??= '安全策略拦截了工具调用。';
+      if (event.data.terminal) {
+        // 熔断终态：中止说明必须覆盖先前单次拦截的泛化文案（fail-loud 凭证，
+        // 带拦截链摘要；分类级，不含判据原文）
+        state.stopMessage = event.data.userMessage ?? '安全熔断：critical 拦截累计达阈值，任务已中止。';
+        state.stopDetail = event.data.detail ?? `critical 拦截 ×${event.data.strike ?? '?'} 熔断`;
+      } else {
+        state.stopMessage ??= '安全策略拦截了工具调用。';
+      }
       return {
         type: 'security.blocked',
         timestamp: event.timestamp,
@@ -2684,8 +2691,16 @@ export class SessionAwareRunner {
       // P5: 使用 stopReason 区分终态（context_stopped / behavior_stopped / policy_stopped / security_stopped / completed）
       // LLM 错误路径只设 loopEndReason='error'、不设 stopReason；若在此回落到 hasStepEnd，
       // 一次彻底失败会被记成 completed（run.timing / Observer / 指标全部失真）。
+      //
+      // stopReason 只在**引擎主动停止**（loopEndReason='should_stop'）时才作终态口径：
+      // 任何 security_blocked 都会置 stopReason，而方案 B 下单次拦截后自愈跑完是
+      // 默认路径——不设闸就会把 completed 的 run 系统性记成 security_stopped
+      // （run.timing / Observer 指标失真）。stopReason 原始值仍随 run.timing 的
+      // stopReason 字段留痕（「停止闸门候选」，与观测口径 reason 分字段呈现）。
+      const effectiveStopReason =
+        adaptState.loopEndReason === 'should_stop' ? adaptState.stopReason : undefined;
       observerEndReason =
-        adaptState.stopReason ??
+        effectiveStopReason ??
         (adaptState.loopEndReason === 'error'
           ? 'error'
           : adaptState.loopEndReason === 'aborted'

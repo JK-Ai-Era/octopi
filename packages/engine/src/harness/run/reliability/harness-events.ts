@@ -106,6 +106,16 @@ export type SecurityBlockedEvent = {
     action?: string;
     severity?: string;
     violations?: Array<{ type?: string; severity?: string; description?: string }>;
+    /** 安全熔断计数（仅 critical 拦截携带）：本次是本 run 内第几次 critical 拦截 */
+    strike?: number;
+    /** 熔断阈值（方案 B：run 内累计） */
+    strikeLimit?: number;
+    /** 是否已达阈值——run 将在本批次收口后中止 */
+    terminal?: boolean;
+    /** 熔断中止的用户可见说明（仅 terminal 携带；分类级，不含判据原文） */
+    userMessage?: string;
+    /** 熔断取证摘要（仅 terminal 携带） */
+    detail?: string;
   };
 };
 

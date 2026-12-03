@@ -462,8 +462,15 @@ describe('P4 real Agent.run and ToolHandler effects', () => {
     const events = await run(agent, resolved);
     expect(checked).toEqual([{ path: '/etc/passwd' }]);
     expect(executed).toEqual([]);
-    // A critical SecurityGuard violation blocks and terminates the Run (fail-closed).
-    expect(events.at(-1)).toMatchObject({ type: 'agent_end', reason: 'should_stop' });
+    // 方案 B（2026-12-04 拍板）：critical 拦截 = block + 分类级反馈回传（自愈机会），
+    // run 只在熔断阈值（run 内累计 3 次 critical）终止——熔断语义见
+    // tests/harness/security-circuit-break.test.ts
+    expect(events.at(-1)).toMatchObject({ type: 'agent_end', reason: 'completed' });
+    const blockEvent = events.find((event) => event.type === 'security_blocked') as
+      | { data?: Record<string, unknown> }
+      | undefined;
+    expect(blockEvent?.data?.strike).toBe(1);
+    expect(blockEvent?.data?.terminal).toBe(false);
   });
 
   it('emits the finalized reply on assistant_message and persists the same content', async () => {

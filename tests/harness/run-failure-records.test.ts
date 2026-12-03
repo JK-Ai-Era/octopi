@@ -87,14 +87,20 @@ function scriptedAgent(events: LoopEvent[]): Agent {
  * 跑一轮并返回落盘后的 session
  *
  * @param events - 脚本事件序列
+ * @param sink - 可选 eventSink（捕获 run.timing 观测口径）
  * @returns 持久化后重新读出的 SessionData
  */
-async function runAndLoad(events: LoopEvent[]): Promise<SessionData> {
+async function runAndLoad(events: LoopEvent[], sink?: (event: unknown) => void): Promise<SessionData> {
   const home = await mkdtemp(join(tmpdir(), 'octopi-run-failure-records-'));
   try {
     const store = new JsonlSessionStore({ sessionsDir: join(home, 'sessions') });
     await store.save('s1', emptySession('s1'));
-    const runner = new SessionAwareRunner(scriptedAgent(events), {} as never, store, {} as never);
+    const runner = new SessionAwareRunner(
+      scriptedAgent(events),
+      {} as never,
+      store,
+      { eventSink: sink ? (event: unknown) => sink(event) : undefined } as never,
+    );
     for await (const _ev of runner.handle(
       's1',
       { role: 'user', content: 'hi', timestamp: Date.now() } as Message,
@@ -293,5 +299,112 @@ describe('失败轮记账不冒充正常回复', () => {
     const proof = session.messages.find((m) => m.metadata?.source === 'runStopped');
     expect(proof?.content).toContain('connect ECONNREFUSED');
     expect(proof?.content).not.toContain('中断前的部分输出');
+  });
+});
+
+describe('安全熔断停止凭证（runStopped/security_stopped）', () => {
+  it('熔断终态：runStopped 消息带安全策略停止标签、熔断明细与拦截链说明', async () => {
+    const session = await runAndLoad([
+      {
+        type: 'security_blocked',
+        timestamp: 1,
+        data: {
+          toolName: 'shell',
+          action: 'block',
+          severity: 'critical',
+          strike: 3,
+          strikeLimit: 3,
+          terminal: true,
+          userMessage: '累计 3 次 critical 安全拦截（shell），判定无法自愈，任务已中止。',
+          detail: 'critical 拦截 ×3 熔断',
+        },
+      },
+      { type: 'agent_end', timestamp: 2, reason: 'should_stop' },
+    ]);
+
+    const proof = session.messages.find((m) => m.metadata?.source === 'runStopped');
+    expect(proof).toBeDefined();
+    expect(proof?.metadata?.stopReason).toBe('security_stopped');
+    expect(proof?.content).toContain('安全策略停止');
+    expect(proof?.content).toContain('critical 拦截 ×3 熔断');
+    expect(proof?.content).toContain('判定无法自愈');
+    expect((session.metadata.lastStop as { reason?: string } | undefined)?.reason).toBe(
+      'security_stopped',
+    );
+  });
+
+  it('单次拦截不是终态：run 正常完成不留 runStopped 凭证', async () => {
+    const session = await runAndLoad([
+      {
+        type: 'security_blocked',
+        timestamp: 1,
+        data: {
+          toolName: 'shell',
+          action: 'reject',
+          severity: 'high',
+          reason: '目录遍历',
+        },
+      },
+      {
+        type: 'assistant_message',
+        timestamp: 2,
+        message: { role: 'assistant', content: '换个方式完成了', timestamp: 2 },
+      },
+      { type: 'step_end', timestamp: 3, hasToolCalls: false, phase: 'final', usage: undefined },
+      { type: 'agent_end', timestamp: 4, reason: 'completed' },
+    ]);
+
+    expect(session.messages.some((m) => m.metadata?.source === 'runStopped')).toBe(false);
+    expect(session.metadata.lastStop).toBeUndefined();
+  });
+
+  it('自愈完成的 run：run.timing 终态是 completed，不被 security_stopped 污染（评审 M1）', async () => {
+    const timings: Array<{ data?: { stage?: string; reason?: string } }> = [];
+    await runAndLoad(
+      [
+        {
+          type: 'security_blocked',
+          timestamp: 1,
+          data: { toolName: 'shell', action: 'block', severity: 'critical', strike: 1, strikeLimit: 3, terminal: false },
+        },
+        {
+          type: 'assistant_message',
+          timestamp: 2,
+          message: { role: 'assistant', content: '换个方式完成了', timestamp: 2 },
+        },
+        { type: 'step_end', timestamp: 3, hasToolCalls: false, phase: 'final', usage: undefined },
+        { type: 'agent_end', timestamp: 4, reason: 'completed' },
+      ],
+      (event) => timings.push(event as { data?: { stage?: string; reason?: string } }),
+    );
+    const runEnd = timings.find((t) => t.data?.stage === 'run_end');
+    expect(runEnd?.data?.reason).toBe('completed');
+    expect(runEnd?.data?.reason).not.toBe('security_stopped');
+  });
+
+  it('熔断终态的 run：run.timing 终态是 security_stopped（与自愈完成区分）', async () => {
+    const timings: Array<{ data?: { stage?: string; reason?: string } }> = [];
+    await runAndLoad(
+      [
+        {
+          type: 'security_blocked',
+          timestamp: 1,
+          data: {
+            toolName: 'shell',
+            action: 'block',
+            severity: 'critical',
+            strike: 3,
+            strikeLimit: 3,
+            terminal: true,
+            userMessage: '累计 3 次 critical 安全拦截（shell），判定无法自愈，任务已中止。',
+            detail: 'critical 拦截 ×3 熔断',
+          },
+        },
+        { type: 'agent_end', timestamp: 2, reason: 'should_stop' },
+      ],
+      (event) => timings.push(event as { data?: { stage?: string; reason?: string } }),
+    );
+    const runEnd = timings.find((t) => t.data?.stage === 'run_end');
+    expect(runEnd?.data?.reason).toBe('security_stopped');
   });
 });

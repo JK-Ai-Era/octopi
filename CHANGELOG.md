@@ -6,6 +6,43 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.7 (2026-12-04)
+
+### fix(security): critical blocks now self-heal first — run aborts only at a 3-strike circuit break
+
+- **Self-heal on critical blocks**: a critical SecurityGuard hit still blocks the
+  call unconditionally, but no longer aborts the run. The blocked tool result
+  returns classification-level feedback to the model (category + the caller's own
+  input + `N/3` strike count + remediation guidance) so it can recover. Internal
+  rule text (regex sources, protected-path lists) is never echoed back.
+- **Circuit break (policy decision 2026-12-04, plan B)**: the 3rd cumulative
+  critical block within one run aborts the task with a fail-loud message carrying
+  the full strike chain (numbered hits, capped at 10 with an explicit overflow
+  note). Counting is run-cumulative, not consecutive — interleaving benign calls
+  cannot dodge the break — and resets across runs (volatile run-level state).
+  Aborting is deterministic for single- and multi-tool batches (the stop runs
+  through the `shouldStopAfterStep` ladder after batch close, replacing the old
+  `terminate` flag whose effect depended on batch composition: a lone critical in
+  a multi-call batch previously did not stop the run at all).
+- **Visible evidence**: `security_blocked` events carry additive
+  `strike`/`strikeLimit`/`terminal`/`userMessage`/`detail` fields; the terminal
+  strike feeds the existing `runStopped` session proof ("安全策略停止" + strike
+  chain) via `stopMessage`/`stopDetail`. Scope: input-side `checkToolCall`
+  criticals only — output-side `checkToolOutput` criticals already return
+  suppressed-plus-feedback without aborting and are deliberately not counted.
+- **Observability honesty (review M1)**: `stopReason` no longer drives the recorded
+  run end reason on its own — a self-healed run that completes after a block now
+  records `completed` in run.timing / Observer (was `security_stopped`); the raw
+  gate candidate stays in its own `stopReason` field. Strike descriptions embedded
+  in feedback / evidence are clipped at 240 chars with an explicit truncation
+  marker (audit events keep the full text).
+- Tests: new `tests/harness/security-circuit-break.test.ts` (10 cases: self-heal,
+  cumulative counting, in-batch strikes, per-call strike counting, event ordering,
+  consumer seam, no cross-run carry-over, non-critical blocks not counted, feedback
+  redaction with real rule tokens) plus 4 runStopped/run.timing proof cases; one
+  legacy assertion updated to the new contract (block still verified, single
+  critical no longer terminates).
+
 ## v0.137.6 (2026-12-04)
 
 ### fix(security): close the SEC-9…SEC-16 review batch (tool-class escape, risk-tier gaps, cross-call RCE)
