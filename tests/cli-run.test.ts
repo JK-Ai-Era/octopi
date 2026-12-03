@@ -231,6 +231,12 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
       expect(code).toBe(RUN_EXIT_CODES.OK);
       // ① 注册生效：首轮请求的工具 schema 含 file_list
       expect(firstReqBody).toContain('"file_list"');
+      // ①b headless 语义锁：ask_user 无 UI 可应答，不注册（不是注册了不用）——
+      //     断言看 tools 名单本体（整包 body 其它位置可能有无关字样，不做字符串负断言）
+      const firstReq = JSON.parse(firstReqBody) as { tools?: Array<{ function?: { name?: string } }> };
+      const toolNames = (firstReq.tools ?? []).map((t) => t.function?.name ?? '');
+      expect(toolNames).toContain('file_list');
+      expect(toolNames).not.toContain('ask_user');
       // ② 真实执行成功：第二轮请求里 role:"tool" 的结果本体是真实目录条目
       //    （修复前该结果是 "Error: … not found"，marker 名不会出现）。
       //    断言只看工具结果消息——请求体其它位置（工具描述/系统提示）可能出现

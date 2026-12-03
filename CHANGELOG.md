@@ -6,6 +6,18 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.5 (2026-12-03)
+
+### test(cli): lock headless `ask_user` non-registration in the tool surface
+
+- The tool-surface regression test now asserts the first request's tool-name
+  list directly: `file_list` present, `ask_user` absent. Headless registers
+  no `ask_user` (no UI to answer it — the tool is not created at all, not
+  created-and-ignored); this semantics lock was lost when the assertion was
+  rewritten around request-body evidence.
+
+---
+
 ## v0.137.4 (2026-12-03)
 
 ### fix(cli): wire the global tool surface into `octopi run` (headless)
