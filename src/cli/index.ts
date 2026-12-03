@@ -115,8 +115,14 @@ async function main(): Promise<void> {
     case 'run': {
       // headless 单发执行（arch/headless-run-cli.md）：退出码即结果，评测/CI 契约面
       const { runCommand } = await import('./run.js');
-      const code = await runCommand(args);
-      process.exit(code);
+      try {
+        const code = await runCommand(args);
+        process.exit(code);
+      } catch (err) {
+        // 退出码 4 = 进程内未捕获异常兜底（arch/headless-run-cli.md §2 退出码表）
+        console.error(`[Fatal] run: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+        process.exit(4);
+      }
       break;
     }
     default:

@@ -25,8 +25,8 @@ export interface GlobalToolSetContext {
   sessionHistory: SessionHistoryOptions;
   /** DocumentPort（gateway 共享实例 / run 节点自建）；null = document_* 不注册 */
   documentPort: NonNullable<ToolSetConfig['documentPort']> | null;
-  /** ask_user 桥（daemon: gateway.askUser；run 节点: 跨通道配对） */
-  askUser: AskUserCallback;
+  /** ask_user 桥（daemon: gateway.askUser；run 节点: 跨通道配对；headless CLI: 不注册 — 无 UI 可应答） */
+  askUser: AskUserCallback | undefined;
   /** OCTOPI_HOME（凭证库位置） */
   octopiHome: string;
   /** octopi.json summary 块（形状透传；内部按原装配收窄） */

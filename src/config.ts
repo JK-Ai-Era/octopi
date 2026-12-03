@@ -156,15 +156,19 @@ function finalizeNormalizedConfig(validated: unknown): NormalizedHarnessConfig {
  * 快捷函数：从配置文件路径构建 Agent（IO 在根包，见 arch/npm-package-split.md §10.3）
  *
  * @param configPath - 配置文件路径；未指定时按 cwd → OCTOPI_HOME 查找
+ * @param options - `config`：调用方已解析的配置（单次解析，避免重复告警与 TOCTOU 双配置）
  * @returns agentId → BuiltAgent
  */
-export async function buildFromConfigFile(configPath?: string): Promise<Map<string, import('@octopi-agent/engine/harness/agent/config-bridge.js').BuiltAgent>> {
+export async function buildFromConfigFile(
+  configPath?: string,
+  options?: { config?: ReturnType<typeof loadConfig> },
+): Promise<Map<string, import('@octopi-agent/engine/harness/agent/config-bridge.js').BuiltAgent>> {
   const { buildFromConfig } = await import('@octopi-agent/engine/harness/agent/config-bridge.js');
   const { createSecurityIntegrityGuard } = await import(
     '@octopi-agent/engine/harness/agent/config-integrity.js'
   );
   const filePath = resolveConfigFilePath(configPath);
-  const config = loadConfig(filePath);
+  const config = options?.config ?? loadConfig(filePath);
   const { getOctopiHome } = await import('@octopi-agent/engine/paths.js');
   const { join } = await import('node:path');
   // ops P2 §4.3/§8.4：启动期锚定安全字段指纹（取 raw 文件切面，与复核同口径——

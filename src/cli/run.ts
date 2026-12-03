@@ -96,7 +96,8 @@ export async function runCommand(args: CliArgs): Promise<number> {
   let agents: Awaited<ReturnType<typeof buildFromConfigFile>>;
   try {
     config = loadConfig(configPath);
-    agents = await buildFromConfigFile(configPath);
+    // 透传已解析配置（单次解析）：避免重复告警 + 两次解析间文件改写导致的双配置
+    agents = await buildFromConfigFile(configPath, { config });
   } catch (err) {
     // 配置/构建失败 = SETUP（退出码 1）：loadConfig 会给出带路径的 fail-loud 信息
     console.error(err instanceof Error ? err.message : String(err));
@@ -111,6 +112,74 @@ export async function runCommand(args: CliArgs): Promise<number> {
   const built = agents.get(agentId);
   if (!built) {
     console.error(`run: agent "${agentId}" 不存在。可用: ${Array.from(agents.keys()).join(', ') || '(none)'}`);
+    return RUN_EXIT_CODES.SETUP;
+  }
+
+  // ── 工具面装配（与 gateway run-serve-child 同源：assembleGlobalTools 单源）──
+  // t2 版本遗漏此段导致 headless 只有兜底管理工具（task_*/skill_*/memory_*），
+  // 无 file_*/shell/git 执行面（评测实测 `Tool "file_list" not found` 暴露）。
+  // ask_user 不注册（无 UI 可应答）。summary 档位 fallback = 注册表首个 provider
+  // （assemble.ts 取 [...providers.values()][0]，多 provider 时未必是本 agent 主模型）。
+  // 注意：插件贡献工具仍只在 gateway 侧接线（run-assembly `.pluginTools()`）——
+  // headless 装配的是全局内建工具面，插件工具面是后续项。
+  try {
+    const { assembleGlobalTools } = await import(
+      '@octopi-agent/engine/integration/tools/assemble.js'
+    );
+    const { SessionAclService } = await import(
+      '@octopi-agent/engine/harness/governance/session-acl/index.js'
+    );
+    type DocumentPortFactory = typeof import('@octopi-agent/engine/harness/capabilities/document/index.js')['createDocumentPortFromConfig'];
+    const octopiHome = (await import('../init.js')).getOctopiHome();
+    const cfg = config as {
+      documents?: Parameters<DocumentPortFactory>[0];
+      summary?: unknown;
+      imageView?: Parameters<typeof assembleGlobalTools>[0]['imageView'];
+      webSearch?: Parameters<typeof assembleGlobalTools>[0]['webSearch'];
+      browser?: Parameters<typeof assembleGlobalTools>[0]['browser'];
+      models?: { level?: Parameters<typeof assembleGlobalTools>[0]['levelMap'] };
+      credentials?: { requireBindings?: boolean };
+      security?: { network?: { allowPrivateNetwork?: boolean } };
+      sessionAcl?: ConstructorParameters<typeof SessionAclService>[0];
+    };
+    const documentPort = await (async () => {
+      try {
+        const { createDocumentPortFromConfig } = await import(
+          '@octopi-agent/engine/harness/capabilities/document/index.js'
+        );
+        return createDocumentPortFromConfig(cfg.documents);
+      } catch (err) {
+        // 配置了 documents 但端口构造失败（如 legacy.converter="remote" 是刻意
+        // fail-loud 的 not_implemented）——显式告警不静默吞（未配置时工厂返回
+        // 默认端口，不进此分支）。
+        console.warn(
+          `run: document 端口不可用，document_* 工具不注册 — ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return null;
+      }
+    })();
+    const globalTools = await assembleGlobalTools({
+      providers: built.providers,
+      sessionHistory: {
+        store: built.store,
+        sessionAcl: new SessionAclService(cfg.sessionAcl),
+      },
+      documentPort,
+      askUser: undefined,
+      octopiHome,
+      summary: cfg.summary,
+      imageView: cfg.imageView,
+      levelMap: cfg.models?.level,
+      webSearch: cfg.webSearch,
+      browser: cfg.browser,
+      // 与 daemon/gateway 同源表达式：安全策略配置不得在 headless 路径被硬编码绕过
+      requireCredentialBindings: Boolean(cfg.credentials?.requireBindings),
+      allowPrivateNetwork: Boolean(cfg.security?.network?.allowPrivateNetwork),
+    });
+    built.registerTools(globalTools);
+  } catch (err) {
+    // 装配失败 = 构建失败（退出码表 code 1）；code 4 兜底在 index.ts run 分支
+    console.error(`run: 工具面装配失败 — ${err instanceof Error ? err.message : String(err)}`);
     return RUN_EXIT_CODES.SETUP;
   }
 

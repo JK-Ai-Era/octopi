@@ -6,6 +6,46 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.4 (2026-12-03)
+
+### fix(cli): wire the global tool surface into `octopi run` (headless)
+
+- `octopi run` now assembles the global built-in tool surface via
+  `assembleGlobalTools` (the same single source the gateway run path uses):
+  `file_*`, `shell`, `git_*`, `http_request`, `browser_*`, `session_search/read`
+  … Previously the headless path only had the builder's fallback management
+  tools (`task_*`/`schedule_*`/`skill_*`/`memory_*`) — benchmark runs failed
+  with `Tool "file_list" not found` (caught by FrontierHarness rehearsal).
+  Plugin-contributed tools remain gateway-only for now (`.pluginTools()`
+  wiring) — headless plugin tools are a follow-up.
+- Security/strategy config is honored on the headless path (was hardcoded):
+  `credentials.requireBindings`, `security.network.allowPrivateNetwork` and
+  `sessionAcl` now flow through exactly as daemon/gateway read them.
+- `document_*` port construction failures now warn explicitly instead of a
+  silent `catch → null` (a deliberate fail-loud config error such as
+  `documents.legacy.converter="remote"` was being swallowed).
+- `buildFromConfigFile(path, { config })` accepts a pre-parsed config —
+  `octopi run` parses once (no duplicated config warnings, no TOCTOU window).
+- Assembly failures exit `1` (build failure); `4` (fatal fallback) now has a
+  producer: the `run` command wraps `runCommand` and exits 4 on uncaught
+  errors, matching the exit-code table.
+- `BuiltAgent` exposes `providers` (host-side tool assembly needs the
+  registry); `assemble.ts` `askUser` is now `AskUserCallback | undefined`
+  (headless registers no `ask_user` — nothing to answer it; the property
+  itself stays required, so a missing explicit decision is still a compile
+  error). Additive for consumers; source-breaking only for code that
+  constructs `BuiltAgent` object literals.
+- Regression lock: `tests/cli-run.test.ts` asserts request-body facts — the
+  first request's tool schema registers `file_list`, and the second request's
+  `role:"tool"` result is a real directory listing. The `[tool]` trace and the
+  exit code are *not* evidence: `tool_start` fires before tool lookup, so an
+  unknown tool still prints a trace and exits 0.
+- Design notes in `arch/headless-run-cli.md` §4.5 (incl. effect-roots
+  semantics: `agent.workspace` / `--cwd` configure the file-tool roots;
+  without either, strict containment fails closed).
+
+---
+
 ## v0.137.3 (2026-12-03)
 
 ### feat(webui): 模型行补 input 输入类型编辑（text/image/audio/video）

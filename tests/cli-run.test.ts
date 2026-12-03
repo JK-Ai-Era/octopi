@@ -174,6 +174,79 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
     }
   }, 60_000);
 
+  test('tool surface is wired: model-driven file_list executes a real listing', async () => {
+    // t2 缺陷回归锁：headless 必须带执行工具面（file_read/shell/git…），
+    // 不再只有兜底管理工具（task_*/skill_*/memory_*）。
+    // 敏感性要点（评审 F1）：`[tool] <name>` 痕迹与退出码都对「工具是否注册」不敏感
+    // （tool_start 在工具查找之前打印，未知工具也出痕迹且 run 仍 exit 0）。
+    // 真正的锁是两条请求体断言：
+    //   ① 首轮请求的 tools schema 含 file_list（注册生效——修复前只有管理工具，必红）
+    //   ② 第二轮请求携带的 file_list 工具结果是真实目录条目（修复前是
+    //      "Error: … not found"，marker 名不会出现）。
+    let firstReqBody = '';
+    let secondReqBody = '';
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        // 轮次按请求体内容路由（评审 F7，不依赖全局请求序号）：
+        // 带 role:"tool" 结果的请求 = 工具执行后的第二轮
+        const hasToolResult = /"role"\s*:\s*"tool"/.test(body);
+        if (!hasToolResult && !firstReqBody) firstReqBody = body;
+        if (hasToolResult && !secondReqBody) secondReqBody = body;
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        if (!hasToolResult) {
+          // 第一轮：发起 file_list 工具调用（arguments 含 purpose，工具调用强制项）
+          const args = JSON.stringify({ purpose: 'list task dir', path: tempDir });
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'file_list', arguments: args } }] } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+        } else {
+          // 第二轮：工具结果回来后收尾
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'listed' } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+        }
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    try {
+      writeFileSync(join(tempDir, 'marker.txt'), 'x');
+      const configPath = join(tempDir, 'octopi.json');
+      writeFileSync(configPath, JSON.stringify({
+        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        models: {
+          providers: {
+            mock: {
+              baseUrl: `http://127.0.0.1:${port}/v1`,
+              apiKey: 'test-key',
+              api: 'openai-completions',
+              models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            },
+          },
+        },
+      }, null, 2));
+
+      const code = await runCommand(makeArgs(['run', 'list files', '-c', configPath, '--cwd', tempDir]));
+      expect(code).toBe(RUN_EXIT_CODES.OK);
+      // ① 注册生效：首轮请求的工具 schema 含 file_list
+      expect(firstReqBody).toContain('"file_list"');
+      // ② 真实执行成功：第二轮请求里 role:"tool" 的结果本体是真实目录条目
+      //    （修复前该结果是 "Error: … not found"，marker 名不会出现）。
+      //    断言只看工具结果消息——请求体其它位置（工具描述/系统提示）可能出现
+      //    任意字样，不能拿整包 body 做负断言。
+      const secondReq = JSON.parse(secondReqBody) as { messages?: Array<{ role: string; content?: unknown }> };
+      const toolText = (secondReq.messages ?? [])
+        .filter((m) => m.role === 'tool')
+        .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+        .join('\n');
+      expect(toolText).toContain('marker.txt');
+      expect(toolText).not.toContain('not found');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  }, 60_000);
+
   test('unknown agent id exits with SETUP and lists available agents', async () => {
     const mock = await startSseMock('unused');
     try {

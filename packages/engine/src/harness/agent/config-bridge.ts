@@ -53,6 +53,8 @@ export interface BuiltAgent {
   store: import('@octopi-agent/core/interfaces/session-store.js').SessionStore<
     import('../session/types.js').SessionData
   >;
+  /** Provider 注册表（宿主装配工具面用：summary 档位 fallback 等；与 runner 同源） */
+  providers: Map<string, ModelProvider>;
   /** 后置注册工具（`delegate_*` 等运行期才可构造的工具） */
   registerTools: (tools: import('@octopi-agent/core/types.js').RegisteredTool[]) => void;
 }
@@ -359,6 +361,7 @@ async function buildAgent(
     runtime: built.runtime,
     events: built.events,
     store: built.store,
+    providers: shared.providers,
     registerTools: built.registerTools,
   };
 }
