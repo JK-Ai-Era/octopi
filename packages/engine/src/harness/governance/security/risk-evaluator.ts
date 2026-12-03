@@ -1494,7 +1494,9 @@ export function detectDownloadPipeRawString(command: string): string | null {
 export function evaluateNonShellTool(call: ToolCall): RiskDecision {
   const kind = classifyToolKind(call.name);
 
-  // 文件工具（读写分档：写保护路径 critical，读保护路径 high）
+  // 文件工具（读写分档：写保护路径 critical，读保护路径 medium——SEC-12 方向①
+  // 2026-12-04 拍板：protected 读统一 medium 仅记录（与 shell 读一致，接受降级通道，
+  // 无人值守诊断不被 fail-closed 拒）；凭据目录读维持 high（外带链口径不变）。
   // 路径参数覆盖 path/file/filename/from/to 与 paths[]（SEC-9 + M2）
   if (kind === 'file-write' || kind === 'file-read') {
     const isWrite = kind === 'file-write';
@@ -1515,11 +1517,12 @@ export function evaluateNonShellTool(call: ToolCall): RiskDecision {
       const labelIsWrite = isWrite && !(call.name === 'file_copy' && label === 'from');
       const pathRisk = classifyPath(value);
       if (pathRisk === 'protected') {
-        // 写系统路径 = 不可逆损坏；读/列目录 = 高风险但非破坏
+        // 写系统路径 = 不可逆损坏（critical）；读/列目录 = 仅记录（medium，
+        // SEC-12 方向①拍板与 shell 读统一；方向②升档方案未采纳）
         factors.push({
           source: 'target',
-          description: `${labelIsWrite ? '写入' : '读取'}保护路径: ${value} (${label})`,
-          level: labelIsWrite ? 'critical' : 'high',
+          description: `${labelIsWrite ? '写入' : '读取'}保护路径: ${value} (${label})${labelIsWrite ? '' : '（仅记录）'}`,
+          level: labelIsWrite ? 'critical' : 'medium',
         });
       } else if (pathRisk === 'sensitive') {
         factors.push({
@@ -1627,7 +1630,7 @@ const FILE_WRITE_TOOLS = new Set([
   'write_file', 'write', 'edit',
   'file_mkdir', 'file_rmdir', 'file_rename', 'file_copy',
 ]);
-/** 读类文件工具 — 保护路径 → high（只读，非不可逆） */
+/** 读类文件工具 — 保护路径 → medium 仅记录（SEC-12 方向①，与 shell 读统一） */
 const FILE_READ_TOOLS = new Set([
   'file_read', 'file_list', 'file_search',
   'read_file', 'read',

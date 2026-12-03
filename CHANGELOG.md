@@ -6,6 +6,20 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.8 (2026-12-04)
+
+### fix(security): SEC-12 closed — protected-path reads grade `medium` on file tools too
+
+- File-tool reads of protected paths (`file_read` / `file_list` / `file_search` /
+  `file_stat` / `file_copy.from`) now grade `medium` (record-only), unifying the
+  read tier with shell read-only commands (policy decision 2026-12-04, option 1:
+  the shell-vs-file downgrade channel is accepted so unattended diagnostics are
+  not fail-closed denied). Credential-dir reads stay `high` (exfil-chain
+  posture unchanged); protected writes and rename-delete faces stay `critical`.
+- Symmetry regression locks the unification: `file_read /etc/passwd` ≡
+  `cat /etc/passwd` = `medium`; `.ssh` reads `high` on both paths; write faces
+  `critical` on both paths.
+
 ## v0.137.7 (2026-12-04)
 
 ### fix(security): critical blocks now self-heal first — run aborts only at a 3-strike circuit break

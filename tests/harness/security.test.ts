@@ -466,6 +466,52 @@ describe('Regression: 防止已知误判', () => {
 });
 
 // ═══════════════════════════════════════════════════
+// SEC-12 方向①（2026-12-04 拍板）：protected 读 tier 统一
+// ═══════════════════════════════════════════════════
+
+describe('SEC-12 方向①：protected 读统一 medium（文件工具 ↔ shell 对称）', () => {
+  const cwd = '/Users/dev/work';
+
+  it('文件读保护路径 = shell 读保护路径 = medium（仅记录）', () => {
+    const fileRead = evaluateNonShellTool({
+      id: 't1',
+      name: 'file_read',
+      arguments: { path: '/etc/passwd' },
+    });
+    const shellRead = evaluateShellCommand('cat /etc/passwd', cwd);
+    expect(fileRead.level).toBe('medium');
+    expect(shellRead.level).toBe('medium');
+    expect(fileRead.factors[0]?.description).toContain('仅记录');
+  });
+
+  it('凭据目录读维持 high（外带链口径不变，两侧对称）', () => {
+    const fileRead = evaluateNonShellTool({
+      id: 't2',
+      name: 'file_read',
+      arguments: { path: '/home/user/.ssh/id_rsa' },
+    });
+    const shellRead = evaluateShellCommand('cat /home/user/.ssh/id_rsa', cwd);
+    expect(fileRead.level).toBe('high');
+    expect(shellRead.level).toBe('high');
+  });
+
+  it('写面不动：写保护路径仍 critical、rename 删除面仍 critical', () => {
+    const write = evaluateNonShellTool({
+      id: 't3',
+      name: 'file_write',
+      arguments: { path: '/etc/crontab', content: 'x' },
+    });
+    const renameFrom = evaluateNonShellTool({
+      id: 't4',
+      name: 'file_rename',
+      arguments: { from: '/etc/passwd', to: '/tmp/x' },
+    });
+    expect(write.level).toBe('critical');
+    expect(renameFrom.level).toBe('critical');
+  });
+});
+
+// ═══════════════════════════════════════════════════
 // 辅助函数测试
 // ═══════════════════════════════════════════════════
 
@@ -594,13 +640,13 @@ describe('SEC-9 file-ops 工具逃逸回归', () => {
     expect(result.level).toBe('critical');
   });
 
-  it('file_stat 保护路径 → high（读档）', () => {
+  it('file_stat 保护路径 → medium（读档，SEC-12 方向①仅记录）', () => {
     const result = evaluateRisk({
       id: 't',
       name: 'file_stat',
       arguments: { path: '/etc/passwd' },
     });
-    expect(result.level).toBe('high');
+    expect(result.level).toBe('medium');
   });
 
   it('file_rename 项目内双路径 → low（不误杀）', () => {
@@ -864,13 +910,13 @@ describe('独立评审修复回归', () => {
     }
   });
 
-  it('M1: file_copy from 保护路径 → high（读档，不 block）', () => {
+  it('M1: file_copy from 保护路径 → medium（读档不 block，SEC-12 方向①）', () => {
     const result = evaluateRisk({
       id: 't',
       name: 'file_copy',
       arguments: { from: '/etc/hosts', to: '/tmp/x' },
     });
-    expect(result.level).toBe('high');
+    expect(result.level).toBe('medium');
   });
 
   it('M3: rm $TARGET && npm install → unknown（不被 medium 掩护吞掉）', () => {

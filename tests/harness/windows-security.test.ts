@@ -255,19 +255,19 @@ describe('Windows security regression', () => {
       expect(risk.level).toBe('high');
     });
 
-    it('file_read on protected → high (read, not write)', () => {
+    it('file_read on protected → medium (SEC-12 方向①，与 shell 读统一)', () => {
       const risk = evaluateNonShellTool(tc('file_read', { path: 'C:\\Windows\\evil' }));
-      expect(risk.level).toBe('high');
+      expect(risk.level).toBe('medium');
     });
 
-    it('file_list on protected → high', () => {
+    it('file_list on protected → medium (SEC-12 方向①)', () => {
       const risk = evaluateNonShellTool(tc('file_list', { path: 'C:\\Windows' }));
-      expect(risk.level).toBe('high');
+      expect(risk.level).toBe('medium');
     });
 
-    it('file_search on protected → high', () => {
+    it('file_search on protected → medium (SEC-12 方向①)', () => {
       const risk = evaluateNonShellTool(tc('file_search', { path: 'C:\\Windows', pattern: 'x' }));
-      expect(risk.level).toBe('high');
+      expect(risk.level).toBe('medium');
     });
 
     it('file_write on protected → critical', () => {
