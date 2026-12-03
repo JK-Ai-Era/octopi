@@ -6,6 +6,33 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.3 (2026-12-03)
+
+### feat(webui): 模型行补 input 输入类型编辑（text/image/audio/video）
+
+此前 `models.providers[].models[].input` 在 WebUI 只透传不编辑（防保存丢数据），手动
+加的模型无法声明输入模态——而契约是未声明 = 纯文本（core `modelAcceptsInput`），
+多模态模型不声明 input 时图像等内容会被 `convertMessage` 降级。本次补齐表单闭环：
+
+- 模型行新增「输入类型」勾选组（text/image/audio/video；固定顺序 = 序列化顺序；
+  组级 `role=group` 无障碍名）。勾选态判据唯一走 core `modelAcceptsInput`（不做散点
+  复制）；至少保留一项——取消最后一个勾选不生效（未声明行保持未声明，不产生
+  静默声明）。
+- 序列化：未触碰的行不写 `input` 键（保持「未声明」）；编辑过的行按勾选集显式落盘；
+  已声明值（含空数组 `[]`）原样往返——此前空数组保存会被静默改成「未声明」，
+  而 `modelAcceptsInput([])` 与未声明的判定相反，属语义翻转。
+- i18n 中英 6 键（`modelSettings.fieldInput` / `fieldInputHint` / `inputText…Video`）。
+- 回归锚 `ModelSettingsPanel.test.tsx` 6 例：透传不丢（含空数组往返）、编辑落盘且
+  不动他行、取消最后一个不生效、未声明行主路径（勾图像落盘 ['text','image']）、
+  防静默声明。全量套件通过。
+
+已知边界：「测试连通并拉取」不自动探测 input（provider /models 端点无模态信息），
+保持预设带值 + 手动勾选；引擎目前仅对非文本模态做门控（'text' 恒放行），不含
+text 的声明（如 ['image']）属预留语义；同表单的 `temperature` 仍为透传不编辑
+（同缺口，另行补）。
+
+---
+
 ## v0.137.2 (2026-12-03)
 
 ### fix(client-tools): send_file / html_ui display 投递即完成，不再挂起等 UI 回执

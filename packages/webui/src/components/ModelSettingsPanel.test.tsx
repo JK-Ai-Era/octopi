@@ -1,0 +1,184 @@
+// @vitest-environment jsdom
+/**
+ * ModelSettingsPanel — input 输入模态编辑回归锚。
+ *
+ * 判据唯一走 core `modelAcceptsInput`（未声明 = 纯文本）；至少保留一项。
+ * 1. 不动 input 保存：原样透传（text/image 保留；未声明行不写键；空数组 [] 原样保留）。
+ * 2. 勾选编辑落盘：取消图像后保存，input 仅剩 text；不动其他行。
+ * 3. 取消最后一个勾选不生效（至少一项不变量）。
+ * 4. 未声明行：勾选图像落盘 ['text','image']；点「文本」不产生声明（防静默声明）。
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
+import { ModelSettingsPanel } from './ModelSettingsPanel';
+import { setLang } from '../i18n/core';
+
+interface PutRecord {
+  name: string;
+  body: { provider: Record<string, unknown>; hash: string };
+}
+let puts: PutRecord[] = [];
+
+/** 桩掉 fetch：GET /config/models 视图来自 fixture，PUT 记录请求体 */
+function stubFetch(): void {
+  puts = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+      const u = String(url);
+      const pathname = new URL(u).pathname;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const respond = (data: unknown): unknown =>
+        ({ ok: true, json: async () => ({ ok: true, data }) }) as unknown as Response;
+      if (method === 'PUT' && /\/config\/models\/providers\/[^/]+$/.test(pathname)) {
+        const name = decodeURIComponent(pathname.split('/').pop()!);
+        const body = init?.body
+          ? (JSON.parse(init.body) as { provider: Record<string, unknown>; hash: string })
+          : { provider: {}, hash: '' };
+        puts.push({ name, body });
+        return respond({
+          hash: 'h2',
+          applied: 'next-run',
+          affectedAgents: [],
+          backupPath: '/backup',
+        });
+      }
+      if (pathname.endsWith('/config/models')) {
+        return respond({
+          providers: [
+            {
+              name: 'openai',
+              baseUrl: 'https://api.openai.com/v1',
+              api: 'openai-completions',
+              apiKey: { configured: true, ref: 'ENV:OPENAI_API_KEY' },
+              models: [
+                {
+                  id: 'gpt-4o',
+                  name: 'GPT-4o',
+                  input: ['text', 'image'],
+                  contextWindow: 128000,
+                },
+                { id: 'o1-mini', name: 'o1-mini' },
+                { id: 'empty-mode', name: 'Empty Mode', input: [] },
+              ],
+            },
+          ],
+          level: {},
+          embedding: null,
+          hash: 'h1',
+        });
+      }
+      if (pathname.endsWith('/config/presets/models')) return respond([]);
+      return {
+        ok: false,
+        json: async () => ({ ok: false, error: `unstubbed ${method} ${u}` }),
+      } as unknown as Response;
+    }),
+  );
+}
+
+/** 选中 openai provider，等模型行载入（embedding 协议 option 也叫 openai，须按 selector 收窄） */
+async function openProvider(): Promise<void> {
+  const entry = (): HTMLElement => screen.getByText('openai', { selector: 'span.mono' });
+  await waitFor(() => expect(entry()).toBeTruthy());
+  fireEvent.click(entry());
+  await waitFor(() => expect(screen.getByDisplayValue('gpt-4o')).toBeTruthy());
+}
+
+/** 取某模型行的容器（按 id 输入框的当前值定位；展示名可能与 id 相同） */
+function rowFor(modelId: string): HTMLElement {
+  const idInput = screen
+    .getAllByPlaceholderText('model id')
+    .find((inp) => (inp as HTMLInputElement).value === modelId);
+  const el = idInput?.closest('.set-model-item');
+  if (!el) throw new Error(`row not found: ${modelId}`);
+  return el as HTMLElement;
+}
+
+function saveButton(): HTMLElement {
+  return screen.getByText('保存并生效');
+}
+
+beforeEach(() => {
+  setLang('zh');
+  stubFetch();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('ModelSettingsPanel input 输入模态编辑', () => {
+  it('不动 input 保存：原样透传（text/image 保留，未声明行不写键，空数组保留）', async () => {
+    render(<ModelSettingsPanel />);
+    await openProvider();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(puts.length).toBe(1));
+    const models = puts[0].body.provider.models as Array<Record<string, unknown>>;
+    expect(models[0].input).toEqual(['text', 'image']);
+    expect(models[1]).not.toHaveProperty('input');
+    expect(models[2].input).toEqual([]);
+  });
+
+  it('取消图像勾选后保存：input 仅剩 text，且不动其他行', async () => {
+    render(<ModelSettingsPanel />);
+    await openProvider();
+    const imageBox = within(rowFor('gpt-4o')).getByLabelText('图像');
+    fireEvent.click(imageBox);
+    expect((imageBox as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(puts.length).toBe(1));
+    const models = puts[0].body.provider.models as Array<Record<string, unknown>>;
+    expect(models[0].input).toEqual(['text']);
+    expect(models[1]).not.toHaveProperty('input');
+  });
+
+  it('取消最后一个勾选不生效（至少一项不变量）', async () => {
+    render(<ModelSettingsPanel />);
+    await openProvider();
+    const row = rowFor('gpt-4o');
+    fireEvent.click(within(row).getByLabelText('图像'));
+    fireEvent.click(within(row).getByLabelText('文本'));
+    expect((within(row).getByLabelText('文本') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(puts.length).toBe(1));
+    const models = puts[0].body.provider.models as Array<Record<string, unknown>>;
+    expect(models[0].input).toEqual(['text']);
+  });
+
+  it('未声明行勾选图像：落盘 [text, image]（主路径）', async () => {
+    render(<ModelSettingsPanel />);
+    await openProvider();
+    fireEvent.click(within(rowFor('o1-mini')).getByLabelText('图像'));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(puts.length).toBe(1));
+    const models = puts[0].body.provider.models as Array<Record<string, unknown>>;
+    expect(models[1].input).toEqual(['text', 'image']);
+  });
+
+  it('未声明行不被静默声明：点「文本」不写 input 键', async () => {
+    render(<ModelSettingsPanel />);
+    await openProvider();
+    const row = rowFor('o1-mini');
+    expect((within(row).getByLabelText('文本') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(row).getByLabelText('文本'));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(puts.length).toBe(1));
+    const models = puts[0].body.provider.models as Array<Record<string, unknown>>;
+    expect(models[1]).not.toHaveProperty('input');
+  });
+
+  it('未声明的新行按纯文本展示，保存不写 input 键', async () => {
+    render(<ModelSettingsPanel />);
+    await openProvider();
+    // 未声明行（o1-mini）：文本勾选、其余不勾
+    const row = rowFor('o1-mini');
+    expect((within(row).getByLabelText('文本') as HTMLInputElement).checked).toBe(true);
+    expect((within(row).getByLabelText('图像') as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(puts.length).toBe(1));
+    const models = puts[0].body.provider.models as Array<Record<string, unknown>>;
+    expect(models[1]).not.toHaveProperty('input');
+  });
+});

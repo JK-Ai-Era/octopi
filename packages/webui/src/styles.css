@@ -1921,6 +1921,19 @@ button.ctx-band {
   align-items: center;
   justify-content: space-between;
 }
+.set-model-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.set-model-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
 .set-model-row {
   display: grid;
   grid-template-columns: 2fr 2fr 1fr 1fr auto auto;

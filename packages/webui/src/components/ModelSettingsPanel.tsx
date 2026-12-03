@@ -14,7 +14,8 @@ import {
 import { resolveDefaultBase } from '../gateway-base';
 import { getConsoleKey, getRegistryToken } from '../console-key';
 import { useT, useLang } from '../i18n/react';
-import { t as tStatic } from '../i18n/core';
+import { t as tStatic, type MessageKey } from '../i18n/core';
+import { modelAcceptsInput, type ModelInputType } from '@octopi-agent/core/types/agent-definition';
 
 interface ModelRow {
   id: string;
@@ -23,8 +24,8 @@ interface ModelRow {
   contextWindow: string;
   maxTokens: string;
   temperature: string;
-  /** 输入模态：UI 不编辑但透传保留（防保存丢数据） */
-  input?: Array<'text' | 'image' | 'audio' | 'video'>;
+  /** 输入模态（可编辑；未声明 = 纯文本，判据同 core modelAcceptsInput） */
+  input?: InputKind[];
 }
 
 interface ProviderForm {
@@ -58,6 +59,17 @@ const EMPTY_FORM: ProviderForm = {
   models: [],
 };
 
+/** 输入模态勾选项（固定顺序 = 序列化顺序；值域镜像 core ModelInputType） */
+const INPUT_KINDS: readonly InputKind[] = ['text', 'image', 'audio', 'video'];
+type InputKind = ModelInputType;
+
+const INPUT_LABEL_KEYS: Record<InputKind, MessageKey> = {
+  text: 'modelSettings.inputText',
+  image: 'modelSettings.inputImage',
+  audio: 'modelSettings.inputAudio',
+  video: 'modelSettings.inputVideo',
+};
+
 function modelRowFromPreset(m: ModelPresetDto['models'][number]): ModelRow {
   return {
     id: m.id,
@@ -78,9 +90,7 @@ function modelRowFromUnknown(m: Record<string, unknown>): ModelRow {
     contextWindow: m.contextWindow != null ? String(m.contextWindow) : '',
     maxTokens: m.maxTokens != null ? String(m.maxTokens) : '',
     temperature: m.temperature != null ? String(m.temperature) : '',
-    input: Array.isArray(m.input)
-      ? [...(m.input as Array<'text' | 'image' | 'audio' | 'video'>)]
-      : undefined,
+    input: Array.isArray(m.input) ? [...(m.input as InputKind[])] : undefined,
   };
 }
 
@@ -116,7 +126,7 @@ function formToProviderConfig(form: ProviderForm): Record<string, unknown> {
       if (maxTokens != null) entry.maxTokens = maxTokens;
       const temperature = parseNumberField(m.temperature, 'temperature');
       if (temperature != null) entry.temperature = temperature;
-      if (m.input && m.input.length > 0) entry.input = [...m.input];
+      if (m.input !== undefined) entry.input = [...m.input];
       return entry;
     });
   const cfg: Record<string, unknown> = {
@@ -479,6 +489,24 @@ export function ModelSettingsPanel() {
     }));
   };
 
+  /**
+   * 切换输入模态；至少保留一项——取消最后一个勾选不生效（未声明行保持未声明，
+   * 不产生静默声明）。勾选态判据唯一走 core modelAcceptsInput。
+   */
+  const toggleModelInput = (index: number, kind: InputKind) => {
+    setForm((prev) => ({
+      ...prev,
+      models: prev.models.map((m, i) => {
+        if (i !== index) return m;
+        const current = new Set<InputKind>(INPUT_KINDS.filter((k) => modelAcceptsInput(m.input, k)));
+        if (current.has(kind)) current.delete(kind);
+        else current.add(kind);
+        if (current.size === 0) return m;
+        return { ...m, input: INPUT_KINDS.filter((k) => current.has(k)) };
+      }),
+    }));
+  };
+
   const saveEmbedding = async () => {
     if (!embedding.model.trim()) {
       setError(t('modelSettings.embeddingModelRequired'));
@@ -686,49 +714,69 @@ export function ModelSettingsPanel() {
                   </button>
                 </div>
                 {testResult && <div className="small">{testResult}</div>}
+                <div className="small muted">{t('modelSettings.fieldInputHint')}</div>
                 {form.models.map((m, i) => (
-                  <div key={i} className="set-model-row">
-                    <input
-                      className="set-input mono"
-                      value={m.id}
-                      onChange={(e) => updateModelRow(i, { id: e.target.value })}
-                      placeholder="model id"
-                    />
-                    <input
-                      className="set-input"
-                      value={m.name}
-                      onChange={(e) => updateModelRow(i, { name: e.target.value })}
-                      placeholder={t('modelSettings.displayNamePlaceholder')}
-                    />
-                    <input
-                      className="set-input"
-                      value={m.contextWindow}
-                      onChange={(e) => updateModelRow(i, { contextWindow: e.target.value })}
-                      placeholder="context"
-                    />
-                    <input
-                      className="set-input"
-                      value={m.maxTokens}
-                      onChange={(e) => updateModelRow(i, { maxTokens: e.target.value })}
-                      placeholder="maxTokens"
-                    />
-                    <label className="small">
+                  <div key={i} className="set-model-item">
+                    <div className="set-model-row">
                       <input
-                        type="checkbox"
-                        checked={m.reasoning}
-                        onChange={(e) => updateModelRow(i, { reasoning: e.target.checked })}
+                        className="set-input mono"
+                        value={m.id}
+                        onChange={(e) => updateModelRow(i, { id: e.target.value })}
+                        placeholder="model id"
                       />
-                      reasoning
-                    </label>
-                    <button
-                      type="button"
-                      className="btn-ghost small"
-                      onClick={() =>
-                        setForm((p) => ({ ...p, models: p.models.filter((_, j) => j !== i) }))
-                      }
+                      <input
+                        className="set-input"
+                        value={m.name}
+                        onChange={(e) => updateModelRow(i, { name: e.target.value })}
+                        placeholder={t('modelSettings.displayNamePlaceholder')}
+                      />
+                      <input
+                        className="set-input"
+                        value={m.contextWindow}
+                        onChange={(e) => updateModelRow(i, { contextWindow: e.target.value })}
+                        placeholder="context"
+                      />
+                      <input
+                        className="set-input"
+                        value={m.maxTokens}
+                        onChange={(e) => updateModelRow(i, { maxTokens: e.target.value })}
+                        placeholder="maxTokens"
+                      />
+                      <label className="small">
+                        <input
+                          type="checkbox"
+                          checked={m.reasoning}
+                          onChange={(e) => updateModelRow(i, { reasoning: e.target.checked })}
+                        />
+                        reasoning
+                      </label>
+                      <button
+                        type="button"
+                        className="btn-ghost small"
+                        onClick={() =>
+                          setForm((p) => ({ ...p, models: p.models.filter((_, j) => j !== i) }))
+                        }
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <div
+                      className="set-model-inputs"
+                      role="group"
+                      aria-label={t('modelSettings.fieldInput')}
                     >
-                      ✕
-                    </button>
+                      <span className="small muted">{t('modelSettings.fieldInput')}</span>
+                      {INPUT_KINDS.map((kind) => (
+                        <label key={kind} className="small">
+                          <input
+                            type="checkbox"
+                            checked={modelAcceptsInput(m.input, kind)}
+                            onChange={() => toggleModelInput(i, kind)}
+                          />
+                          {t(INPUT_LABEL_KEYS[kind])}
+                        </label>
+                      ))}
+                    </div>
                   </div>
                 ))}
                 <button
