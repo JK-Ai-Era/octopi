@@ -13,8 +13,6 @@
  * `fs.writeFile` 不解释 `` ` `` / `$()` / `${}`，Markdown 代码与文档示例是合法内容。
  */
 
-import { isAbsolute } from 'node:path';
-
 import type { EventBus } from '@octopi-agent/core/primitives/event-bus.js';
 import { AgentEvents } from '../../shared/events/agent-event-map.js';
 import { getRunScope } from '../../run/run-scope.js';
@@ -29,11 +27,15 @@ import type {
 } from '@octopi-agent/core/interfaces/security-guard.js';
 import { DefaultToolCallRiskPolicy } from './default-risk-policy.js';
 import {
+  classifyToolKind,
   detectCatastrophicRecursiveDelete,
   detectDownloadToInterpreter,
   detectDiskWipe,
+  extractPathArguments,
+  getCommandString,
   isProtectedPath,
 } from './risk-evaluator.js';
+import { isAbsolutePath } from './temp-path.js';
 
 /**
  * 路径是否位于 base 之下（段边界，拒绝 project 绕过 project-evil）
@@ -168,23 +170,18 @@ const SHELL_TOOL_DANGEROUS_PATTERNS = [
   },
 ];
 
-/** 工具名称分类 */
-const SHELL_TOOLS = new Set(['shell', 'exec', 'bash', 'terminal', 'run_command', 'execute']);
-/** 写类文件工具（路径遍历/保护路径检查） */
-const FILE_WRITE_TOOLS = new Set([
-  'file_write', 'file_edit', 'file_delete', 'delete_file',
-  'write_file', 'write', 'edit',
-]);
-/** 删类文件工具（保护路径硬边界） */
-const FILE_DELETE_TOOLS = new Set([
-  'file_delete', 'delete_file',
-]);
-/** 读类文件工具 */
-const FILE_READ_TOOLS = new Set([
-  'file_read', 'file_list', 'file_search',
-  'read_file', 'read',
-]);
-const FILE_TOOLS = new Set([...FILE_WRITE_TOOLS, ...FILE_READ_TOOLS]);
+/**
+ * 删除语义参数表（保护路径硬边界的删除面）：工具名 → 哪些参数承载「被删对象」。
+ * SEC-9：file_rename 的 `from` 是删除面（rename = delete(from) + overwrite(to)），
+ * `to` 是写面（归 RiskPolicy critical）；file_rmdir 同为删除面。
+ * 分类本身不依赖此表——工具种类由 capabilities 派生（risk-evaluator.classifyToolKind）。
+ */
+const DELETE_PATH_ARGS: Record<string, readonly string[]> = {
+  file_delete: ['path', 'file', 'filename'],
+  delete_file: ['path', 'file', 'filename'],
+  file_rmdir: ['path', 'file', 'filename'],
+  file_rename: ['from'],
+};
 
 // ── 实现 ──
 
@@ -198,6 +195,10 @@ export class DefaultSecurityGuard {
   private eventBus: EventBus;
   private registeredTools: Set<string>;
   private riskPolicy: ToolCallRiskPolicy;
+  /** 跨调用「下载→执行」账本（SEC-11）：sessionId → 近期 shell 调用（有界） */
+  private recentShellCalls = new Map<string, Array<{ name: string; arguments: Record<string, unknown> }>>();
+  private static readonly RECENT_CALLS_LIMIT = 20;
+  private static readonly RECENT_BUCKETS_LIMIT = 100;
 
   constructor(
     eventBus: EventBus,
@@ -350,7 +351,34 @@ export class DefaultSecurityGuard {
    */
   checkToolCall(call: ToolCall): SecurityCheckResult {
     const hardViolations = this.checkHardBoundaries(call);
-    return this.assessWithRiskPolicy(call, hardViolations);
+    // 跨调用「下载→执行」账本（SEC-11）：shell 类调用进有界环形账本，
+    // 历史命令随 assess 传给 RiskPolicy 做落盘名 × 执行对象对照
+    const recent = classifyToolKind(call.name) === 'shell'
+      ? this.pushRecentShellCall(call)
+      : undefined;
+    return this.assessWithRiskPolicy(call, hardViolations, recent);
+  }
+
+  /**
+   * 记录 shell 调用到 run 级有界账本，返回记录前的历史（调用顺序）。
+   * 按 sessionId 分桶（getRunScope）；桶数与桶长双有界，防跨 run 累积。
+   */
+  private pushRecentShellCall(
+    call: ToolCall,
+  ): Array<{ name: string; arguments: Record<string, unknown> }> {
+    const scope = getRunScope();
+    const key = scope?.sessionId ?? 'global';
+    const list = this.recentShellCalls.get(key) ?? [];
+    const prior = [...list];
+    list.push({ name: call.name, arguments: call.arguments ?? {} });
+    while (list.length > DefaultSecurityGuard.RECENT_CALLS_LIMIT) list.shift();
+    this.recentShellCalls.set(key, list);
+    while (this.recentShellCalls.size > DefaultSecurityGuard.RECENT_BUCKETS_LIMIT) {
+      const oldest = this.recentShellCalls.keys().next().value;
+      if (oldest === undefined || oldest === key) break;
+      this.recentShellCalls.delete(oldest);
+    }
+    return prior;
   }
 
   /**
@@ -370,9 +398,10 @@ export class DefaultSecurityGuard {
       });
     }
 
-    // 2. Shell 工具：远程代码执行 + 递归删根/保护路径 + 清盘
-    if (this.isShellTool(call.name)) {
-      const command = this.getCommandString(call);
+    // 2. Shell 类工具（capabilities=exec 派生，含 priv_exec；SEC-15）：
+    //    远程代码执行 + 递归删根/保护路径 + 清盘
+    if (classifyToolKind(call.name) === 'shell') {
+      const command = getCommandString(call);
       if (command) {
         for (const { pattern, desc } of SHELL_TOOL_DANGEROUS_PATTERNS) {
           if (pattern.test(command)) {
@@ -411,33 +440,36 @@ export class DefaultSecurityGuard {
       }
     }
 
-    // 3. 文件工具路径：遍历 + allowedPaths 越界 + 删保护路径（不扫 content）
-    if (this.isFileTool(call.name)) {
-      const pathValue = call.arguments?.path ?? call.arguments?.file ?? call.arguments?.filename ?? '';
-      if (typeof pathValue === 'string' && pathValue) {
-        if (pathValue.includes('../') || pathValue.includes('..\\')) {
+    // 3. 文件类工具（capabilities=fs-* 派生）路径：遍历 + allowedPaths 越界 + 删保护路径
+    //    路径参数覆盖 path/file/filename/from/to（SEC-9：file_rename/file_copy 双路径）
+    const fileKind = classifyToolKind(call.name);
+    if (fileKind === 'file-write' || fileKind === 'file-read') {
+      const deleteLabels = DELETE_PATH_ARGS[call.name];
+      for (const { label, value } of extractPathArguments(call.arguments)) {
+        if (value.includes('../') || value.includes('..\\')) {
           violations.push({
             type: 'path_traversal',
             severity: 'high',
-            description: `工具 "${call.name}" 参数包含目录遍历: "${pathValue}"`,
+            description: `工具 "${call.name}" 参数包含目录遍历: "${value}"`,
           });
         }
-        if (isAbsolute(pathValue) && this.config.allowedPaths.length > 0) {
-          const allowed = this.config.allowedPaths.some(p => isPathUnderBase(pathValue, p));
+        if (isAbsolutePath(value) && this.config.allowedPaths.length > 0) {
+          const allowed = this.config.allowedPaths.some(p => isPathUnderBase(value, p));
           if (!allowed) {
             violations.push({
               type: 'path_traversal',
               severity: 'high',
-              description: `工具 "${call.name}" 访问路径 "${pathValue}" 不在允许范围内`,
+              description: `工具 "${call.name}" 访问路径 "${value}" 不在允许范围内`,
             });
           }
         }
-        // 删除根 / 系统保护路径 = 确定灾难（file_write 到保护路径仍归 RiskPolicy）
-        if (FILE_DELETE_TOOLS.has(call.name) && isProtectedPath(pathValue)) {
+        // 删除根 / 系统保护路径 = 确定灾难（file_write 到保护路径仍归 RiskPolicy）。
+        // 删除面含 file_rename 的 `from` 与 file_rmdir（SEC-9）
+        if (deleteLabels?.includes(label) && isProtectedPath(value)) {
           violations.push({
             type: 'destructive_operation',
             severity: 'critical',
-            description: `工具 "${call.name}" 删除保护路径: "${pathValue}"`,
+            description: `工具 "${call.name}" 删除保护路径: "${value}"`,
           });
         }
       }
@@ -456,10 +488,11 @@ export class DefaultSecurityGuard {
   private assessWithRiskPolicy(
     call: ToolCall,
     hardViolations: SecurityViolation[],
+    recentToolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>,
   ): SecurityCheckResult {
     let decision;
     try {
-      decision = this.riskPolicy.assess(call);
+      decision = this.riskPolicy.assess(call, recentToolCalls ? { recentToolCalls } : undefined);
     } catch (err) {
       // 策略异常：只读 fail-open（交下游），写类 fail-closed（至少 medium 不直接放行写）
       this.emitRunEvent({
@@ -467,7 +500,8 @@ export class DefaultSecurityGuard {
         timestamp: Date.now(),
         data: { toolCall: call, error: err instanceof Error ? err.message : String(err) },
       });
-      const isWriteCall = FILE_WRITE_TOOLS.has(call.name) || this.isShellTool(call.name);
+      const kind = classifyToolKind(call.name);
+      const isWriteCall = kind === 'file-write' || kind === 'shell';
       const violations = [...hardViolations];
       if (isWriteCall) {
         violations.push({
@@ -582,24 +616,6 @@ export class DefaultSecurityGuard {
   }
 
   // ── 内部方法 ──
-
-  /** 判断是否为 shell 工具 */
-  private isShellTool(name: string): boolean {
-    return SHELL_TOOLS.has(name);
-  }
-
-  /** 判断是否为文件工具 */
-  private isFileTool(name: string): boolean {
-    return FILE_TOOLS.has(name);
-  }
-
-  /** 提取可能作为命令执行的字段（仅 shell 工具硬边界用） */
-  private getCommandString(call: ToolCall): string | null {
-    if (typeof call.arguments?.command === 'string') return call.arguments.command;
-    if (typeof call.arguments?.cmd === 'string') return call.arguments.cmd;
-    if (typeof call.arguments?.script === 'string') return call.arguments.script;
-    return null;
-  }
 
   /** 检查系统提示泄露 */
   private checkPromptLeak(output: string, systemPrompt: string): SecurityViolation | null {

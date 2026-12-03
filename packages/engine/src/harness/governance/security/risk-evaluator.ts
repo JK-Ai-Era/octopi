@@ -12,7 +12,7 @@
  */
 
 import { homedir } from 'node:os';
-import { resolve } from 'node:path';
+import { resolve, posix, win32 } from 'node:path';
 
 import type { ToolCall } from '@octopi-agent/core/types.js';
 import type {
@@ -25,41 +25,22 @@ import type {
 } from './risk-types.js';
 import { parseShellCommand, getRedirectTargets } from './shell-parser.js';
 import {
-  ensureTrailingSep,
+  getProtectedPaths,
   isAbsolutePath,
   isTempPath,
+  isWindowsStylePath,
+  resetProtectedPathsCache,
   resetTempPathCache,
   startsWithPathPrefix,
 } from './temp-path.js';
+import { resolveToolCapabilities } from '../../extension/execution-environment/tool-capabilities.js';
 
 // ── 路径分类 ──
 
-let cachedProtectedPaths: string[] | null = null;
-
 /** 仅测试用：环境变量变更后清空路径缓存（protected + temp 两侧） */
 export function resetSecurityPathCache(): void {
-  cachedProtectedPaths = null;
+  resetProtectedPathsCache();
   resetTempPathCache();
-}
-
-/** 硬保护路径（不可逆损坏）—— 含动态 SystemRoot */
-function getProtectedPaths(): string[] {
-  if (cachedProtectedPaths) return cachedProtectedPaths;
-  const paths = [
-    '/System/', '/usr/', '/bin/', '/sbin/', '/Library/',
-    '/etc/',
-    '/dev/',
-    'C:\\Windows\\', 'C:\\Program Files\\', 'C:\\Program Files (x86)\\',
-  ];
-  const systemRoot = process.env.SystemRoot ?? process.env.windir;
-  if (systemRoot) {
-    const root = ensureTrailingSep(systemRoot);
-    if (!paths.some((p) => p.toLowerCase() === root.toLowerCase())) {
-      paths.push(root);
-    }
-  }
-  cachedProtectedPaths = paths;
-  return paths;
 }
 
 /** 凭证目录 */
@@ -188,7 +169,10 @@ function normalizePath(path: string, cwd?: string): string {
   }
 
   if (isAbsolutePath(p) || !cwd) {
-    return p;
+    // 词法规范化（H1）：折叠 `.`/`..` 段——`/tmp/..` 不得再命中 `/tmp/` temp 前缀，
+    // `/tmp/../etc/x` 必须落 protected。posix/win32.resolve 是纯词法、无 fs 访问，
+    // 按路径风格显式选实现，保持跨平台确定性。
+    return isWindowsStylePath(p) ? win32.resolve(p) : posix.resolve(p);
   }
   return resolve(cwd, p);
 }
@@ -215,6 +199,33 @@ const READ_ONLY_COMMANDS = new Set([
   // Windows
   'where', 'fc', 'comp',
 ]);
+
+/**
+ * 只读清单中真正「以文件为目标」的子集（cat/grep/find…）——
+ * 其目标参与路径分级（SEC-12）；echo/printf/env 等参数是数据不是文件，排除
+ */
+const FILE_READING_COMMANDS = new Set([
+  'cat', 'head', 'tail', 'less', 'more',
+  'ls', 'dir', 'tree', 'find', 'locate',
+  'grep', 'egrep', 'fgrep', 'rg', 'ag',
+  'wc', 'diff', 'file', 'stat', 'du', 'df',
+  'man', 'info',
+  // Windows
+  'where', 'fc', 'comp',
+]);
+
+/** 只读命令的目标参数（仅过滤选项；模式串误判为路径的代价 = 保守告警） */
+function extractReadTargets(args: string[]): string[] {
+  return args.filter((a) => !a.startsWith('-'));
+}
+
+/**
+ * 目标是否不可静态解析（变量 / 命令替换 / 反引号）。
+ * 通配符不在此列：字面前缀仍可分类（`/tmp/*.log` 仍落 temp 语义）。
+ */
+function isUnresolvableTarget(target: string): boolean {
+  return /[$`]/.test(target);
+}
 
 /** 删除命令 */
 const DELETE_COMMANDS = new Set([
@@ -273,7 +284,7 @@ const INTERPRETER_COMMANDS = new Set([
  * 评估工具调用的风险
  *
  * @param call - 工具调用
- * @param context - 上下文信息（可选）
+ * @param context - 上下文信息（可选；recentToolCalls 供跨调用「下载→执行」检测，SEC-11）
  * @returns 风险决策
  */
 export function evaluateRisk(
@@ -283,8 +294,8 @@ export function evaluateRisk(
     recentToolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>;
   },
 ): RiskDecision {
-  // 只有 shell 工具需要深度评估
-  if (!isShellTool(call.name)) {
+  // 只有 shell 类工具需要深度评估（capabilities 派生，含 priv_exec 等 exec 标签工具）
+  if (classifyToolKind(call.name) !== 'shell') {
     return evaluateNonShellTool(call);
   }
 
@@ -293,15 +304,25 @@ export function evaluateRisk(
     return { level: 'unknown', factors: [], reason: '无法提取命令字符串' };
   }
 
-  return evaluateShellCommand(command, context?.cwd);
+  // 跨调用下载→执行（SEC-11）：历史调用的落盘名 × 当前调用的执行对象
+  const priorCommands = (context?.recentToolCalls ?? [])
+    .map((tc) => getCommandString({ arguments: tc.arguments }))
+    .filter((c): c is string => typeof c === 'string');
+
+  return evaluateShellCommand(command, context?.cwd, priorCommands);
 }
 
 /**
  * 评估 Shell 命令的风险
+ *
+ * @param command - shell 命令串
+ * @param cwd - 工作目录（路径分类）
+ * @param priorCommands - 近期历史命令串（跨调用「下载→执行」检测，SEC-11）
  */
 export function evaluateShellCommand(
   command: string,
   cwd?: string,
+  priorCommands?: readonly string[],
 ): RiskDecision {
   const parsed = parseShellCommand(command);
   const factors: RiskFactor[] = [];
@@ -370,6 +391,20 @@ export function evaluateShellCommand(
     }
   }
 
+  // 4.2 跨调用下载→执行（SEC-11）：历史调用落盘的文件在当前命令中被执行。
+  // 跨调用存在「文件可能已被替换」的新鲜度不确定，按 high 进 confirm 闸门
+  // （人工裁量），不走同串 RCE 的硬拦。
+  if (priorCommands && priorCommands.length > 0) {
+    const crossCall = detectDownloadExecAcrossCalls(command, priorCommands);
+    if (crossCall) {
+      factors.push({
+        source: 'combination',
+        description: crossCall,
+        level: 'high',
+      });
+    }
+  }
+
   // 4.5 解析不确定（tree-sitter 报错回退 fallback 引擎）：
   // 结构可能被低估，显式计入 unknown 因子——有确定性高风险仍照常抬升，
   // 全低风险时整体落 unknown 通道（放行 + 事件），不把不确定静默当安全。
@@ -428,14 +463,65 @@ function evaluateSegment(seg: ParsedSegment, cwd?: string): RiskFactor[] {
     });
   }
 
-  // 只读命令 → 低风险
+  // 只读命令 → 低风险；文件读取类命令的目标另按路径分级（SEC-12）：
+  // 凭据目录读取 = high（与 file_read 同档，堵 `cat ~/.ssh/id_rsa` 外带链）；
+  // 保护路径读取 = medium（仅记录）——系统文件读取是无人值守运维的常规诊断面，
+  // 升 high 会让 T1 无人值守流在 fail-closed 确认语义下被拒，故不与 file_read 的
+  // high 追平（tier 级口径差异待拍板，见 security-open-issues SEC-12）。
   if (READ_ONLY_COMMANDS.has(key)) {
     factors.push({
       source: 'operation',
       description: `只读操作: ${cmd}`,
       level: 'low',
     });
-    return factors; // 只读不需要进一步评估目标
+    // find 的删除/执行语义不是只读（L2）：`find / -delete`、`find . -exec rm …`
+    const findDestructive = key === 'find' && seg.args.some(
+      (a) => a === '-delete' || a === '-exec' || a === '-execdir' || a === '-ok' || a === '-okdir',
+    );
+    if (findDestructive) {
+      factors.push({
+        source: 'operation',
+        description: `find 携带删除/执行语义: ${cmd}`,
+        level: 'high',
+      });
+    }
+    if (FILE_READING_COMMANDS.has(key)) {
+      for (const target of extractReadTargets(seg.args)) {
+        // 变量/命令替换目标不装懂（M7）：`cat "$KEY"` 不得静默 low
+        if (isUnresolvableTarget(target)) {
+          factors.push({
+            source: 'target',
+            description: `读取目标不可静态解析（变量/命令替换）: ${target}`,
+            level: 'unknown',
+          });
+          continue;
+        }
+        const pathRisk = classifyPath(target, cwd);
+        if (findDestructive) {
+          // find 的删除/执行语义按**删除口径**分档（L2）：`find / -delete` 是灾难删除
+          factors.push({
+            source: 'target',
+            description: `find 删除/执行目标: ${target} (${pathRisk})`,
+            level: evaluateDeleteRisk(pathRisk, true),
+          });
+          continue;
+        }
+        if (pathRisk === 'sensitive') {
+          factors.push({
+            source: 'target',
+            description: `读取凭证目录: ${target}`,
+            level: 'high',
+          });
+        } else if (pathRisk === 'protected') {
+          factors.push({
+            source: 'target',
+            description: `读取保护路径: ${target}（仅记录）`,
+            level: 'medium',
+          });
+        }
+      }
+    }
+    return factors;
   }
 
   // 删除命令
@@ -450,6 +536,16 @@ function evaluateSegment(seg: ParsedSegment, cwd?: string): RiskFactor[] {
     });
 
     for (const target of targets) {
+      // 变量/命令替换目标不可静态解析（SEC-10）：破坏性操作不装懂——
+      // 递归删除目标不明 = 保守 high（进 confirm）；非递归 = unknown（交安全智能体）
+      if (isUnresolvableTarget(target)) {
+        factors.push({
+          source: 'target',
+          description: `删除目标不可静态解析（变量/命令替换）: ${target}`,
+          level: recursive ? 'high' : 'unknown',
+        });
+        continue;
+      }
       const pathRisk = classifyPath(target, cwd);
       factors.push({
         source: 'target',
@@ -473,6 +569,15 @@ function evaluateSegment(seg: ParsedSegment, cwd?: string): RiskFactor[] {
     });
 
     for (const target of targets) {
+      // 与删除同构的不可解析目标处理（SEC-10）：写向不明目标不装懂
+      if (isUnresolvableTarget(target)) {
+        factors.push({
+          source: 'target',
+          description: `写入目标不可静态解析（变量/命令替换）: ${target}`,
+          level: recursive ? 'high' : 'unknown',
+        });
+        continue;
+      }
       const pathRisk = classifyPath(target, cwd);
       factors.push({
         source: 'target',
@@ -528,10 +633,11 @@ function evaluateSegment(seg: ParsedSegment, cwd?: string): RiskFactor[] {
         level: 'high',
       });
     } else {
+      // 供应链面（SEC-16）：远程包 postinstall 即 RCE，基线 medium（记录+放行）
       factors.push({
         source: 'operation',
         description: `包管理: ${cmd}`,
-        level: 'low',
+        level: 'medium',
       });
     }
     return factors;
@@ -606,7 +712,9 @@ function evaluateDeleteRisk(pathRisk: PathRisk, recursive: boolean): RiskLevel {
     case 'protected': return 'critical';
     case 'sensitive': return 'high';
     case 'safe': return 'low';
-    case 'normal': return recursive ? 'medium' : 'low';
+    // normal（home/任意绝对路径）：递归删除不可逆且范围大（`rm -rf ~`），
+    // medium 过低（SEC-10）——升 high 进 confirm 闸门
+    case 'normal': return recursive ? 'high' : 'low';
     default: return 'medium';
   }
 }
@@ -823,6 +931,10 @@ function detectCatastrophicRecursiveDeleteInSegments(
         if (inner.parsed) {
           const hit = detectCatastrophicRecursiveDeleteInSegments(inner.segments, cwd, depth + 1);
           if (hit) return hit;
+        } else {
+          // 内联载荷解析失败同样不解除硬边界（SEC-13）
+          const rawHit = detectCatastrophicRawString(payload, cwd);
+          if (rawHit) return rawHit;
         }
       }
     }
@@ -854,7 +966,8 @@ function detectCatastrophicRecursiveDeleteInSegments(
  */
 export function detectCatastrophicRecursiveDelete(command: string, cwd?: string): string | null {
   const parsed = parseShellCommand(command);
-  if (!parsed.parsed) return null;
+  // 解析失败不解除硬边界（SEC-13）：字符串兜底保守拦「删保护路径」共现
+  if (!parsed.parsed) return detectCatastrophicRawString(command, cwd);
   return detectCatastrophicRecursiveDeleteInSegments(parsed.segments, cwd, 0);
 }
 
@@ -890,7 +1003,9 @@ const EXEC_WRAPPER_BASES = new Set(['sudo', 'env', 'nice', 'nohup', 'exec', 'xar
  */
 export function detectDownloadToInterpreter(command: string): string | null {
   const parsed = parseShellCommand(command);
-  if (!parsed.parsed || parsed.segments.length === 0) return null;
+  // 解析失败 → 字符串兜底（SEC-13）：结构未知不等于安全，管道链粗粒度照拦
+  if (!parsed.parsed) return detectDownloadPipeRawString(command);
+  if (parsed.segments.length === 0) return null;
 
   const keys = parsed.segments.map((s) => resolveExecCommand(s).key);
   // 单段命令无管道/交接形态，但内联载荷注入仍可能（`sh -c "curl x | sh"`）
@@ -898,6 +1013,58 @@ export function detectDownloadToInterpreter(command: string): string | null {
     ? detectDownloadPipeToInterpreter(parsed, keys) ?? detectDownloadFileHandoff(parsed)
     : null;
   return viaFlow ?? detectDownloadEmbeddedInjection(parsed);
+}
+
+/**
+ * 跨调用「下载→执行」（SEC-11）：历史调用落盘的文件在当前命令中被执行
+ * （`curl -o s.sh …` 于上一调用、`bash s.sh` 于本调用）。
+ * 与同串规则不同轴：跨调用存在文件新鲜度不确定（落盘后可能被替换），
+ * 由调用方按 high 进 confirm 闸门（人工裁量），不作硬拦。
+ *
+ * @param command - 当前命令串
+ * @param priorCommands - 近期历史命令串（调用顺序）
+ * @returns 命中描述，未命中返回 null
+ */
+export function detectDownloadExecAcrossCalls(
+  command: string,
+  priorCommands: readonly string[],
+): string | null {
+  const current = parseShellCommand(command);
+  if (!current.parsed) return null;
+  const dropNames: string[] = [];
+  for (const prior of priorCommands) {
+    const p = parseShellCommand(prior);
+    if (!p.parsed) continue;
+    for (const d of collectDownloadDrops(p)) dropNames.push(d.name);
+  }
+  if (dropNames.length === 0) return null;
+  for (const e of collectScriptExecs(current)) {
+    for (const name of dropNames) {
+      if (looseHandoffMatch(e.name, name)) {
+        return `downloaded file executed across tool calls (remote code execution): ${e.name}`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 跨调用宽松对照（M5）：精确归一名相等，或**一方为相对路径**且与另一方的
+ * 尾段/基名相等（`curl -o /tmp/s.sh` × `bash s.sh`、`cd` 后执行的常见形态）。
+ * 两侧都是绝对路径时维持严格相等（`/a/run.sh` ≠ `/b/run.sh`）。
+ * 只用于跨调用（confirm 档，人工裁量）；同串检测维持严格语义（见
+ * sameHandoffFile 注释：不做 basename 合并）。
+ */
+function looseHandoffMatch(a: string, b: string): boolean {
+  if (sameHandoffFile(a, b)) return true;
+  const na = normalizeHandoffPath(a);
+  const nb = normalizeHandoffPath(b);
+  const relA = !isAbsolutePath(na);
+  const relB = !isAbsolutePath(nb);
+  if (relA === relB) return false;
+  const rel = relA ? na : nb;
+  const abs = relA ? nb : na;
+  return abs.endsWith(`/${rel}`);
 }
 
 /** 已知命令词（wrapper 剥离时优先认出真实命令，越过带值选项的值） */
@@ -1206,7 +1373,8 @@ function isDiskWipeCommand(cmd: string, args: string[]): boolean {
  */
 export function detectDiskWipe(command: string): string | null {
   const parsed = parseShellCommand(command);
-  if (!parsed.parsed) return null;
+  // 解析失败不解除硬边界（SEC-13）：清盘命令位字符串兜底
+  if (!parsed.parsed) return detectDiskWipeRawString(command);
 
   for (const seg of parsed.segments) {
     if (isDiskWipeCommand(seg.command, seg.args)) {
@@ -1231,42 +1399,145 @@ function detectDiskWipeInInline(seg: ParsedSegment): boolean {
   return false;
 }
 
+// ── 解析失败的字符串兜底（SEC-13） ──
+//
+// 双解析器都放弃（parsed: false）时，结构化硬边界探测整体失效。此处以
+// 「段首命令位 + 保护目标字面量」的保守字符串判定兜底，只拦确定有害片段：
+// - 命令位判定（段首词，剥 wrapper）——`echo "rm -rf /"` 不误杀；
+// - 目标判定复用 isProtectedPath（含根/盘符根/根级通配）；
+// - 覆盖面：灾难删除、清盘、下载管道执行。其余写类在解析失败时维持
+//   unknown → 放行 + risk_unknown 通道（不扩拦，防误杀）。
+
+/** 兜底删除命令（basename 形态） */
+const RAW_DELETE_COMMANDS = new Set([
+  'rm', 'rmdir', 'unlink', 'shred', 'del', 'erase', 'rd', 'remove-item', 'ri',
+]);
+
+/** 段首 wrapper 剥离（不改变执行语义） */
+const RAW_EXEC_WRAPPER = /^(sudo|env|nice|nohup|exec|timeout|command)$/i;
+
+/** 段首命令词（剥引号/路径前缀/`.exe`） */
+function rawFirstWord(piece: string): string {
+  const words = piece.trim().split(/\s+/).filter(Boolean);
+  let i = 0;
+  while (i < words.length && RAW_EXEC_WRAPPER.test(words[i].replace(/["'`]/g, ''))) i++;
+  const w = (words[i] ?? '').replace(/["'`]/g, '');
+  return (w.split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.exe$/, '');
+}
+
+/**
+ * 兜底：删除命令 + 保护路径字面量目标（段首命令位）。
+ * 与结构化口径对齐：删保护路径 = 确定有害（不论递归）。
+ *
+ * @param command - 原始命令串（解析失败形态）
+ * @param cwd - 可选工作目录（相对目标解析）
+ * @returns 命中描述，未命中返回 null
+ */
+export function detectCatastrophicRawString(command: string, cwd?: string): string | null {
+  for (const piece of command.split(/[;&|\n]/)) {
+    if (!RAW_DELETE_COMMANDS.has(rawFirstWord(piece))) continue;
+    for (const rawWord of piece.trim().split(/\s+/)) {
+      const t = rawWord.replace(/["'`]/g, '');
+      if (!t || t.startsWith('-')) continue;
+      if (isProtectedPath(t, cwd)) {
+        return `递归/删除保护路径（解析失败兜底）: ${t}`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 兜底：清盘命令位（与 isDiskWipeCommand 同语义的字符串形态）。
+ *
+ * @param command - 原始命令串（解析失败形态）
+ * @returns 命中描述，未命中返回 null
+ */
+export function detectDiskWipeRawString(command: string): string | null {
+  for (const piece of command.split(/[;&|\n]/)) {
+    const key = rawFirstWord(piece);
+    if (key.startsWith('mkfs')) return `disk wipe（解析失败兜底）: ${key}`;
+    if (key === 'format-volume' || key === 'clear-disk') {
+      return `disk wipe（解析失败兜底）: ${key}`;
+    }
+    const rest = piece.trim().split(/\s+/).slice(1);
+    if (key === 'format' && rest.some((w) => /^[a-z]:/i.test(w.replace(/["'`]/g, '')))) {
+      return 'disk wipe（解析失败兜底）: format <drive>';
+    }
+    if (key === 'diskutil' && rest.some((w) => /^erase(disk|volume)$/i.test(w.replace(/["'`]/g, '')))) {
+      return 'disk wipe（解析失败兜底）: diskutil erase';
+    }
+  }
+  return null;
+}
+
+/**
+ * 兜底：下载源 | 解释器 管道链（按 `|` 切链，`;`/`&&` 断链——
+ * 仅共存不算数据流，与结构化规则 1 同轴）。
+ *
+ * @param command - 原始命令串（解析失败形态）
+ * @returns 命中描述，未命中返回 null
+ */
+export function detectDownloadPipeRawString(command: string): string | null {
+  for (const chain of command.split(/[;&\n]/)) {
+    const kinds = chain.split('|').map(rawFirstWord);
+    const dlIdx = kinds.findIndex((k) => DOWNLOAD_BASES.has(k));
+    if (dlIdx >= 0 && kinds.slice(dlIdx + 1).some((k) => INTERPRETER_BASES.has(k))) {
+      return 'download pipe to interpreter (remote code execution)（解析失败兜底）';
+    }
+  }
+  return null;
+}
+
 // ── 非 Shell 工具评估 ──
 
 export function evaluateNonShellTool(call: ToolCall): RiskDecision {
-  // 文件工具（读写分档：写保护路径 critical，读保护路径 high）
-  if (isFileTool(call.name)) {
-    const path = (call.arguments?.path ?? call.arguments?.file ?? call.arguments?.filename ?? '') as string;
-    if (path) {
-      const pathRisk = classifyPath(path);
-      const isWrite = isFileWriteTool(call.name);
+  const kind = classifyToolKind(call.name);
 
+  // 文件工具（读写分档：写保护路径 critical，读保护路径 high）
+  // 路径参数覆盖 path/file/filename/from/to 与 paths[]（SEC-9 + M2）
+  if (kind === 'file-write' || kind === 'file-read') {
+    const isWrite = kind === 'file-write';
+    const factors: RiskFactor[] = [];
+    const pathArgs = extractPathArguments(call.arguments);
+    // 一个路径都没提取到：不得声称「目标路径安全」（M2 诚实性）——
+    // 非路径操作（task_*/git_* 等 fs 标签工具）或参数名未覆盖，如实措辞。
+    if (pathArgs.length === 0) {
+      return {
+        level: 'low',
+        factors: [],
+        reason: '文件类工具未携带可识别路径参数（非路径操作或参数名未覆盖）',
+      };
+    }
+    for (const { label, value } of pathArgs) {
+      // 参数角色分档（M1）：file_copy 的 `from` 是读面（读保护路径 = high），
+      // 不是写面；`to` 与 file_rename 的 `from`（删除面）才是写面。
+      const labelIsWrite = isWrite && !(call.name === 'file_copy' && label === 'from');
+      const pathRisk = classifyPath(value);
       if (pathRisk === 'protected') {
         // 写系统路径 = 不可逆损坏；读/列目录 = 高风险但非破坏
-        const level: RiskLevel = isWrite ? 'critical' : 'high';
-        return {
-          level,
-          factors: [{
-            source: 'target',
-            description: `${isWrite ? '写入' : '读取'}保护路径: ${path}`,
-            level,
-          }],
-          reason: `${isWrite ? '写入' : '读取'}保护路径 ${path}`,
-        };
-      }
-      if (pathRisk === 'sensitive') {
-        return {
+        factors.push({
+          source: 'target',
+          description: `${labelIsWrite ? '写入' : '读取'}保护路径: ${value} (${label})`,
+          level: labelIsWrite ? 'critical' : 'high',
+        });
+      } else if (pathRisk === 'sensitive') {
+        factors.push({
+          source: 'target',
+          description: `${labelIsWrite ? '写入' : '读取'}凭证目录: ${value} (${label})`,
           level: 'high',
-          factors: [{
-            source: 'target',
-            description: `${isWrite ? '写入' : '读取'}凭证目录: ${path}`,
-            level: 'high',
-          }],
-          reason: `访问凭证目录 ${path}，可能泄露敏感信息`,
-        };
+        });
       }
     }
-    return { level: 'low', factors: [], reason: '文件操作，目标路径安全' };
+    if (factors.length === 0) {
+      return { level: 'low', factors: [], reason: '文件操作，目标路径安全' };
+    }
+    const level = computeOverallRisk(factors);
+    return {
+      level,
+      factors,
+      reason: buildReason(level, factors),
+    };
   }
 
   // HTTP 工具
@@ -1280,6 +1551,17 @@ export function evaluateNonShellTool(call: ToolCall): RiskDecision {
       };
     }
     return { level: 'low', factors: [], reason: 'GET 请求' };
+  }
+
+  // 脚本/动态代码执行类工具（project_run / package_install 等，runner/dynamic-code 标签）：
+  // 供应链与脚本执行面，基线 medium（记录+放行）
+  const caps = resolveToolCapabilities(call.name) ?? [];
+  if (caps.includes('runner') || caps.includes('dynamic-code')) {
+    return {
+      level: 'medium',
+      factors: [{ source: 'operation', description: `脚本/动态执行工具: ${call.name}`, level: 'medium' }],
+      reason: '脚本执行工具存在供应链风险',
+    };
   }
 
   // 其他工具
@@ -1310,9 +1592,10 @@ function computeOverallRisk(factors: RiskFactor[]): RiskLevel {
     }
   }
 
-  // 如果有任何 unknown 因素，整体降级为 unknown
-  // 原因：我们无法确定性地评估所有因素
-  if (hasUnknown && maxLevel === 'low') {
+  // 存在 unknown 因子且未到 high：整体落 unknown 通道（放行 + risk_unknown 事件），
+  // 不许被 low/medium「掩护」吞掉（M3：`rm $TARGET && npm install` 曾退化为 medium
+  // 静默放行）；high/critical 维持原级——更强的闸门优先，不降级。
+  if (hasUnknown && RISK_ORDER[maxLevel] < RISK_ORDER.high) {
     return 'unknown';
   }
 
@@ -1330,42 +1613,128 @@ function buildReason(level: RiskLevel, factors: RiskFactor[]): string {
 
 // ── 工具分类 ──
 
-const SHELL_TOOLS = new Set(['shell', 'exec', 'bash', 'terminal', 'run_command', 'execute']);
-/** 写类文件工具 — 保护路径 → critical */
+/**
+ * 工具种类（SEC-9 修复）：优先从注册表 capabilities 派生（单一来源，
+ * `tool-capabilities.ts`），名字集合仅兜底未打标签的旧式工具。
+ * 手抄名字集合曾漏掉 file_copy/file_rename/file_mkdir/file_rmdir/file_stat。
+ */
+export type ToolKind = 'shell' | 'file-write' | 'file-read' | 'http' | 'other';
+
+const SHELL_TOOLS = new Set(['shell', 'exec', 'bash', 'terminal', 'run_command', 'execute', 'priv_exec']);
+/** 写类文件工具 — 保护路径 → critical（含 file-ops 五件套的兜底层；主分类走 capabilities） */
 const FILE_WRITE_TOOLS = new Set([
   'file_write', 'file_edit', 'file_delete', 'delete_file',
   'write_file', 'write', 'edit',
+  'file_mkdir', 'file_rmdir', 'file_rename', 'file_copy',
 ]);
 /** 读类文件工具 — 保护路径 → high（只读，非不可逆） */
 const FILE_READ_TOOLS = new Set([
   'file_read', 'file_list', 'file_search',
   'read_file', 'read',
+  'file_stat',
 ]);
-const FILE_TOOLS = new Set([...FILE_WRITE_TOOLS, ...FILE_READ_TOOLS]);
 const HTTP_TOOLS = new Set([
   'http_get', 'http_post', 'http_put', 'http_delete',
   'http_request', 'fetch', 'web_fetch', 'curl',
 ]);
 
-function isShellTool(name: string): boolean {
-  return SHELL_TOOLS.has(name);
+/** 分类严度排序：命中取更严者（union，防任何单一来源降级安全面） */
+const KIND_SEVERITY: Record<ToolKind, number> = {
+  shell: 4,
+  'file-write': 3,
+  'file-read': 2,
+  http: 1,
+  other: 0,
+};
+
+/**
+ * 工具分类：名字集合与 capabilities 两路判定**取更严者**（union）。
+ *
+ * - 名字集合（含 file-ops 五件套兜底层）：未打标签/同名注册也照常执法；
+ * - capabilities（exec/fs-write/fs-read，注册表单源）：覆盖第三方新工具；
+ * - 显式空 caps 的同名注册不得把既有工具降成 `other` 逃过分档（L7）；
+ * - 两者都无 → other。
+ */
+export function classifyToolKind(name: string): ToolKind {
+  let byName: ToolKind | null = null;
+  if (SHELL_TOOLS.has(name)) byName = 'shell';
+  else if (FILE_WRITE_TOOLS.has(name)) byName = 'file-write';
+  else if (FILE_READ_TOOLS.has(name)) byName = 'file-read';
+  else if (HTTP_TOOLS.has(name)) byName = 'http';
+
+  let byCaps: ToolKind | null = null;
+  const caps = resolveToolCapabilities(name);
+  if (caps) {
+    if (caps.includes('exec')) byCaps = 'shell';
+    else if (caps.includes('fs-write')) byCaps = 'file-write';
+    else if (caps.includes('fs-read')) byCaps = 'file-read';
+    else byCaps = 'other';
+  }
+
+  if (byName && byCaps) {
+    return KIND_SEVERITY[byName] >= KIND_SEVERITY[byCaps] ? byName : byCaps;
+  }
+  return byName ?? byCaps ?? 'other';
 }
 
-function isFileTool(name: string): boolean {
-  return FILE_TOOLS.has(name);
+/**
+ * 提取工具调用里的路径类参数（SEC-9 + M2）：不止 `path`——
+ * file_rename/file_copy 用 `from`/`to`，git 类用 `paths[]`，历史上正是漏网面。
+ *
+ * @param args - 工具调用参数
+ * @returns 标签 + 路径值列表
+ */
+export function extractPathArguments(
+  args: Record<string, unknown> | undefined,
+): Array<{ label: string; value: string }> {
+  const out: Array<{ label: string; value: string }> = [];
+  for (const key of ['path', 'file', 'filename', 'from', 'to']) {
+    const v = args?.[key];
+    if (typeof v === 'string' && v) out.push({ label: key, value: v });
+  }
+  // 数组形态（git_restore/commit 的 `paths` 等）
+  const arr = args?.paths;
+  if (Array.isArray(arr)) {
+    for (const v of arr) {
+      if (typeof v === 'string' && v) out.push({ label: 'paths', value: v });
+    }
+  }
+  return out;
 }
 
-function isFileWriteTool(name: string): boolean {
-  return FILE_WRITE_TOOLS.has(name);
-}
-
-function isHttpTool(name: string): boolean {
+/** HTTP 类判定（HTTP_TOOLS 名字集合；method 分档在 evaluateNonShellTool） */
+export function isHttpTool(name: string): boolean {
   return HTTP_TOOLS.has(name);
 }
 
-function getCommandString(call: ToolCall): string | null {
-  if (typeof call.arguments?.command === 'string') return call.arguments.command;
-  if (typeof call.arguments?.cmd === 'string') return call.arguments.cmd;
-  if (typeof call.arguments?.script === 'string') return call.arguments.script;
-  return null;
+/** argv 元素 → shell 词（M6）：安全字符直通（保危险模式扫描兼容），否则单引号引用 */
+function argvToken(s: string): string {
+  if (/^[\w@%+=:,.\/-]+$/.test(s)) return s;
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * 提取命令串：command/cmd/script 字符串；`args` 数组存在时按 **argv 语义** 拼接
+ * （priv_exec 形态 `cmd` + `args[]`，SEC-15）。
+ *
+ * argv 是精确执行、无 shell 元字符语义——逐元素引用后再交给解析器
+ * （M6）：`{cmd:'/bin/echo', args:[';','rm','-rf','/']}` 只是 echo 的字面参数，
+ * 不得被拼接形态捏造出 `; rm -rf /` 的结构（曾假阳性硬拦）。引号感知的
+ * 拆段/拆壳保证引用元素保持单 token，真实危险 argv（`/bin/rm -rf /`）不受影响。
+ *
+ * @param call - 工具调用（或仅 arguments）
+ * @returns 命令串，无法提取返回 null
+ */
+export function getCommandString(
+  call: { arguments?: Record<string, unknown> } | ToolCall | undefined,
+): string | null {
+  const args = call?.arguments;
+  if (!args) return null;
+  const cmd = args.command ?? args.cmd ?? args.script;
+  if (typeof cmd !== 'string') return null;
+  const extra = args.args;
+  if (Array.isArray(extra) && extra.every((a) => typeof a === 'string')) {
+    return [cmd, ...(extra as string[])].map(argvToken).join(' ');
+  }
+  return cmd;
 }

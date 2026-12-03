@@ -6,6 +6,111 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.6 (2026-12-04)
+
+### fix(security): close the SEC-9…SEC-16 review batch (tool-class escape, risk-tier gaps, cross-call RCE)
+
+- **SEC-9 (blocker)**: `file_copy` / `file_rename` / `file_mkdir` / `file_rmdir` /
+  `file_stat` escaped both guard layers (name-set blind spot + `from`/`to` never
+  extracted). Tool classification now derives from registry capability tags
+  (`tool-capabilities.ts` single source; name sets remain only as untagged
+  fallback); path extraction covers `path`/`file`/`filename`/`from`/`to`; the
+  protected-path delete hard boundary covers `file_rename`'s `from` (rename =
+  delete(from) + overwrite(to)) and `file_rmdir`.
+- **SEC-10**: recursive delete/write of `normal` paths (home, arbitrary absolute)
+  grades `high` (was `medium` auto-pass — `rm -rf ~` now enters the confirm
+  gate); destructive targets with variable/command-substitution (`rm -rf $TARGET`)
+  no longer classify as `safe`: `high` when recursive, `unknown` factor otherwise.
+  Glob targets still classify by literal prefix (`/tmp/old-*` unaffected).
+- **SEC-11**: cross-call "download → execute" is detected — the dead
+  `recentToolCalls` parameter is wired through `evaluateRisk`, and the guard
+  keeps a run-scoped bounded shell-call ledger. Graded `high` (confirm gate),
+  not hard-blocked: cross-call file freshness is uncertain, so a human decides.
+- **SEC-12**: read-only file-reading commands (`cat`/`grep`/`find`…) grade their
+  targets: credential-dir reads `high` (parity with `file_read`, closing the
+  `cat ~/.ssh/id_rsa | curl …` exfil chain); protected-path reads `medium`
+  (record-only — system reads are the unattended-ops diagnostic channel, and
+  `high` would fail-closed deny T1 unattended runs). The remaining protected-tier
+  divergence vs file tools is recorded as an open policy question in
+  `arch/security-open-issues.md` SEC-12.
+- **SEC-13**: parse failure no longer disarms the structured hard boundaries —
+  conservative string backstops (`detectCatastrophicRawString` /
+  `detectDiskWipeRawString` / `detectDownloadPipeRawString`) fire on
+  `parsed:false`, matching segment command positions so `echo "rm -rf /"` text
+  does not trip them. Coverage is intentionally narrow (catastrophic delete /
+  disk wipe / download-pipe); other write classes on unparseable input stay on
+  the `unknown` → risk_unknown channel.
+- **SEC-14**: env-derived temp prefixes (`TMP`/`TEMP`/`TMPDIR`/`os.tmpdir()`) are
+  validated against shadowing high-value paths (the protected-path list moved
+  into `temp-path.ts` as the single source); `TMP=/etc` no longer demotes
+  `/etc/*` to `safe`.
+- **SEC-15**: `priv_exec` argv (`cmd` + `args[]`) is joined and scanned through
+  the shell classifiers — catastrophic deletes on the privileged channel are
+  hard-blocked; note that dangerous privileged argv may now double-confirm
+  (guard high-risk gate + priv_exec pre-exec gate) by design.
+- **SEC-16**: package-manager commands baseline `medium` (record + pass);
+  `runner`/`dynamic-code` tools (`project_run`, `package_install`) likewise
+  `medium` — supply-chain surface is no longer silently `low`.
+- Tests: ~30 regression cases added in `tests/harness/security.test.ts`
+  (incl. guard-level hard-boundary and ledger integration cases); the
+  `npm install`/`npm test` expectations move `low` → `medium` per SEC-16.
+  Full suite 6371 passed; lint / build / `arch/check-sync.sh` green.
+- Security ledger updated: `arch/security-open-issues.md` records the batch
+  (1 blocker + 4 major + 3 minor) with verified annotations for the two
+  to-verify items (`checkPromptLeak` = fragment-substring backstop; file-ops
+  `from`/`to` do pass L2 `resolveToolPath`, so SEC-9's blast radius is
+  `pathContainment: none/soft` deployments incl. the `octopi init` default).
+
+### fix(security): harden the batch after independent line review (H1/H2 + 7 mediums)
+
+Independent-review follow-ups (all findings verified against code before
+fixing; two proposals partially rejected with reasons recorded in
+`arch/security-open-issues.md`):
+
+- **H1**: `classifyPath` now lexically collapses `.`/`..` segments
+  (`posix.resolve`/`win32.resolve`, pure-lexical) — `rm -rf /tmp/..`
+  (equivalent to wiping `/`) and `> /tmp/../etc/x` were graded `safe`.
+- **H2**: protected list gains macOS realpath duals (`/private/etc/`,
+  `/private/var/`); env temp prefixes gain `/private` duals for `/var`·`/tmp`
+  roots. `rm /private/etc/passwd` was `low`; `TMP=/private` used to demote
+  the real `/etc` to `safe` through the SEC-14 check.
+- **M1**: `file_copy`'s `from` grades as a **read** (protected → `high`
+  confirm) instead of write (`critical` block); `file_rename`'s `from` stays
+  delete/write semantics.
+- **M2** (honesty half): path extraction covers `paths[]` arrays; file-class
+  tools with zero extracted paths no longer claim "target safe" (honest
+  wording). The "return unknown on zero paths" proposal was rejected: `task_*`
+  / `git_*` / `session_*` are fs-tagged but path-less by design — unknown
+  there would flood the risk_unknown channel.
+- **M3**: `unknown` factors are no longer swallowed by `low`/`medium`
+  (`rm $TARGET && npm install` degraded to silent medium); high/critical
+  still win (stronger gate first).
+- **M4** (wording): the shell-call ledger is **session-scoped** (bounded 100×20)
+  — the earlier "run-scoped" wording was wrong. Cross-run matches within one
+  session are intended (download in run A, execute in run B is the same
+  attack), not a false positive.
+- **M5**: cross-call download→exec also matches relative-vs-absolute tail
+  forms (`curl -o /tmp/s.sh` × `bash s.sh`); strict equality kept when both
+  sides are absolute.
+- **M6**: `priv_exec` argv joins with per-element quoting (safe-char tokens
+  stay bare so the dangerous-pattern scans keep matching) — literal `;`/`rm`
+  arguments to `echo` no longer fabricate shell structure and hard-block.
+- **M7**: read targets with variable/command-substitution forms grade
+  `unknown` (surfaced) instead of silently `low`.
+- **L2/L3/L7**: `find -delete`/`-exec` grades by delete semantics; home-subdir
+  `TMPDIR` is accepted (only ancestors of home/protected are rejected);
+  tool classification takes the stricter of name-set vs capabilities (closes
+  the explicit-empty-caps downgrade); shared cross-platform `isAbsolutePath`;
+  misc cleanups. Loose test assertions tightened; 15 review-regression cases
+  added.
+- Accepted give-ups (documented, not fixed): hand-copied `DELETE_PATH_ARGS`
+  residual under `enforce: audit`; macOS case-insensitive volume matching in
+  the pure-string classifier; `checkPromptLeak` remains a substring backstop.
+  The SEC-12 protected-read tier divergence (shell `medium` vs `file_read`
+  `high`) remains an **open policy question** for the maintainer.
+
+---
+
 ## v0.137.5 (2026-12-03)
 
 ### test(cli): lock headless `ask_user` non-registration in the tool surface

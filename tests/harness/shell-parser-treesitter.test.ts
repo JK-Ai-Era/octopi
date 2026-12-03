@@ -60,7 +60,9 @@ for f in *.log; do echo "$f: $(grep -c marker "$f" 2>/dev/null) markers, $(wc -l
     expect(parsed.uncertain).toBeUndefined();
     expect(getRedirectTargets(parsed).every((t) => !/\s/.test(t))).toBe(true);
     const risk = evaluateShellCommand(command, cwd);
-    expect(risk.level).toBe('medium');
+    // M7 语义：`grep "$f"` 的循环变量读目标不可静态解析 → unknown 通道
+    // （放行 + risk_unknown 上报，不拦截）；旧 medium 是「unknown 被吞」期产物
+    expect(risk.level).toBe('unknown');
     expect(risk.reason).not.toContain('(protected)');
     expect(risk.reason).not.toContain('目标路径');
   });
