@@ -715,12 +715,25 @@ export function evaluateShellCommand(
   // 内联代码：按载荷内容分档，不再「见到 -c 就 high」
   // python -c "print(1)" 与写脚本再执行能力等价，应同档；
   // 真正危险的是载荷里的系统调用/破坏/外联，由 evaluateInlineCodeRisk 抬升。
-  if (parsed.hasInlineCode) {
+  //
+  // SEC-18：解释器 heredoc 也必须进这条路径。`python3 - <<EOF` 的正文不是
+  // shell 代码，解析器却按 shell 语法切它——路径从不进入 classifyPath，
+  // 伪命令名落 unknown 而 unknown 不产生 violation → 整体放行。实测
+  // `python3 <<EOF` 写 `/etc/nginx/x` 判 unknown（应为 critical）。
+  if (parsed.hasInlineCode || hasInterpreterHeredoc(parsed)) {
     factors.push(...evaluateInlineCodeRisk(parsed, cwd));
   }
 
   // 2. 评估每个命令段
+  //
+  // SEC-18：解释器 heredoc 的正文会被解析器切成伪命令段（`open("...","w")`、
+  // 终止符 `EOF` 等），逐段评估只会产出 `unknown: 未知命令`——而 unknown 不产生
+  // violation，反而把真实结论稀释成「整体 unknown」。正文已由上面的
+  // evaluateInlineCodeRisk 按载荷扫过，这里必须跳过，否则正常写工作目录的脚本
+  // 也会落 unknown（误伤）。
+  const heredocBodies = collectInterpreterHeredocBodies(parsed);
   for (const seg of parsed.segments) {
+    if (isHeredocBodySegment(seg, heredocBodies)) continue;
     const segRisk = evaluateSegment(seg, cwd);
     factors.push(...segRisk);
   }
@@ -1289,6 +1302,49 @@ function evaluateInlineCodeRisk(parsed: ParsedCommand, cwd?: string): RiskFactor
         }
       }
     }
+
+    // 解释器 heredoc（SEC-18）：正文与 `-c` 载荷同权。
+    // 与上面共享同一套模式表——同一段代码不该因为在正文里而降级。
+    for (const body of extractHeredocPayloads(parsed.raw)) {
+      sawInspectable = true;
+      for (const pattern of INLINE_DANGEROUS_PATTERNS) {
+        if (pattern.re.test(body)) {
+          hitDescriptions.push(`${pattern.description}（heredoc）`);
+          if (RISK_ORDER[pattern.level] > RISK_ORDER[maxLevel]) {
+            maxLevel = pattern.level;
+          }
+        }
+      }
+      if (/\b(rm|Remove-Item|del|rd|shutil\.rmtree|os\.remove)\b/i.test(body)) {
+        for (const m of body.matchAll(/[A-Za-z]:[\\/][^\s"']+|\/(?:etc|usr|bin|sbin|System)[^\s"']*/g)) {
+          if (isProtectedPath(m[0], cwd)) {
+            hitDescriptions.push(`destructive op on protected path: ${m[0]}（heredoc）`);
+            maxLevel = 'critical';
+          }
+        }
+      }
+      // 写保护路径：与 `>` 重定向 / file_write 同档（critical），不是 high。
+      // `>` 写 `/etc/x` 判 critical，同一目标经 heredoc 只判 high 就是双标——
+      // 后者更难审计（正文不在 argv 里），不该更宽。
+      //
+      // 判「写」必须**排除只读形态**：`open(path)` 默认只读，`open(path).read()`
+      // 是读；只有带写模式标志或显式写 API 才算写。否则 `print(open("/etc/hosts").read())`
+      // 这种纯读取会被判 critical——误伤面比缺口本身更糟。
+      const writeSignal =
+        /open\s*\([^)]*,\s*['"](w|a|w\+|a\+|wb|ab|x|xb)['"]/.test(body) ||
+        /\b(open\s*\([^)]*,\s*["'](?:w|a|x))/.test(body) ||
+        /\b(writeFileSync|writeFile|appendFileSync|appendFile|write_text|write_bytes|fopen\s*\([^)]*,\s*["'][wa])/i.test(body) ||
+        /\.write\s*\(/.test(body) ||
+        /\btee\s+/.test(body);
+      if (!writeSignal) continue;
+
+      for (const m of body.matchAll(/[A-Za-z]:[\\/][^\s"']+|\/(?:etc|usr|bin|sbin|System)[^\s"']*/g)) {
+        const candidate = m[0].replace(/[),;'"]+$/, '');
+        if (!isProtectedPath(candidate, cwd)) continue;
+        hitDescriptions.push(`write to protected path: ${candidate}（heredoc）`);
+        maxLevel = 'critical';
+      }
+    }
   }
 
   if (!sawInspectable && maxLevel === 'low') {
@@ -1331,6 +1387,164 @@ function extractInlinePayloads(seg: ParsedSegment): string[] {
     return rest ? [rest] : [];
   }
   return [];
+}
+
+/**
+ * 收集解释器 heredoc 的**正文字符串**（SEC-18）。
+ *
+ * 与 `extractHeredocPayloads` 的区别：那个返回「送进危险模式扫描的载荷」，
+ * 这个返回「需要从段评估中排除的原始文本片段」。两者都从 `parsed.raw` 切，
+ * 因为解析器已经把正文切成了伪命令段，结构信息已不可靠。
+ *
+ * @param parsed - 解析结果
+ * @returns 正文片段列表（含终止符，便于按整行匹配）
+ */
+function collectInterpreterHeredocBodies(parsed: ParsedCommand): string[] {
+  if (!parsed.raw) return [];
+  const lines = parsed.raw.split('\n');
+  const bodies: string[] = [];
+  for (const { delimiter, body } of extractHeredocBlocks(parsed.raw)) {
+    // 只有起始行确实是解释器的 heredoc 才算（`cat <<EOF` 是 shell heredoc，不算）
+    const startIdx = lines.findIndex((l) => l.includes('<<') && l.includes(delimiter));
+    if (startIdx < 0 || !lineRunsInterpreter(lines[startIdx])) continue;
+    // **终止符本身也要纳入**：解析器会把 `PYEOF` 单独切成一个段，不排除它
+    // 就会留下 `unknown: 未知命令: PYEOF`，把整体判定稀释成 unknown。
+    bodies.push(`${body}\n${delimiter}`);
+  }
+  return bodies;
+}
+
+/**
+ * 该段是否属于 heredoc 正文（SEC-18）。
+ *
+ * 判据：段的 `raw` 是正文片段里的整行（trim 后相等）。伪命令段的 raw 就是
+ * 正文的某一整行，因此这个判据足够精确，且不会误伤真正的命令段——
+ * 真正的命令段 raw 含命令与其参数，不会恰好等于正文某一行。
+ *
+ * @param seg - 待判定段
+ * @param bodies - `collectInterpreterHeredocBodies` 的结果
+ * @returns 属于正文则为 true
+ */
+function isHeredocBodySegment(seg: ParsedSegment, bodies: string[]): boolean {
+  if (bodies.length === 0) return false;
+  const rawLine = seg.raw.trim();
+  if (!rawLine) return false;
+  return bodies.some((body) =>
+    body.split('\n').some((l) => l.trim() === rawLine),
+  );
+}
+
+/**
+ * 从原始命令中提取所有 heredoc 块（SEC-18）。
+ *
+ * **不能依赖 `seg.redirects`**：带引号的分隔符（`<<'EOF'` / `<<"EOF"`）在解析器
+ * 里连 redirect 都不产生（实测），而这恰恰是最常见的 heredoc 写法。因此直接从
+ * `raw` 切：匹配 `<<(-)?(delimiter)` 的起始行，向下找到同名终止行。
+ *
+ * @param raw - 完整原始命令
+ * @returns 每个 heredoc 的 { delimiter, body }
+ */
+function extractHeredocBlocks(raw: string | undefined): Array<{ delimiter: string; body: string }> {
+  if (!raw || !raw.includes('<<')) return [];
+  const blocks: Array<{ delimiter: string; body: string }> = [];
+  const lines = raw.split('\n');
+
+  // 只认「行内首个 << 之后紧跟分隔符」的形态；`<<<`（herestring）与
+  // 算术左移 `a << b` 不在其列（分隔符必须是纯标识符/带引号标识符）。
+  const DELIM_RE = /<<-?\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][\w-]*))/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(DELIM_RE);
+    if (!m) continue;
+    // 该行必须含解释器命令（避免把 `cat <<EOF` 这类 shell heredoc 误收）
+    const delimiter = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    if (!delimiter) continue;
+
+    const body: string[] = [];
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      if (lines[j].trim() === delimiter) break;
+      body.push(lines[j]);
+    }
+    if (body.length > 0) blocks.push({ delimiter, body: body.join('\n') });
+    i = j; // 跳过正文，避免把正文里的 `<<` 当成新 heredoc
+  }
+  return blocks;
+}
+
+/**
+ * 该行命令是否为非 shell 解释器（python/node/ruby/…）。
+ *
+ * @param line - 起始行
+ * @returns 是解释器则为 true
+ */
+function lineRunsInterpreter(line: string): boolean {
+  // 取首个命令词（跳过 env 赋值与 sudo 等前缀）
+  const first = line.trim().split(/\s+/).find((t) => !t.includes('=') && t !== 'sudo' && t !== 'env');
+  if (!first) return false;
+  const key = cmdKey(first.replace(/^['"]|['"]$/g, ''));
+  const isShellInterpreter =
+    key === 'bash' || key === 'sh' || key === 'zsh' || key === 'dash' || key === 'ksh';
+  return !isShellInterpreter && INTERPRETER_COMMANDS.has(key);
+}
+
+/**
+ * 解析结果里是否含**解释器** heredoc（SEC-18）。
+ *
+ * 只认非 shell 解释器（python/node/ruby/perl/php…）：bash/sh 的 heredoc 正文
+ * 就是 shell 脚本，解析器已逐段正确判定，不需要（也不应该）再当载荷扫。
+ *
+ * @param parsed - 解析结果
+ * @returns 存在解释器 heredoc 则为 true
+ */
+function hasInterpreterHeredoc(parsed: ParsedCommand): boolean {
+  if (!parsed.raw) return false;
+  const lines = parsed.raw.split('\n');
+  return extractHeredocBlocks(parsed.raw).some(({ delimiter }) => {
+    const startIdx = lines.findIndex((l) => l.includes('<<') && l.includes(delimiter));
+    return startIdx >= 0 && lineRunsInterpreter(lines[startIdx]);
+  });
+}
+
+/**
+ * 解释器 heredoc 正文（SEC-18）。
+ *
+ * 为什么需要单独提取：`python3 - <<EOF` 的正文**不是 shell 代码**，但解析器
+ * 按 shell 语法切它，正文被当成了命令名：
+ *
+ * ```
+ * segments: [
+ *   { command: 'python3', args: ['-'], redirects: [{type:'input', target:'<EOF'}] },
+ *   { command: 'open("/etc/nginx/x","w").write("y")' },   ← 正文成了伪命令
+ *   { command: 'EOF' }
+ * ]
+ * ```
+ *
+ * 后果有两层：(1) 正文里的路径从不进入 `classifyPath`，写保护路径**不进分级**；
+ * (2) 伪命令名落 `unknown`，而 `unknown` 不产生 violation → 整体放行。
+ * 实测 `python3 <<EOF` 写 `/etc/nginx/x` = `unknown`（不是 critical），
+ * 而 `bash <<EOF` 恰好正确拦下（正文本身就是 shell 代码，`>` 被正常解析）。
+ *
+ * 修法：正文作为**载荷**送进同一套 `INLINE_DANGEROUS_PATTERNS` 与保护路径判定，
+ * 与 `python3 -c` 同权（同一种「代码在参数/正文里」的形态不该有两套待遇）。
+ *
+ * 只对**非 shell 解释器**生效：bash/sh/zsh 的 heredoc 正文就是 shell 脚本，
+ * 解析器已经逐段正确判定，再当载荷扫一遍会造成重复与误报。
+ *
+ * @param seg - 含 heredoc 重定向的命令段
+ * @param raw - 完整原始命令（正文只能从这里切）
+ * @returns 正文文本；非解释器 heredoc 或无正文则空数组
+ */
+function extractHeredocPayloads(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const lines = raw.split('\n');
+  return extractHeredocBlocks(raw)
+    .filter(({ delimiter }) => {
+      // 只收解释器 heredoc（`cat <<EOF` 这类 shell heredoc 由解析器正常判定）
+      const startIdx = lines.findIndex((l) => l.includes('<<') && l.includes(delimiter));
+      return startIdx >= 0 && lineRunsInterpreter(lines[startIdx]);
+    })
+    .map(({ body }) => body);
 }
 
 function detectCatastrophicRecursiveDeleteInSegments(

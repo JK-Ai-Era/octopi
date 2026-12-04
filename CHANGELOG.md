@@ -6,6 +6,60 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.18 (2026-12-05)
+
+### fix(security): SEC-18 — interpreter heredocs were parsed as shell commands and bypassed the gate
+
+`python3 - <<'EOF'` writes files but was never inspected. The parser splits the
+heredoc **body** by shell grammar, so the code became "commands":
+
+```
+segments: [
+  { command: 'python3', args: ['-'] },
+  { command: 'open("/etc/nginx/x","w").write("y")' },   // body treated as a command
+  { command: 'PYEOF' },
+]
+```
+
+Two consequences stacked: the path inside the body never reached `classifyPath`,
+and the fake command names graded `unknown` — which produces no violation, so
+the call proceeded. Measured: `python3 <<EOF` writing `/etc/nginx/x` graded
+`unknown`, i.e. **invisible**.
+
+`bash <<EOF` was already handled correctly (its body *is* shell, so `>` was
+parsed), which is why the gap looked narrower than it was.
+
+Fix: interpreter heredoc bodies go through the **same** `INLINE_DANGEROUS_PATTERNS`
+and protected-path grading as `python3 -c`, and the pseudo-segments (body lines
+plus the terminator) are excluded from segment evaluation so they cannot pollute
+the verdict with `unknown`.
+
+Two details that decided the implementation:
+
+- **Quoted delimiters produce no redirect at all.** `<<'EOF'` and `<<"EOF"` —
+  the most common forms — yield `redirects: []` from the parser (measured), so
+  the obvious `seg.redirects` route silently never fires. Blocks are extracted
+  from `parsed.raw` instead, with the delimiter matched by regex.
+- **read must not be graded as write.** `open(path)` defaults to read mode;
+  only explicit write flags (`"w"`, `"a"`, `"x"`) or write APIs (`writeFile`,
+  `write_text`, `.write(`) count. Without this, `print(open("/etc/hosts").read())`
+  graded `critical` — a false positive worse than the gap itself.
+
+Grading after the fix: interpreter heredoc writing a protected path → `critical`
+(same as `>`); writing an ordinary path → `medium` (same as `python3 -c`, so
+normal work is not blocked); reading a protected path → `high`; shell heredoc
+unchanged.
+
+Known give-up: heredoc-derived `critical` carries no structured `path`, so a
+`transactionRoots` grant does not downgrade it. Test 48 pins that as evidence
+rather than letting it drift into "allow".
+
+Tests: 7 new cases (42–48) covering quoted and unquoted delimiters, node and
+python, read-vs-write, ordinary-path non-regression, shell-heredoc invariance,
+and the grant carve-out. Full suite 6521 passed / 0 failed.
+
+---
+
 ## v0.137.17 (2026-12-05)
 
 ### feat(security): the grant now covers `high` too — but not metadata changes

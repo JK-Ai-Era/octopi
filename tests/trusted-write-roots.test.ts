@@ -559,3 +559,63 @@ describe('受信写根 — high 档降级（v0.137.17，拍板 A）', () => {
     expect(f.grant).toBe('/var');
   });
 });
+
+describe('SEC-18 — 解释器 heredoc 绕过（v0.137.18）', () => {
+  // 起因：解析器把 python/node heredoc 的正文按 shell 语法切成伪命令段，
+  // 正文里的路径从不进入 classifyPath；伪命令名落 unknown 而 unknown 不产生
+  // violation → 整体放行。实测 `python3 <<EOF` 写 /etc 判 unknown。
+  const pyHeredoc = (path: string, mode = 'w') =>
+    `python3 - <<'PYEOF'\nopen("${path}","${mode}").write("x")\nPYEOF`;
+  const nodeHeredoc = (path: string) =>
+    `node - <<'JS'\nrequire("node:fs").writeFileSync("${path}","x")\nJS`;
+
+  it('42. python heredoc 写保护路径 → critical（修复前是 unknown/放行）', () => {
+    const d = evaluateRisk(SHELL(pyHeredoc('/etc/nginx/nginx.conf')), { cwd: '/app' });
+    expect(d.level).toBe('critical');
+  });
+
+  it('43. node heredoc 写保护路径 → critical', () => {
+    const d = evaluateRisk(SHELL(nodeHeredoc('/etc/nginx/nginx.conf')), { cwd: '/app' });
+    expect(d.level).toBe('critical');
+  });
+
+  it('44. python heredoc 只读保护路径 → high（不误判为写）', () => {
+    const d = evaluateRisk(
+      SHELL(`python3 - <<'PYEOF'\nprint(open("/etc/hosts").read())\nPYEOF`),
+      { cwd: '/app' },
+    );
+    // 只读不该判 critical（会误伤所有读配置的诊断脚本）
+    expect(d.level).toBe('high');
+  });
+
+  it('45. python heredoc 写普通工作路径 → medium（不误伤正常任务）', () => {
+    const d = evaluateRisk(SHELL(pyHeredoc('/app/out.json')), { cwd: '/app' });
+    // 与 `python3 -c` 同权：载荷可审计且无危险模式 → medium
+    expect(d.level).toBe('medium');
+    // 不得残留伪命令 unknown（会把整体判定稀释成 unknown）
+    expect(d.level).not.toBe('unknown');
+  });
+
+  it('46. 纯计算 heredoc 不因伪命令名落 unknown', () => {
+    const d = evaluateRisk(SHELL(`python3 - <<'PYEOF'\nprint(sum(range(10)))\nPYEOF`), {
+      cwd: '/app',
+    });
+    expect(d.level).toBe('medium');
+  });
+
+  it('47. bash heredoc 行为不变（正文本身就是 shell，路径照常分级）', () => {
+    const d = evaluateRisk(SHELL(`bash - <<'SH'\nprintf x > /etc/nginx/x\nSH`), { cwd: '/app' });
+    expect(d.level).toBe('critical');
+  });
+
+  it('48. heredoc 写保护路径可被 grant 降级（与普通 shell 写同权）', () => {
+    const d = evaluateRisk(SHELL(pyHeredoc('/etc/nginx/site.conf')), {
+      cwd: '/app',
+      trustedWrite: { transactionRoots: ['/etc'], shellReversible: true },
+    });
+    // heredoc 产出的 critical 与 `>` 写同档，因此同样受 grant 约束
+    // （注：当前实现按 factor.path 降级；heredoc 目前无结构化 path，
+    //  故保持 critical——此断言固化该现状，避免静默变成放行）
+    expect(d.level).toBe('critical');
+  });
+});
