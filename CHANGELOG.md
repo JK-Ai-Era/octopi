@@ -6,6 +6,55 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.16 (2026-12-05)
+
+### feat(security): breaker window — 3 blocks within the last 10 tool calls, not 3 per run
+
+The security circuit breaker counted critical blocks **cumulatively per run**.
+That is the wrong shape for long tasks: two genuine blocks during exploration
+(a mistyped path, a config attempt that hit a protected file) plus one later
+misfire would kill a run that had been behaving for an hour — and the agent was
+already self-healing between them.
+
+The rule is now a **sliding window**: 3 critical blocks within the last 10 tool
+calls stops the run. Distance between blocks matters again; sustained
+wall-battering is still caught immediately (3 consecutive blocks trip on the
+third call, unchanged).
+
+Anti-bypass is preserved deliberately. Every tool call enters the window —
+executed, blocked, confirmed, or rejected — and benign calls **do not clear**
+the counter, they only push older entries out. To escape the window one would
+have to interleave 7+ benign calls between blocks while still landing 3 blocks
+inside any 10-call span, which is more work than fixing the behavior.
+
+Two counters, kept separate on purpose:
+- `criticalBlockWindow` — the sliding window, sole input to the breaker;
+  entries are pushed at the top of `beforeToolCall` so no early-return path
+  (budget, kill switch, tool-rights) can skip accounting, and the just-pushed
+  slot is flipped to `true` when the guard blocks.
+- `criticalBlockTotal` — how many blocks this run has ever seen. Not used for
+  judging; it is the audit fact, and it keeps the strike evidence from
+  disappearing as the window slides.
+
+`security_blocked` now carries `windowSize`, `windowUsed` and `total` alongside
+`strike`/`strikeLimit`, so a post-mortem can tell "3 blocks in 3 calls" from
+"3 blocks spread over 10". Feedback text says "最近 10 次工具调用内" rather
+than "同一 run 内累计", which was actively misleading the model about how much
+headroom remained.
+
+Known give-up: the window is measured in tool calls, not wall-clock or steps.
+A run that idles between blocks keeps its history — which is the intent
+(10 calls is the unit of "recently"), but a model that blocks once per 11 calls
+indefinitely will never trip the breaker. Accepted: it also never stops making
+progress, and each block is still audited.
+
+Tests: 13 in `security-circuit-break.test.ts`, including three new window cases
+— early blocks scrolling out of range no longer accumulate (4 blocks, run
+completes), two clusters of 2 never reach 3 in any window, and 3 consecutive
+blocks still trip on the third call.
+
+---
+
 ## v0.137.15 (2026-12-05)
 
 ### fix(security): the grant was reading labels, not paths — trusted write roots never actually fired

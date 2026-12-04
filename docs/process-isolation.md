@@ -462,7 +462,8 @@ reversible record (file tools go through the undo log; `shell` requires
 `shellJournal: snapshot`).
 
 - **Default is unchanged**: without `transactionRoots`, protected writes stay
-  `critical` and trip the 3-strike breaker.
+  `critical` and can trip the breaker (3 critical blocks within the last 10 tool
+  calls stops the run).
 - `pathDenylist` always wins: a denied path is not upgradable by a grant.
 - Every downgrade is audited (`security.authorized_write`) with the matched
   grant and before/after levels.

@@ -375,7 +375,7 @@ DELETE /api/v1/sessions/:id/effect-roots?path=...
 风险等级为 `medium`（记录 + 执行）而非 `critical`（拦截）——**当且仅当**该通道保留
 可逆记录（文件工具经 undo log；`shell` 需 `shellJournal: snapshot`）。
 
-- **默认不变**：不声明 `transactionRoots` 时保护路径写仍为 `critical`，并触发 3 次熔断。
+- **默认不变**：不声明 `transactionRoots` 时保护路径写仍为 `critical`，并可能触发熔断（最近 10 次工具调用内出现 3 次 critical 拦截即中止）。
 - `pathDenylist` 永远优先：被拒绝的路径不能被 grant 提级放行。
 - 每次降级都进审计（`security.authorized_write`），含命中的 grant 与降级前后等级。
 

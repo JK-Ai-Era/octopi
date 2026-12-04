@@ -219,10 +219,21 @@ interface ReliabilityState {
     data: Record<string, unknown>;
   }>;
   /**
-   * 安全熔断计数（方案 B）：同一 run 内 critical 拦截的**累计**次数。
-   * 语义与阈值见 SECURITY_CRITICAL_BLOCK_LIMIT；run 级易失状态（不进持久面）。
+   * 安全熔断窗口（方案 B → 滑动窗口，2026-12-05 改）：
+   * 最近 SECURITY_BLOCK_WINDOW 次**工具调用**中 critical 拦截的次数。
+   *
+   * 为什么是窗口而不是 run 内累计：超长任务里偶发的真实拦截（一处配错、
+   * 一次误判）累计 3 次就会杀掉整个 run，而 agent 其实已经在自愈。窗口
+   * 语义针对的是「**持续**撞墙」——短期内反复被拦，才判定无法自愈。
+   * 反绕过：窗口内**所有**工具调用都计入（良性调用会挤走旧记录但不清零），
+   * 换向量夹大量良性调用仍需在 10 次内凑够 3 次拦截，成本远高于修正行为。
    */
-  criticalBlockStrikes: number;
+  criticalBlockWindow: boolean[];
+  /**
+   * run 内 critical 拦截**总数**（不参与熔断判定，只做取证与反馈计数）。
+   * 与窗口计数分开：窗口会滑动，但"这个 run 一共被拦了几次"是审计事实。
+   */
+  criticalBlockTotal: number;
   /**
    * 熔断取证链（分类级：违规类别 + 调用方自有输入，不含判据原文）。
    * 有界（SECURITY_BLOCK_HITS_MAX）；溢出进 criticalBlockHitsOmitted，禁止静默丢。
@@ -341,14 +352,24 @@ async function sleepUnlessAborted(ms: number, signal?: AbortSignal): Promise<voi
 }
 
 /**
- * 安全熔断阈值：同一 run 内 **累计** critical 拦截达此数即中止任务
+ * 安全熔断：最近 **N 次工具调用**中出现 **M 次** critical 拦截即中止任务。
  *
- * 语义（大哥 2026-12-04 拍板，方案 B）：critical block 本身已达成安全目标（效应
- * 不会发生），中止只是止损——故前 N-1 次拦截回传分类级反馈给 LLM 自愈机会；
- * 真正恶意的模式是「反复换向量撞墙」，run 内累计必然在阈值内熔断（严格「连续」
- * 计数会被良性调用清零、几乎不可能触发，放行无限次尝试）。3 次 = 无法自愈。
+ * 语义（大哥 2026-12-05 拍板，替代 2026-12-04 的「run 内累计」口径）：
+ * - critical block 本身已达成安全目标（效应不会发生），中止只是止损；
+ * - **累计**口径在超长任务上会误杀：一次误判 + 两次正常探索撞保护路径，
+ *   就足以在任何时长之后杀掉整个 run，而 agent 其实已在自愈；
+ * - **窗口**口径针对的是持续撞墙：短期内反复被拦 = 无法自愈；间隔很远的
+ *   偶发拦截则不应让 run 累积到死。
+ *
+ * 反绕过（2026-12-04 拍板的原约束仍成立）：窗口内**每一次**工具调用都计入，
+ * 良性调用**不清零**——它只是把旧记录挤出窗口。要绕过就得在 10 次调用内
+ * 塞 7 次以上良性调用且仍凑够 3 次拦截，成本高于直接修正行为。
+ *
  * 策略常量（同 MODEL_ERROR_MAX_ATTEMPTS 口径），不随部署变化。
  */
+const SECURITY_BLOCK_WINDOW = 10;
+
+/** 窗口内允许的 critical 拦截数；达到即熔断（3/10） */
 const SECURITY_CRITICAL_BLOCK_LIMIT = 3;
 
 /** 熔断取证链条目上限（单批次内可能超阈值；溢出显式计数，禁止静默丢证据） */
@@ -398,7 +419,8 @@ function createInitialState(checkpointInterval = 15): ReliabilityState {
     pendingModelRetryEvents: [],
     wrapUp: false,
     advisoryTriggered: new Set(),
-    criticalBlockStrikes: 0,
+    criticalBlockWindow: [],
+    criticalBlockTotal: 0,
     criticalBlockHits: [],
     criticalBlockHitsOmitted: 0,
   };
@@ -575,6 +597,14 @@ export async function* runAgentWithReliability(
 
     // beforeToolCall：Budget hard 闸 + wrap-up 控制 + SecurityGuard 检查 + 原始回调
     beforeToolCall: async (ctx, signal) => {
+      // 安全熔断窗口：**每一次**工具调用都进窗口（不论执行/拦截/确认）。
+      // 放在最前，保证任何早退分支（budget/kill switch/tool-rights）都不漏计——
+      // 窗口统计的是「尝试过多少调用」，不是「成功执行了多少」。
+      // 拦截发生时把刚推入的槽位改成 true（见下方 critical 分支）。
+      state.criticalBlockWindow.push(false);
+      if (state.criticalBlockWindow.length > SECURITY_BLOCK_WINDOW) {
+        state.criticalBlockWindow.shift();
+      }
       // ops P5 kill switch：宿主侧急停，先于一切执行（不依赖 LLM/agent 合作，agent 无法解除）
       {
         const scope = getRunScope();
@@ -792,7 +822,9 @@ export async function* runAgentWithReliability(
             let feedback = `Blocked by SecurityGuard: ${desc}`;
             let strikeData: Record<string, unknown> = {};
             if (isCritical) {
-              state.criticalBlockStrikes += 1;
+              // 把本次调用在窗口中的槽位标为拦截（该槽位在本 hook 入口已推入）。
+              state.criticalBlockWindow[state.criticalBlockWindow.length - 1] = true;
+              state.criticalBlockTotal += 1;
               if (state.criticalBlockHits.length < SECURITY_BLOCK_HITS_MAX) {
                 state.criticalBlockHits.push({
                   toolName: ctx.toolCall.name,
@@ -802,9 +834,17 @@ export async function* runAgentWithReliability(
               } else {
                 state.criticalBlockHitsOmitted += 1;
               }
-              const strike = state.criticalBlockStrikes;
+              // 熔断判据 = **窗口内**拦截数（不是 run 内总数）。
+              const strike = state.criticalBlockWindow.filter(Boolean).length;
               const terminal = strike >= SECURITY_CRITICAL_BLOCK_LIMIT;
-              strikeData = { strike, strikeLimit: SECURITY_CRITICAL_BLOCK_LIMIT, terminal };
+              strikeData = {
+                strike,
+                strikeLimit: SECURITY_CRITICAL_BLOCK_LIMIT,
+                windowSize: SECURITY_BLOCK_WINDOW,
+                windowUsed: state.criticalBlockWindow.length,
+                total: state.criticalBlockTotal,
+                terminal,
+              };
               const hits = formatSecurityBlockHits(
                 state.criticalBlockHits,
                 state.criticalBlockHitsOmitted,
@@ -813,20 +853,20 @@ export async function* runAgentWithReliability(
                 const toolNames = [...new Set(state.criticalBlockHits.map((h) => h.toolName))].join('、');
                 feedback =
                   `Blocked by SecurityGuard: ${desc}。此调用未执行。` +
-                  `安全熔断：本 run 内已累计 ${strike} 次 critical 安全拦截，任务中止。` +
+                  `安全熔断：最近 ${SECURITY_BLOCK_WINDOW} 次工具调用中已出现 ${strike} 次 critical 安全拦截，任务中止。` +
                   `拦截记录：${hits}。如确有合法需要，请由用户重新发起并说明依据。`;
                 Object.assign(strikeData, {
                   userMessage:
-                    `累计 ${strike} 次 critical 安全拦截（${toolNames}），判定无法自愈，任务已中止。` +
+                    `最近 ${SECURITY_BLOCK_WINDOW} 次工具调用中 ${strike} 次 critical 安全拦截（${toolNames}），判定无法自愈，任务已中止。` +
                     `拦截记录：${hits}。如确有合法需要，请由用户重新发起并说明依据。`,
-                  detail: `critical 拦截 ×${strike} 熔断`,
+                  detail: `critical 拦截 ×${strike}（窗口 ${SECURITY_BLOCK_WINDOW} 次调用内）熔断`,
                 });
               } else {
                 feedback =
                   `Blocked by SecurityGuard: ${desc}。此调用未执行` +
-                  `（critical 安全拦截 ${strike}/${SECURITY_CRITICAL_BLOCK_LIMIT}）。` +
+                  `（最近 ${SECURITY_BLOCK_WINDOW} 次工具调用内 critical 拦截 ${strike}/${SECURITY_CRITICAL_BLOCK_LIMIT}）。` +
                   `请重新评估该操作：改用受支持的工具/路径，或向用户说明需求；` +
-                  `同一 run 内累计 ${SECURITY_CRITICAL_BLOCK_LIMIT} 次 critical 拦截将中止任务。`;
+                  `同一窗口内累计 ${SECURITY_CRITICAL_BLOCK_LIMIT} 次 critical 拦截将中止任务。`;
               }
             }
             state.pendingSecurityEvents.push({
@@ -1207,9 +1247,12 @@ export async function* runAgentWithReliability(
       if (state.runGuardStop) {
         return true;
       }
-      // 3. 安全熔断：run 内 critical 拦截累计达阈值 → 停止
+      // 3. 安全熔断：**滑动窗口**内 critical 拦截数达阈值 → 停止
       //    （批次收口后统一生效；中止不依赖批次内 terminate 配比）
-      if (state.criticalBlockStrikes >= SECURITY_CRITICAL_BLOCK_LIMIT) {
+      //    判据与拦截时的 terminal 完全一致（同一份 state，同一窗口）。
+      if (
+        state.criticalBlockWindow.filter(Boolean).length >= SECURITY_CRITICAL_BLOCK_LIMIT
+      ) {
         return true;
       }
       // 4. No-op 循环超限 → 停止

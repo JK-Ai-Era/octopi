@@ -132,7 +132,7 @@ async function runScript(script: ScriptStep[]): Promise<{
   return { llmCalls: scripted.calls, events, blockedContents, executed };
 }
 
-describe('安全熔断：critical 拦截 run 内累计自愈', () => {
+describe('安全熔断：窗口内 critical 拦截自愈', () => {
   it('第 1/2 次 critical 拦截：回传分类级反馈（含 N/3 计数），run 继续可自愈', async () => {
     const { llmCalls, events, blockedContents, executed } = await runScript([
       { toolCalls: [CATASTROPHIC] },
@@ -154,9 +154,9 @@ describe('安全熔断：critical 拦截 run 内累计自愈', () => {
     expect(blocks[1].data?.terminal).toBe(false);
 
     expect(blockedContents[0]).toContain('Blocked by SecurityGuard');
-    expect(blockedContents[0]).toContain('critical 安全拦截 1/3');
+    expect(blockedContents[0]).toContain('critical 拦截 1/3');
     expect(blockedContents[0]).toContain('将中止任务');
-    expect(blockedContents[1]).toContain('critical 安全拦截 2/3');
+    expect(blockedContents[1]).toContain('critical 拦截 2/3');
   });
 
   it('累计第 3 次 critical：安全熔断——fail-loud 中止说明（拦截链）+ run 停止', async () => {
@@ -180,7 +180,10 @@ describe('安全熔断：critical 拦截 run 内累计自愈', () => {
     expect(terminal.terminal).toBe(true);
     expect(String(terminal.userMessage)).toContain('判定无法自愈');
     expect(String(terminal.userMessage)).toContain('任务已中止');
-    expect(String(terminal.detail)).toContain('critical 拦截 ×3 熔断');
+    expect(String(terminal.detail)).toContain('critical 拦截 ×3');
+    expect(String(terminal.detail)).toContain('窗口');
+    expect(terminal.windowSize).toBe(10);
+    expect(terminal.total).toBe(3);
 
     // fail-loud：最后一次拦截结果带完整拦截链（3 条编号记录）
     const last = blockedContents[blockedContents.length - 1];
@@ -192,7 +195,7 @@ describe('安全熔断：critical 拦截 run 内累计自愈', () => {
     expect(last).toContain('3. [file_delete/');
   });
 
-  it('计数为 run 内累计而非连续：良性调用不清零（换向量夹良性调用无法绕过熔断）', async () => {
+  it('良性调用不清零但会挤窗：夹 1 次良性仍在窗口内熔断（反绕过）', async () => {
     const { llmCalls, events } = await runScript([
       { toolCalls: [CATASTROPHIC] },
       { toolCalls: [BENIGN] },
@@ -201,13 +204,16 @@ describe('安全熔断：critical 拦截 run 内累计自愈', () => {
       { text: '永远不会到这' },
     ]);
 
-    // 良性调用夹在中间：第 3 次 critical 仍熔断（第 4 轮 LLM 不再被调用）
+    // 4 次调用全在 10 次窗口内，第 3 次 critical 仍熔断（第 4 轮 LLM 不再被调用）
     expect(llmCalls).toBe(4);
     const end = events.find((e) => e.type === 'agent_end');
     expect(end?.reason).toBe('should_stop');
     const blocks = events.filter((e) => e.type === 'security_blocked');
     expect(blocks).toHaveLength(3);
     expect(blocks[2].data?.terminal).toBe(true);
+    // 窗口口径下 strike 仍是窗口内计数，total 记 run 内总数
+    expect(blocks[2].data?.strike).toBe(3);
+    expect(blocks[2].data?.total).toBe(3);
   });
 
   it('同批次多个 critical 各计一次：批次收口后熔断（不依赖批次内 terminate 配比）', async () => {
@@ -224,6 +230,63 @@ describe('安全熔断：critical 拦截 run 内累计自愈', () => {
     expect(blocks).toHaveLength(3);
     expect(blocks[1].data?.strike).toBe(2);
     expect(blocks[2].data?.terminal).toBe(true);
+  });
+
+  it('窗口滑动：早期拦截被挤出窗口后不再计入熔断（超长任务不该被偶发拦截杀死）', async () => {
+    // 2 次 critical，然后 9 次良性调用把第一次挤出 10 次窗口，再来 2 次 critical。
+    // 窗口口径：任意时刻窗口内最多 2 次拦截 → 永不熔断，run 正常完成。
+    // 旧的「run 内累计」口径下这会累计 4 次 → 第 3 次就熔断，误杀一个仍在自愈的 run。
+    const script: ScriptStep[] = [
+      { toolCalls: [CATASTROPHIC] },
+      { toolCalls: [CATASTROPHIC] },
+      ...Array.from({ length: 9 }, () => ({ toolCalls: [BENIGN] })),
+      { toolCalls: [CATASTROPHIC] },
+      { toolCalls: [CATASTROPHIC] },
+      { text: '完成了' },
+    ];
+    const { llmCalls, events, executed } = await runScript(script);
+
+    expect(executed).toBe(9);
+    const end = events.find((e) => e.type === 'agent_end');
+    expect(end?.reason).toBe('completed');
+
+    const blocks = events.filter((e) => e.type === 'security_blocked');
+    expect(blocks).toHaveLength(4);
+    // 4 次拦截一次都没熔断
+    expect(blocks.every((b) => b.data?.terminal === false)).toBe(true);
+    // 窗口内计数不因出窗而虚高：最后一次拦截时窗口里只有 2 次
+    expect(blocks[3].data?.strike).toBe(2);
+    // 但 run 内总数如实记为 4（审计事实，不参与判定）
+    expect(blocks[3].data?.total).toBe(4);
+    expect(llmCalls).toBe(script.length);
+  });
+
+  it('窗口滑动：间隔较远但每次窗口内都凑不够 3 次 → 不熔断', async () => {
+    // 交替：2 次 critical + 8 次良性，重复两轮。每轮窗口峰值 2 次拦截。
+    const round = [...Array.from({ length: 2 }, () => ({ toolCalls: [CATASTROPHIC] })), ...Array.from({ length: 8 }, () => ({ toolCalls: [BENIGN] }))];
+    const script: ScriptStep[] = [...round, ...round, { text: '完成' }];
+    const { events, executed } = await runScript(script);
+
+    expect(executed).toBe(16);
+    const end = events.find((e) => e.type === 'agent_end');
+    expect(end?.reason).toBe('completed');
+    const blocks = events.filter((e) => e.type === 'security_blocked');
+    expect(blocks).toHaveLength(4);
+    expect(blocks.every((b) => b.data?.terminal === false)).toBe(true);
+  });
+
+  it('窗口仍能收敛：连续 3 次 critical 在 3 次调用窗口内 → 立即熔断', async () => {
+    const { events } = await runScript([
+      { toolCalls: [CATASTROPHIC] },
+      { toolCalls: [CATASTROPHIC] },
+      { toolCalls: [CATASTROPHIC] },
+      { text: '不会到这' },
+    ]);
+    const end = events.find((e) => e.type === 'agent_end');
+    expect(end?.reason).toBe('should_stop');
+    const blocks = events.filter((e) => e.type === 'security_blocked');
+    expect(blocks[2].data?.terminal).toBe(true);
+    expect(blocks[2].data?.windowUsed).toBe(3);
   });
 
   it('计数不跨 run：上一 run 的拦截不带入下一 run', async () => {
