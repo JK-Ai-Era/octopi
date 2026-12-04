@@ -36,6 +36,8 @@ import type {
   MessageSelector,
   BudgetAllocator,
   ContextEmitFn,
+  ContextCompactEvent,
+  ContextCompactReason,
   ContextCompactSnapshot,
 } from './types.js';
 import { contextSizeSnapshot } from './types.js';
@@ -61,7 +63,7 @@ import { HookedCompactEngine } from '../extension/plugin-ecosystem/hooks/compact
 import { isTurnBoundaryAnchor, isScheduleNotice } from './layer-types.js';
 import { fingerprintRequestView, diffPrefixFingerprint, type PrefixFingerprint } from './prefix-fingerprint.js';
 import { createCompactEngine } from './capabilities/compact/index.js';
-import type { CompactEngine, CompactOutcome } from './capabilities/compact/index.js';
+import type { CompactEngine, CompactEngineEvent, CompactOutcome } from './capabilities/compact/index.js';
 import {
   alignViewSplit,
   isMechanicalNotice,
@@ -81,6 +83,45 @@ import type {
   TransformStore,
 } from './transform/types.js';
 import { InMemoryTransformStore } from '../session/transform-store.js';
+
+/** compact.contamination → context.compact.contamination 的**唯一投影**（proactive/manual
+ * 两路共用）。手抄两份字段表会静默丢一边新字段——2026-12-04 修复⑤ 的取证字段两路都必须透传。
+ *
+ * 证据兜底（修复⑤）：手动路事件不进 run 事件归档（`<sid>.events.jsonl` 只在 run 终态落），
+ * 被拒输出销毁后只剩 gateway 日志——凡硬判就地留一行有界证据（命中片段 + 体量），
+ * 全文留痕随事件流出（run 路可随归档回放）。 */
+function mapContaminationEvent(
+  e: Extract<CompactEngineEvent, { type: 'compact.contamination' }>,
+  sessionId: string,
+  reason: ContextCompactReason,
+): ContextCompactEvent {
+  if (e.verdict !== 'clean') {
+    // 评审 m4：manual 路的事件不进 run 归档，这行是该类判定唯一的持久证据——
+    // 回声计量（verbatim_echo 的判据）与 retryable 都必须在场
+    console.warn(
+      `[compact] contamination rejected: session=${sessionId} reason=${reason} verdict=${e.verdict} ` +
+        `attempt=${e.attempt} willRetry=${e.willRetry === true} retryable=${e.retryable !== false} templateOk=${e.templateOk === true} ` +
+        `chars=${e.textChars ?? 0} echo=${e.echoHitChars ?? 0}/${e.textChars ?? 0}chars hits=${(e.hitExcerpts ?? []).join(' | ')}`,
+    );
+  }
+  return {
+    type: 'context.compact.contamination',
+    sessionId,
+    reason,
+    verdict: e.verdict,
+    attempt: e.attempt,
+    // 评审 m5：willRetry 是引擎侧的真实决策（attempt=2 为终判恒 false）；回退分支
+    // 只服务不设 willRetry 的外部 CompactEngine 实现，语义与新口径对齐（不是「丢弃即 true」）
+    retryTriggered: e.willRetry ?? (e.verdict !== 'clean' && e.attempt === 1),
+    ...(e.templateOk !== undefined ? { templateOk: e.templateOk } : {}),
+    ...(e.retryable !== undefined ? { retryable: e.retryable } : {}),
+    ...(e.hitExcerpts !== undefined ? { hitExcerpts: e.hitExcerpts } : {}),
+    ...(e.rejectedText !== undefined ? { rejectedText: e.rejectedText } : {}),
+    ...(e.echoHits !== undefined ? { echoHits: e.echoHits } : {}),
+    ...(e.echoHitChars !== undefined ? { echoHitChars: e.echoHitChars } : {}),
+    ...(e.textChars !== undefined ? { textChars: e.textChars } : {}),
+  };
+}
 
 // ── 配置 ──
 
@@ -1604,17 +1645,7 @@ export class DefaultContextEngine implements ContextEngine {
                 });
               } else if (e.type === 'compact.contamination') {
                 // 闸门判定必须可见：被判污染→丢弃输出→重发整包前缀（348k token 级别）
-                emit({
-                  type: 'context.compact.contamination',
-                  sessionId,
-                  reason: 'proactive',
-                  verdict: e.verdict,
-                  attempt: e.attempt,
-                  retryTriggered: e.verdict !== 'clean',
-                  ...(e.echoHits !== undefined ? { echoHits: e.echoHits } : {}),
-                  ...(e.echoHitChars !== undefined ? { echoHitChars: e.echoHitChars } : {}),
-                  ...(e.textChars !== undefined ? { textChars: e.textChars } : {}),
-                });
+                emit(mapContaminationEvent(e, sessionId, 'proactive'));
               }
             }
           : undefined,
@@ -1937,17 +1968,7 @@ export class DefaultContextEngine implements ContextEngine {
                   cached: e.cached,
                 });
               } else if (e.type === 'compact.contamination') {
-                params.emit!({
-                  type: 'context.compact.contamination',
-                  sessionId: params.sessionId,
-                  reason: 'manual',
-                  verdict: e.verdict,
-                  attempt: e.attempt,
-                  retryTriggered: e.verdict !== 'clean',
-                  ...(e.echoHits !== undefined ? { echoHits: e.echoHits } : {}),
-                  ...(e.echoHitChars !== undefined ? { echoHitChars: e.echoHitChars } : {}),
-                  ...(e.textChars !== undefined ? { textChars: e.textChars } : {}),
-                });
+                params.emit!(mapContaminationEvent(e, params.sessionId, 'manual'));
               }
             }
           : undefined,

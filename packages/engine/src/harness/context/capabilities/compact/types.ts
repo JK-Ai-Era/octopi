@@ -79,11 +79,21 @@ export type CompactEngineEvent =
       reason?: string;
       /** 判定结论；clean = 通过 */
       verdict: 'clean' | 'canned_refusal' | 'transcript_shape' | 'verbatim_echo';
-      /** 第几次尝试（1=首次，2=strict 重试） */
+      /** 第几次尝试（1=首次，2=针对性加严重试） */
       attempt: number;
       echoHits?: number;
       echoHitChars?: number;
       textChars?: number;
+      /** 正向模板校验：交接书四段标题在位（2026-12-04 修复①；false = 结构可疑） */
+      templateOk?: boolean;
+      /** 本判定是否属可重试类（false = 引文性回声误伤，直接降级不重试——2026-12-04 修复④） */
+      retryable?: boolean;
+      /** 本次判定后是否跟进针对性重试（终判/误伤类为 false——2026-12-04 修复④） */
+      willRetry?: boolean;
+      /** 形状/回声命中片段（单行化、有界，2026-12-04 修复⑤取证面） */
+      hitExcerpts?: string[];
+      /** 被拒输出全文留痕（修复⑤：销毁前留证据；超上限头+尾保全、显式省略标记） */
+      rejectedText?: string;
     };
 
 export interface CompactOptions {

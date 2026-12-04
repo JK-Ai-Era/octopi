@@ -83,6 +83,38 @@ describe('闸门可观测：污染判定必须 emit', () => {
     expect(summarize).toHaveBeenCalledTimes(1);
   });
 
+  it('引文性回声误伤 → 单次调用 + retryTriggered=false，context 事件带取证字段（修复⑤集成）', async () => {
+    const messages = baseMessages();
+    const events: Array<Record<string, unknown>> = [];
+    const titles = [
+      '## 1. Goal & status: 干活',
+      '## 2. Open items & commitments: 无',
+      '## 3. Conclusions & decisions: 无',
+      '## 4. Evidence pointers:',
+    ].join('\n');
+    // 标题 + 围栏内引用长消息行（echo ≥60% 但全是引文）：误伤类不重试
+    const quoted = (messages.slice(0, 3) as Array<{ content: string }>).map((m) => m.content).join('\n');
+    const citationHeavy = [titles, '```', quoted, '```'].join('\n');
+    const summarize = vi.fn().mockResolvedValue(citationHeavy);
+
+    const engine = new DefaultContextEngine({
+      targetTokens: 0, proactiveCompactRatio: 0.5, proactiveCooldownMs: 0,
+    });
+    await engine.assemble(params(messages, summarize, (e) => events.push(e as never)));
+
+    const contamination = events.filter((e) => e.type === 'context.compact.contamination');
+    expect(contamination).toHaveLength(1);
+    expect(contamination[0]).toMatchObject({
+      verdict: 'verbatim_echo',
+      attempt: 1,
+      retryTriggered: false,
+      templateOk: true,
+    });
+    // 修复⑤：判定器销毁输出前的证据必须到 context 事件面（run 归档可回放）
+    expect(String(contamination[0]!.rejectedText)).toContain('Evidence pointers');
+    expect(summarize).toHaveBeenCalledTimes(1); // 误伤类不烧第二次全价请求
+  });
+
   it('progress 必须同时上报 token 口径（与会话顶栏同尺）', async () => {
     const messages = baseMessages();
     const events: Array<Record<string, unknown>> = [];

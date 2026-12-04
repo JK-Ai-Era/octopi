@@ -6,7 +6,8 @@
  * 1. 交接指令 = 四段式（①goal+状态 ②未决项与承诺 ③结论与拍板(含理由) ④证据指针）+ 反回声纪律
  * 2. llmPrefix 分支：前缀逐字保留（缓存同形），指令/task 快照只挂在尾部 user
  * 3. task 快照随指令尾部注入（B0 易变块走 content 尾部，不进 system）
- * 4. 输出闸门：对话体/工具调用形状与逐字回声判污染，加严指令重试一次
+ * 4. 输出闸门：对话体/工具调用形状与逐字回声判污染，按判定原因**针对性**加严重试一次
+ *    （2026-12-04：误伤类不重试；判据收窄见 summary-gate-structure.test.ts）
  * 5. 二次污染按摘要失败降级——不静默把坏摘要（原文续写）落盘
  * 6. 摘要软目标预算 clamp(2%, 2k, 8k)（P1c）：写进指令当软目标，禁止作 provider 硬顶
  */
@@ -177,10 +178,13 @@ describe('交接式摘要：输出闸门（续写污染防护）', () => {
     });
 
     expect(summarize).toHaveBeenCalledTimes(2);
-    // 重试请求带加严指令（明确禁止回声/对话体）
+    // 重试请求带**针对性**加严指令（2026-12-04 修复④）：按判定原因定制 + 命中字面量
+    // 以反引号给出（F15 反自命中：闸门对反引号内容豁免）
     const retryRequest = summarize.mock.calls[1]![0] as LLMMessage[];
     const retryTail = String(retryRequest[retryRequest.length - 1]!.content);
-    expect(retryTail).toContain('previous attempt replayed input passages');
+    expect(retryTail).toContain('continued the dialogue transcript');
+    expect(retryTail).toContain('`<function=`');
+    expect(retryTail).toContain('quote such strings only inside backticks');
     expect(out.summary).toBe(CLEAN_HANDOFF);
   });
 

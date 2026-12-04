@@ -13,16 +13,25 @@ import { buildSystemPrompt } from '../summary/executor.js';
 import { buildPolicyRegistry } from '../summary/resolver.js';
 import type { SummaryPolicy } from '../summary/types.js';
 
+/** 交接书四段标题（**单一源**）：指令排版与闸门正向校验（{@link handoverTemplatePresent}）共用。
+ * 两处手抄必然漂移——2026-12-04 闸门误伤事故的结构性教训之一。 */
+export const HANDOVER_SECTION_TITLES = [
+  'Goal & status',
+  'Open items & commitments',
+  'Conclusions & decisions',
+  'Evidence pointers',
+] as const;
+
 /** 交接书四段式任务（manual/proactive/overflow 共用同一 summarizeFn 执行管道，保持指令对齐）。
  * 反回声纪律（评审 F15）：指令里不出现任何工具调用/角色标记字面量——负面示例本身会教坏模型
  * 且引发闸门自命中；证据允许单行短引用（F4：引用≠污染）。 */
 export const HANDOVER_SUMMARY_TASK = [
   'Write a handoff summary that lets a fresh agent continue this work seamlessly.',
   'Structure (use exactly these four sections):',
-  '1. Goal & status - what the work is trying to accomplish and where it stands now.',
-  '2. Open items & commitments - unfinished tasks, promised follow-ups, what is waiting on whom.',
-  '3. Conclusions & decisions - settled outcomes and rulings, each with its rationale.',
-  '4. Evidence pointers - for the above: file paths, commit ids, test names, numbers to look up.',
+  `1. ${HANDOVER_SECTION_TITLES[0]} - what the work is trying to accomplish and where it stands now.`,
+  `2. ${HANDOVER_SECTION_TITLES[1]} - unfinished tasks, promised follow-ups, what is waiting on whom.`,
+  `3. ${HANDOVER_SECTION_TITLES[2]} - settled outcomes and rulings, each with its rationale.`,
+  `4. ${HANDOVER_SECTION_TITLES[3]} - for the above: file paths, commit ids, test names, numbers to look up.`,
   'Write in the same language as the conversation.',
   'Completed work must be verifiable: pair every finished item with its artifact (file path,',
   'commit id, test name) so the next turn can check it - and make explicit that finished work is',
@@ -34,6 +43,30 @@ export const HANDOVER_SUMMARY_TASK = [
   'payloads). Do not quote or replay passages of the input; quoting a single evidence line',
   '(a decision, an error string) verbatim is acceptable.',
 ].join('\n');
+
+/**
+ * 正向模板校验（闸门规则零）：输出是否呈现交接书四段结构。
+ *
+ * 语义是**调节器不是否决项**（2026-12-04 收口）：
+ * - 标题在位 = 输出在履行交接书契约 → 游离的形状/引用字面量不得单独否决（误伤家族：
+ *   2026-11-13 证据行、2026-12-04 `[tool]` 日志引用两次事故都是模板要求的内容被拒）。
+ * - 标题缺位**本身不否决任何输出**——无标题但干净的散文摘要携带内容，不是失忆；
+ *   它只放大形状/回声信号的严重度（真续写产不出四段标题）。
+ *
+ * 容忍度：≥3/4 段标题命中即认（大小写不敏感子串）。模型可能本地化/缩写个别标题；
+ * 判定方向故意偏宽松（templateOk=true 只会减少误拒，不会新增误拒）。
+ *
+ * @param text - 摘要输出
+ * @returns 是否呈现四段式结构
+ */
+export function handoverTemplatePresent(text: string): boolean {
+  const haystack = text.toLowerCase();
+  let found = 0;
+  for (const title of HANDOVER_SECTION_TITLES) {
+    if (haystack.includes(title.toLowerCase())) found += 1;
+  }
+  return found >= 3;
+}
 
 /** 迭代合并提示（两路共用同一字面量，评审 F10）。
  * 含旧格式重写提示（评审 F7：升级前落盘的 Done/ToDo 存量摘要并入时重构为四段式，防跨格式漂移）。 */

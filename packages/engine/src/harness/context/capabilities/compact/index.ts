@@ -10,8 +10,9 @@ export {
   detectSummaryContamination,
   inspectSummaryOutput,
   evaluateEcho,
+  detectShapeHits,
 } from './engine.js';
-export type { ContaminationResult, EchoVerdict } from './engine.js';
+export type { ContaminationResult, EchoVerdict, ShapeHit } from './engine.js';
 export {
   asSummaryMessage,
   wrapSummaryText,
@@ -35,6 +36,8 @@ export {
 } from './mechanical.js';
 export {
   HANDOVER_SUMMARY_TASK,
+  HANDOVER_SECTION_TITLES,
+  handoverTemplatePresent,
   buildHandoverPrompt,
   buildHandoverUserContent,
   clampSummaryProviderCap,
@@ -42,6 +45,7 @@ export {
 export type { HandoverFoldRange, HandoverPromptOptions } from './handover.js';
 export type {
   CompactEngine,
+  CompactEngineEvent,
   CompactMode,
   CompactOptions,
   CompactOutcome,

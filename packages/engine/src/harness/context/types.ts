@@ -107,7 +107,7 @@ export interface ContextCompactEvent {
   verdict?: 'clean' | 'canned_refusal' | 'transcript_shape' | 'verbatim_echo';
   /** contamination：第几次尝试（1=首次，2=strict 重试） */
   attempt?: number;
-  /** contamination：是否因此丢弃本输出并重试 */
+  /** contamination：是否因本判定丢弃输出并**跟进**针对性重试（终判/误伤类为 false；与 agent-event-map 同义） */
   retryTriggered?: boolean;
   /** contamination：回声命中行数 */
   echoHits?: number;
@@ -115,6 +115,14 @@ export interface ContextCompactEvent {
   echoHitChars?: number;
   /** contamination：被判定的输出字符数 */
   textChars?: number;
+  /** contamination：正向模板校验——交接书四段标题在位（false = 结构可疑） */
+  templateOk?: boolean;
+  /** contamination：本判定是否属可重试类（false = 误伤类，直接降级不重试） */
+  retryable?: boolean;
+  /** contamination：命中上下文片段（单行化、有界，取证用） */
+  hitExcerpts?: string[];
+  /** contamination：被拒输出全文留痕（销毁前的证据；超上限头+尾保全、显式省略标记） */
+  rejectedText?: string;
 }
 
 /**

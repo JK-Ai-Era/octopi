@@ -251,8 +251,16 @@ export interface AgentEventMap {
     echoHitChars?: number;
     /** 被判定输出的字符数 */
     textChars?: number;
-    /** 是否因此触发重试（true = 本次输出被丢弃） */
+    /** 是否因此触发重试（true = 本次输出被丢弃且跟进针对性重试） */
     retryTriggered: boolean;
+    /** 正向模板校验：交接书四段标题在位（false = 结构可疑） */
+    templateOk?: boolean;
+    /** 本判定是否属可重试类（false = 误伤类，直接降级不重试——修复④） */
+    retryable?: boolean;
+    /** 命中上下文片段（单行化、有界，取证用——修复⑤） */
+    hitExcerpts?: string[];
+    /** 被拒输出全文留痕（销毁前的证据；超上限头+尾保全、显式省略标记——修复⑤） */
+    rejectedText?: string;
   };
   /** 摘要请求 cache-miss 旁路/穷尽可观测（F22）：no_prefix=无同形前缀，window_guard=前缀放不下改文本化旁路，window_exhausted=最终失败 */
   'context.compact.summarize_fallback': {

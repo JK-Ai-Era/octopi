@@ -172,8 +172,10 @@ export {
   detectSummaryContamination,
   inspectSummaryOutput,
   evaluateEcho,
+  detectShapeHits,
 } from './context/capabilities/compact/engine.js';
-export type { ContaminationResult, EchoVerdict } from './context/capabilities/compact/engine.js';
+export type { ContaminationResult, EchoVerdict, ShapeHit } from './context/capabilities/compact/engine.js';
+export { handoverTemplatePresent, HANDOVER_SECTION_TITLES } from './context/capabilities/compact/handover.js';
 
 // ── Plugin Ecosystem ──
 export { PluginManager } from './extension/plugin-ecosystem/plugins/manager.js';

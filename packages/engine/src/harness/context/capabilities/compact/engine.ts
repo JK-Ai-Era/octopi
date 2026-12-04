@@ -8,6 +8,7 @@
 
 import type { Message } from '@octopi-agent/core/types.js';
 import { getTextContent } from '@octopi-agent/core/types.js';
+import { elidedCharsMarker } from '@octopi-agent/core/elision.js';
 import { isCannedRefusalText } from '@octopi-agent/core/loop/canned-refusal.js';
 import type { LLMMessage, LLMToolDefinition } from '@octopi-agent/core/interfaces/model-provider.js';
 import { HeuristicTokenEstimator } from '../../token-estimator.js';
@@ -18,6 +19,7 @@ import {
   buildHandoverPrompt,
   buildHandoverUserContent,
   clampSummaryProviderCap,
+  handoverTemplatePresent,
 } from './handover.js';
 import { asSummaryMessage, MECHANICAL_NOTICE_STRUCTURAL } from './messages.js';
 import { alignViewSplit } from './view-split.js';
@@ -42,16 +44,139 @@ function defaultEstimator(): CompactTokenEstimator {
 
 /** 摘要任务/指令/合并语义已单源化到 ./handover.ts（F8 模板统一）——此处仅保留算法与闸门。 */
 
-/** 重试仍污染时附加的加严指令（输出闸门二次机会用） */
-const STRICT_RETRY_SUFFIX =
-  '\n\nIMPORTANT: your previous attempt replayed input passages. Write fresh prose only. ' +
-  'Do not copy input lines. No dialogue transcript, no role-marker lines, no tool-call syntax.';
+/** 针对性加严重试指令（2026-12-04 修复④）：按判定原因 + 命中字面量定制，替代通用禁令。
+ *
+ * 为什么废弃通用「Do not copy input lines」：它与交接书模板的证据要求（④ Evidence
+ * pointers：引文件路径/commit id/测试名/错误串）结构性互斥——指令在命令模型违反模板。
+ * 2026-11-13（证据行回声误伤）与 2026-12-04（`[tool]` 日志引用误伤）两次事故同属
+ * 这一冲突家族。针对性指令只约束**形态**（引用保持在反引号内、不续写对话体），
+ * 不禁止引用本身。
+ *
+ * F15 反自命中：命中的字面量以反引号包裹给出——闸门对反引号内容豁免且角色标记
+ * 大小写敏感（修复②③），指令里带字面量不再可能被闸门判中。
+ *
+ * @param verdict - 首次判定结论（含命中明细）
+ * @returns 追加到尾部 user 指令的加严文本
+ */
+function buildStrictRetrySuffix(verdict: ContaminationResult): string {
+  const hitLiterals = (verdict.hits ?? [])
+    .slice(0, 3)
+    .map((h) => `\`${h.literal.replace(/`/g, '')}\``)
+    .join(', ');
+  const hitNote = hitLiterals
+    ? ` Your previous attempt contained transcript-shaped strings such as ${hitLiterals} - quote such strings only inside backticks.`
+    : '';
+  switch (verdict.reason) {
+    case 'canned_refusal':
+      return '\n\nIMPORTANT: your previous attempt was a refusal, not a summary. Produce the handoff summary in the required four-section structure.';
+    case 'verbatim_echo':
+      return (
+        `\n\nIMPORTANT: your previous attempt replayed input passages (about ${verdict.echo?.hitChars ?? 0} echoed characters). ` +
+        `Write fresh prose only; keep evidence pointers to short file paths / ids instead of copying whole input lines.${hitNote}`
+      );
+    case 'transcript_shape':
+      return (
+        '\n\nIMPORTANT: your previous attempt continued the dialogue transcript instead of summarizing. ' +
+        'Write ONLY the fresh handoff summary in the required four-section structure - no dialogue transcript, ' +
+        `no role-marker lines, no raw tool-call syntax (describe calls in words).${hitNote}`
+      );
+    default:
+      return '\n\nIMPORTANT: write fresh prose only - no dialogue transcript, no role-marker lines, no tool-call syntax.';
+  }
+}
 
-/** 输出闸门形状词表（评审 F3 扩表）：对话体/工具调用语法。
- * 角色行用行首语义（防正文误伤）；工具调用语法 anywhere 判定——指令已不含这些
- * 字面量（F15），输出里出现即高概率是续写污染。 */
-const TRANSCRIPT_SHAPE =
-  /<function[=_]|<\/?tool_call|<invoke[ \t]|<\/?tool_use|<parameter[ >]|antml:|Tool Calls:|\[(ASSISTANT|USER|TOOL|SYSTEM)\]|^\s*(Assistant|Human|User|System):/im;
+/** 代码留白（形状判据豁免区，2026-12-04 修复②）：fenced code block 与 inline code span
+ * 的内容不判形状。摘要把日志/代码/命令输出放反引号里引用是模板要求的证据行为
+ * （F4：引用≠污染）——2026-12-04 误伤事故的直接根因（`[tool] file_list` 在反引号内
+ * 被角色标记判据命中）。
+ *
+ * 围栏只豁免**闭合**的（评审 m2）：未闭合的 ``` 一路吞到文末会把截断输出的后半段
+ * 判据全部关掉——而截断恰恰是闸门最该工作的时刻。未闭合围栏的内容照常判形状；
+ * 闭合围栏里的成段复读逃过形状判据，但回声判据（规则三）在全量文本上生效，逃不掉。
+ * 已知 give-up：闭合围栏内的**零星**形状痕迹不可见（不成段即不构成复读）。 */
+function blankCodeRegions(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/`[^`\n]*`/g, (m) => ' '.repeat(m.length));
+}
+
+/** 形状判据（2026-12-04 修复② 收窄）：只认**结构位**的转录体痕迹。
+ *
+ * 收窄前是 anywhere + 大小写不敏感的 `\[(ASSISTANT|USER|TOOL|SYSTEM)\]`，把正文引用的
+ * 小写 `[tool]`（`octopi run` 的 stdout 日志格式，事故会话里出现 81 次）判成对话体
+ * 续写 → 摘要被拒 → 加严重试再拒 → 机械截断。收窄原则：判据测「输出整体是转录体」
+ * 这个结构退化，不测「正文提到过转录体词汇」——
+ * - 角色标记：行首 + 大写（与 formatMessagesAsText 实际产出 `[TOOL]`/`[ASSISTANT(id)]`
+ *   同形；小写日志引用不命中）；
+ * - 对话体行：行首 `Assistant:/Human:/User:/System:`（他家转录体的行首形态）；
+ * - 工具标签：行首 `Tool Calls:`/`Tool Results:`（渲染器的结构标签行）；
+ * - 工具调用语法：anywhere（词表足够特异，正文误伤罕见），但代码区豁免。 */
+const TRANSCRIPT_ROLE_MARKER = /^\[(ASSISTANT|USER|TOOL|SYSTEM)(\([^\)\n]{1,64}\))?\](?=[ \t]|$)/m;
+const TRANSCRIPT_DIALOGUE_LINE = /^[ \t]*(Assistant|Human|User|System):/im;
+const TRANSCRIPT_TOOL_LABEL = /^Tool (Calls|Results):/m;
+const TRANSCRIPT_TOOL_SYNTAX = /<function[=_]|<\/?tool_call|<invoke[ \t]|<\/?tool_use|<parameter[ >]|antml:/i;
+
+/** 单条形状命中（取证留痕，2026-12-04 修复⑤） */
+export interface ShapeHit {
+  /** 命中的判据名 */
+  rule: 'role_marker' | 'dialogue_line' | 'tool_label' | 'tool_syntax';
+  /** 命中字面量（单行化） */
+  literal: string;
+  /** 命中位置（代码留白后文本的偏移） */
+  index: number;
+  /** 上下文片段（前后各 ~40 字符，单行化、有界） */
+  excerpt: string;
+}
+
+/** 单个判据最多留痕的命中数（取证有界；必须 ≥ SHAPE_DENSITY_HARD_MIN，否则密度硬判
+ * 在单判据密集命中时永远够不到线——留痕上限不得裁掉裁决依据） */
+const SHAPE_HITS_PER_RULE = 8;
+
+/** 形状命中密度硬判线（2026-12-04 修复③ 的保守下限）：零星命中 + 标题在位 = 引用
+ * 误伤（软信号放行）；≥N 条结构位命中 = 输出整体携带转录结构（粘连的转录尾巴），
+ * 标题救不了，必须硬判——否则「四段标题 + 转录尾巴」的半退化输出会被放行。 */
+const SHAPE_DENSITY_HARD_MIN = 5;
+
+/** 单行化 + 截断（取证片段/错误消息用） */
+function toSingleLine(s: string): string {
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 提取形状命中（含取证片段）：在代码留白后的文本上跑结构位判据。
+ *
+ * @param text - 模型输出（原始文本；内部自行做代码留白）
+ * @returns 命中列表（按位置排序；含字面量/偏移/上下文片段）
+ */
+export function detectShapeHits(text: string): ShapeHit[] {
+  const stripped = blankCodeRegions(text);
+  const hits: ShapeHit[] = [];
+  const rules: Array<[ShapeHit['rule'], RegExp]> = [
+    ['role_marker', TRANSCRIPT_ROLE_MARKER],
+    ['dialogue_line', TRANSCRIPT_DIALOGUE_LINE],
+    ['tool_label', TRANSCRIPT_TOOL_LABEL],
+    ['tool_syntax', TRANSCRIPT_TOOL_SYNTAX],
+  ];
+  for (const [rule, re] of rules) {
+    const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    let m: RegExpExecArray | null;
+    let count = 0;
+    while ((m = global.exec(stripped)) !== null && count < SHAPE_HITS_PER_RULE) {
+      const start = Math.max(0, m.index - 40);
+      const end = Math.min(stripped.length, m.index + m[0].length + 40);
+      hits.push({
+        rule,
+        literal: toSingleLine(m[0]).slice(0, 64),
+        index: m.index,
+        excerpt: toSingleLine(stripped.slice(start, end)).slice(0, 160),
+      });
+      count += 1;
+      if (m[0].length === 0) global.lastIndex += 1;
+    }
+  }
+  hits.sort((a, b) => a.index - b.index);
+  return hits;
+}
 
 /** 回声判据参数（2026-11-13 修正，见 {@link detectSummaryContamination} 的规则三说明） */
 export interface EchoVerdict {
@@ -99,11 +224,48 @@ export function evaluateEcho(text: string, sourceText: string): EchoVerdict {
   return { hits, hitChars, textChars, contaminated };
 }
 
-/** 污染判定结果（含可观测明细）。`reason` 为 null = 干净通过。 */
+/**
+ * 回声命中是否**全部**落在代码区（引文性回声 = 误伤家族，评审 M1 修正）：
+ * 复读散文/未加引号的原文出现在代码区外 → 真复读；只在反引号/围栏内出现的长行
+ * 是模板要求的证据引用（F4：引用≠污染）。
+ *
+ * 这是「误伤类不重试」的机制性判据：2026-11-13 的证据行误伤已由 0.6 比例判据
+ * 解决（纯引用够不到 60%），`templateOk && echo` 的绝大多数是**真复读**
+ * （2026-10-28 失效模式）——把「标题在位」当误伤信号会剥夺闸门最该救的场景
+ * 的唯一一次重试（评审 M1 探针实证）。只有「回声全是引文」才说明重试只会
+ * 逼模型砍证据换通过。
+ *
+ * @param text - 模型输出
+ * @param sourceText - 回声比对源
+ * @returns 是否至少有一条回声命中、且无一条以非引用形态出现
+ */
+function echoHitsAreCitationsOnly(text: string, sourceText: string): boolean {
+  const stripped = blankCodeRegions(text);
+  let sawHit = false;
+  for (const line of new Set(sourceText.split('\n').map((l) => l.trim()))) {
+    if (line.length < ECHO_MIN_LINE_CHARS) continue;
+    if (!text.includes(line)) continue;
+    sawHit = true;
+    if (!stripped.includes(line)) continue;
+    return false;
+  }
+  return sawHit;
+}
+
+/** 污染判定结果（含可观测明细）。`reason` 为 null = 通过（可能带软信号命中）。 */
 export interface ContaminationResult {
   reason: 'canned_refusal' | 'transcript_shape' | 'verbatim_echo' | null;
   /** 回声明细（已做回声比对时填充，无论是否判污染） */
   echo?: EchoVerdict;
+  /** 正向模板校验（修复①）：交接书四段标题在位。调节器——缺位本身不否决任何输出，
+   *  只加重形状/回声信号的严重度（真续写产不出四段标题） */
+  templateOk: boolean;
+  /** 形状命中明细（修复⑤；软信号也留痕）。缺省 = 无命中 */
+  hits?: ShapeHit[];
+  /** 判定为污染时是否值得针对性重试（修复④）：false = 引文性回声误伤
+   *  （{@link echoHitsAreCitationsOnly}），重试只会逼模型砍模板必需的证据换通过，
+   *  直接降级、不烧第二次全价请求 */
+  retryable?: boolean;
 }
 
 /**
@@ -112,10 +274,22 @@ export interface ContaminationResult {
  * 失效模式（2026-10-28 实测）：模型把对话样本当语料续写，产出「assistant 半句 + 逐字
  * tool-call」的原文复读，使折叠掉的中段信息全丢。
  *
- * 三条规则，任一命中即污染：
+ * 判定阶梯（2026-12-04 重构，规则零为正向校验；评审 M2 后为**合并裁决**而非 return
+ * 优先级——结构证据先于回声定性，密度信号不被回声分支短路）：
+ * 0. `templateOk`（{@link handoverTemplatePresent}）——正向结构校验，**调节器**：
+ *    标题在位时零星形状命中降为软信号（留痕不否决）；标题缺位时形状命中硬判。
  * 1. `canned_refusal` —— 正文恰为内容过滤罐头拒答（整段精确匹配，长输出不可能命中）。
- * 2. `transcript_shape` —— 出现对话体/工具调用语法字面量（指令已不含这些，出现即续写）。
- * 3. `verbatim_echo` —— **按长度占比**判复读（见 {@link evaluateEcho}）。
+ * 2. `transcript_shape` —— **结构位**形状命中（修复② 收窄：代码豁免/行首/大小写
+ *    敏感，见 {@link detectShapeHits}）。硬判条件 = 命中密集（粘连的转录尾巴，
+ *    标题救不了；**回声同时命中时也以此定性**——结构退化是机制，回声只是伴随）
+ *    或缺模板结构（真续写产不出四段标题）；否则软信号。
+ * 3. `verbatim_echo` —— **按长度占比**判复读（见 {@link evaluateEcho}；2026-11-13
+ *    拍板的比例判据未改）。硬判。retryable 判据（评审 M1 修正）：只有「回声命中
+ *    全部落在代码区」（{@link echoHitsAreCitationsOnly}，引文性回声）才是误伤类
+ *    不重试——散文复读（2026-10-28 失效模式）必须保留唯一一次针对性重试。
+ *
+ * 「模板缺位」单独**不**否决任何输出：无标题但干净的散文摘要携带内容，不是本闸门
+ * 守护的静默失忆——把好摘要拒掉只会换来机械降级，同样是丢内容（2026-12-04 教训）。
  *
  * 规则三的判据在 2026-11-13 由「命中 ≥3 行」改为「命中字符占比 ≥60%」：旧计数分支
  * 与四段式模板的证据行要求结构性冲突——模板要求写文件路径/commit id/测试名，这些行
@@ -124,22 +298,39 @@ export interface ContaminationResult {
  * @param text - 模型输出
  * @param sourceText - 「模型实际看到的会话文本」投影（回声比对源；不得含指令本身——
  *   指令的四段式标题会合法出现在输出里）
- * @returns 判定结果（含回声明细，供可观测上报）
+ * @returns 判定结果（含命中/回声明细，供可观测上报与取证）
  */
 export function inspectSummaryOutput(text: string, sourceText?: string): ContaminationResult {
+  const templateOk = handoverTemplatePresent(text);
   // 内容过滤罐头拒答：网关 200 内联拒答（正文被替换成固定英文罐头）不是摘要，
-  // 一律判污染——交由既有的「一次加严重试 → 二次抛错降级」链路处理
+  // 一律判污染——交由既有的「一次针对性加严重试 → 二次抛错降级」链路处理
   if (isCannedRefusalText(text)) {
-    return { reason: 'canned_refusal' };
+    return { reason: 'canned_refusal', templateOk, retryable: true };
   }
-  if (TRANSCRIPT_SHAPE.test(text)) {
-    return { reason: 'transcript_shape' };
+  const hits = detectShapeHits(text);
+  const echo = sourceText ? evaluateEcho(text, sourceText) : undefined;
+  // 合并裁决（评审 M2）：结构证据先于回声定性——密度命中 = 输出整体携带转录结构，
+  // 「标题 + 粘连转录尾巴 + 成段复读」按 transcript_shape 记账，密度信号不被短路
+  if (echo?.contaminated && hits.length >= SHAPE_DENSITY_HARD_MIN) {
+    return { reason: 'transcript_shape', echo, templateOk, hits, retryable: true };
   }
-  if (!sourceText) {
-    return { reason: null };
+  if (echo?.contaminated) {
+    // 误伤类不重试（修复④；评审 M1 修正判据）：只有引文性回声（命中全在代码区）
+    // 才是误伤——重试只会逼模型砍模板必需的证据换通过，直接降级留痕。
+    // 散文复读是真污染（2026-10-28 失效模式），必须保留唯一一次针对性重试。
+    const citationOnly = echoHitsAreCitationsOnly(text, sourceText!);
+    return {
+      reason: 'verbatim_echo',
+      echo,
+      templateOk,
+      ...(hits.length > 0 ? { hits } : {}),
+      retryable: !(templateOk && citationOnly),
+    };
   }
-  const echo = evaluateEcho(text, sourceText);
-  return echo.contaminated ? { reason: 'verbatim_echo', echo } : { reason: null, echo };
+  if (hits.length > 0 && (hits.length >= SHAPE_DENSITY_HARD_MIN || !templateOk)) {
+    return { reason: 'transcript_shape', echo, templateOk, hits, retryable: true };
+  }
+  return { reason: null, echo, templateOk, ...(hits.length > 0 ? { hits } : {}) };
 }
 
 /**
@@ -153,31 +344,81 @@ export function detectSummaryContamination(text: string, sourceText?: string): s
   return inspectSummaryOutput(text, sourceText).reason;
 }
 
-/** 带输出闸门的摘要执行：首次污染给一次加严重试，二次污染抛错交 onSummarizeFail 降级。
+/** 被拒输出留痕上限（字符）：头+尾保全、中间显式省略——尾锚定证据区防挖掉命中点
+ * （与 wire-dump 的 TOOL_CALL_ARGS_CAPTURE_CAP 同一留痕形态） */
+const REJECTED_TEXT_CAPTURE_CAP = 65_536;
+const REJECTED_TEXT_TAIL_KEEP = 8_192;
+
+/**
+ * 被拒输出全文留痕（修复⑤）：判定器销毁输出前必须留下证据。
  *
- * 可观测（2026-11-13）：每次闸门判定都通过 `onVerdict` 上报——事故里重发整包
- * 348k token 请求却零事件，UI 只能显示「已等待 Ns」，无法区分「在跑」与「被判污染重试」。
+ * 2026-12-04 事故排查只能拿到 llm-requests 的 2000 字符预览，第二次重试的命中点
+ * 无法逐字定位——「有结论没证据」的 reason 字符串不满足 fail-loud 口径。
  *
- * @param invoke - 摘要调用（strict=true 时需附加加严指令）
+ * @param text - 被拒的摘要输出全文
+ * @returns 有界留痕（超出上限头+尾保全 + 显式省略标记）
+ */
+function clampRejectedText(text: string): string {
+  if (text.length <= REJECTED_TEXT_CAPTURE_CAP) return text;
+  const headLen = REJECTED_TEXT_CAPTURE_CAP - REJECTED_TEXT_TAIL_KEEP;
+  const omitted = text.length - headLen - REJECTED_TEXT_TAIL_KEEP;
+  return `${text.slice(0, headLen)}\n${elidedCharsMarker(omitted, 'compact gate capture')}\n${text.slice(-REJECTED_TEXT_TAIL_KEEP)}`;
+}
+
+/** 污染抛错消息：reason + 命中取证摘要（单行、有界）。错误消息会进 UI 告警与
+ * outcome.reason——事故排查必须一眼看到「为什么被拒」。回声计量与形状命中**并列**
+ * 给出（评审 m3：两者同时命中时不得互相吞掉——回声数字是 verbatim_echo 的判据）。 */
+function contaminatedError(verdict: ContaminationResult): string {
+  const parts: string[] = [];
+  if (verdict.echo?.contaminated) {
+    parts.push(`echo=${verdict.echo.hitChars}/${verdict.echo.textChars}chars`);
+  }
+  if (verdict.hits?.length) {
+    parts.push(`hit=${toSingleLine(verdict.hits[0]!.literal).slice(0, 40)}`);
+  }
+  return `contaminated_output:${verdict.reason}${parts.length > 0 ? `:${parts.join(':')}` : ''}`;
+}
+
+/**
+ * 带输出闸门的摘要执行：首次污染给一次**针对性**加严重试，二次污染抛错交
+ * onSummarizeFail 降级。
+ *
+ * 重试政策（2026-12-04 修复④；评审 M1 修正判据）：
+ * - retryable=true（真污染可重写：拒答/续写/散文复读）→ 一次针对性加严重试
+ *   （按判定原因 + 命中字面量定制指令，见 {@link buildStrictRetrySuffix}）；
+ * - retryable=false（引文性回声误伤：回声命中全在代码区，重试只会逼模型砍模板
+ *   必需的证据换通过）→ 不重试，直接抛错降级。
+ *   注意区分：散文复读（2026-10-28 失效模式、2026-12-04 事故探针 A）是**真污染**，
+ *   必须保留这次重试——「标题在位」不是误伤信号（评审 M1：0.6 比例判据之下
+ *   templateOk && echo 的绝大多数就是批量复读）。
+ *
+ * 可观测（2026-11-13；修复⑤ 扩展）：每次闸门判定都通过 `onVerdict` 上报，且携带
+ * 本次输出全文——判定器销毁输出前必须留下证据（命中片段 + 全文留痕随事件流出）。
+ *
+ * @param invoke - 摘要调用（retryFor 非空时附加针对性加严指令）
  * @param sourceText - 回声比对源（喂给模型的输入文本）
- * @param onVerdict - 判定回调（尝试序号 + 结论 + 明细）
+ * @param onVerdict - 判定回调（尝试序号 + 结论 + 本次输出全文）
  * @returns 干净摘要文本
- * @throws provider 错误，或 `contaminated_output:*`（二次污染）
+ * @throws provider 错误，或 `contaminated_output:*`（二次污染/不可重试污染）
  */
 async function invokeGuardedSummarize(
-  invoke: (strict: boolean) => Promise<string>,
+  invoke: (retryFor?: ContaminationResult) => Promise<string>,
   sourceText: string,
-  onVerdict?: (attempt: number, verdict: ContaminationResult) => void,
+  onVerdict?: (attempt: number, verdict: ContaminationResult, outputText: string) => void,
 ): Promise<string> {
-  let text = await invoke(false);
+  let text = await invoke(undefined);
   const first = inspectSummaryOutput(text, sourceText);
-  onVerdict?.(1, first);
+  onVerdict?.(1, first, text);
   if (first.reason) {
-    text = await invoke(true);
+    // 误伤类不重试：结构性可判定的误伤（见 retryable 注释），重试是纯浪费
+    if (first.retryable === false) {
+      throw new Error(contaminatedError(first));
+    }
+    text = await invoke(first);
     const again = inspectSummaryOutput(text, sourceText);
-    onVerdict?.(2, again);
+    onVerdict?.(2, again, text);
     if (again.reason) {
-      throw new Error(`contaminated_output:${again.reason}`);
+      throw new Error(contaminatedError(again));
     }
   }
   return text;
@@ -363,16 +604,16 @@ export function createCompactEngine(options?: CreateCompactEngineOptions): Compa
       }
 
       try {
-        const invoke = (strict: boolean): Promise<string> => {
-          // 重试重置（评审 M1）：strict 重试产生的是新响应——被丢弃响应的 outputTokens
+        const invoke = (retryFor?: ContaminationResult): Promise<string> => {
+          // 重试重置（评审 M1）：重试产生的是新响应——被丢弃响应的 outputTokens
           // 不得串给最终摘要；每次 invoke 从零收集
           summaryOutputTokens = undefined;
-          const msgs = strict
+          const msgs = retryFor
             ? [
                 ...llmMessages.slice(0, -1),
                 {
                   ...llmMessages[llmMessages.length - 1]!,
-                  content: `${String(llmMessages[llmMessages.length - 1]!.content)}${STRICT_RETRY_SUFFIX}`,
+                  content: `${String(llmMessages[llmMessages.length - 1]!.content)}${buildStrictRetrySuffix(retryFor)}`,
                 },
               ]
             : llmMessages;
@@ -398,20 +639,29 @@ export function createCompactEngine(options?: CreateCompactEngineOptions): Compa
             },
           });
         };
-        const text = await invokeGuardedSummarize(invoke, echoSource, (attempt, verdict) => {
+        const text = await invokeGuardedSummarize(invoke, echoSource, (attempt, verdict, outputText) => {
           // 闸门判定如实上报（fail-loud）：ui 与日志都该看见「被判污染 + 重试」，
-          // 而不是只显示「已等待 Ns」
+          // 而不是只显示「已等待 Ns」。修复⑤：命中片段 + 被拒全文一并留痕——
+          // 判定器销毁输出前必须留下证据（2026-12-04 事故零证据教训）
+          const willRetry = attempt === 1 && verdict.reason !== null && verdict.retryable !== false;
           opts.emit?.({
             type: 'compact.contamination',
             verdict: verdict.reason ?? 'clean',
             attempt,
+            willRetry,
+            templateOk: verdict.templateOk,
+            textChars: outputText.length,
+            ...(verdict.retryable !== undefined ? { retryable: verdict.retryable } : {}),
             ...(verdict.echo
               ? {
                   echoHits: verdict.echo.hits,
                   echoHitChars: verdict.echo.hitChars,
-                  textChars: verdict.echo.textChars,
                 }
               : {}),
+            ...(verdict.hits?.length
+              ? { hitExcerpts: verdict.hits.slice(0, 3).map((h) => h.excerpt) }
+              : {}),
+            ...(verdict.reason ? { rejectedText: clampRejectedText(outputText) } : {}),
           });
         });
         // 空白摘要（空串/纯空白）按失败降级（旧 LLMSummaryCompressor 的 trim 守卫在此收口）：

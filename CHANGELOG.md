@@ -6,6 +6,65 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.11 (2026-12-04)
+
+### fix(context): summary contamination gate stops rejecting quoted evidence — structural narrowing, positive template check, targeted retry, rejection forensics
+
+- **Problem** (session `default-web-1796207620579`): two consecutive compactions
+  both failed with `summarize_failed:contaminated_output:transcript_shape` and
+  fell back to mechanical truncation. Root cause: the shape detector
+  `\[(ASSISTANT|USER|TOOL|SYSTEM)\]` matched case-insensitively **anywhere**, so
+  a handover quoting `octopi run`'s stdout log line `[tool] file_list` (81
+  occurrences in that transcript) was judged "dialogue-continuation pollution";
+  the generic strict retry ("Do not copy input lines") structurally conflicts
+  with the template's evidence-pointer requirement, so the retry re-hit and both
+  attempts were discarded — 4 × 333k-token requests wasted — and the gate left no
+  evidence of what it had matched.
+- **① Positive template check**: `handoverTemplatePresent` (four section titles,
+  single-sourced in `handover.ts` alongside the instruction) acts as a
+  *moderator*: with titles present, stray shape hits become a soft signal
+  (recorded, not rejecting unless dense); title absence alone never rejects (a
+  clean prose summary carries content, it is not the amnesia this gate guards).
+- **② Shape detection narrowed to structural positions**: code spans / fenced
+  blocks are exempt (quoting logs/code is required evidence behavior; only
+  *closed* fences are exempt — a stray unclosed fence no longer blinds the rest
+  of the output); role markers match line-start + uppercase only (the exact
+  shape `formatMessagesAsText` emits, incl. `[ROLE(agentId)]`); `Tool Calls:` /
+  `Tool Results:` line-start; tool-call syntax anywhere but outside code.
+- **③ Shape × echo linkage (combined adjudication)**: structural evidence
+  classifies first — dense shape hits (≥5, a glued transcript tail) report
+  `transcript_shape` even when the echo rule also fires; hard `transcript_shape`
+  otherwise requires a missing template structure; the echo ratio rule (0.6,
+  fixed 2026-11-13) is unchanged.
+- **④ Targeted retry**: the strict retry suffix is built per verdict and carries
+  the matched literals backticked (F15-safe: code spans are exempt and role
+  markers are case-sensitive now). No-retry class = **citation-only echo**
+  (every echoed line appears only inside code spans — the retry could only
+  force the model to drop template-required evidence); prose replay — the
+  2026-10-28 failure mode — keeps its one targeted retry.
+- **⑤ Rejection forensics**: `contaminated_output:*` errors now carry the echo
+  meter and the first hit literal side by side (the UI toast shows *why*);
+  `compact.contamination` events carry `templateOk/retryable/willRetry/
+  hitExcerpts/rejectedText` (full output capped at ~64k chars, head+tail
+  preserved with the explicit elision marker) — the gate never destroys an
+  output without leaving evidence. The proactive/manual event mappings are
+  unified in one projection (`mapContaminationEvent`) plus a bounded daemon-log
+  warn line (manual-path events do not reach `events.jsonl`, which is archived
+  at run end only).
+- **Known give-ups**: replay inside a *closed* fence evades the shape rule (the
+  echo rule still judges it — its ratio runs on the full text); localized or
+  abbreviated section titles lower `templateOk`, which turns a single stray
+  shape hit into a hard verdict plus one targeted retry (the retry's
+  "four-section structure" instruction normally recovers on the second call).
+- **Note**: public type `ContaminationResult` gains a **required** `templateOk`
+  field (plus optional forensics fields) — external constructors must supply it.
+- **Tests**: new `tests/harness/summary-gate-structure.test.ts` (incident
+  regression — `[tool]` evidence quoting passes clean; narrowing / soft signal /
+  density boundary / combined adjudication / retry policy / forensics), a
+  citation-misfire integration case in `tests/harness/contamination-observability.test.ts`,
+  and updated targeted-retry assertions in
+  `tests/harness/capabilities/compact-handover.test.ts`.
+
 ## v0.137.10 (2026-12-04)
 
 ### fix(config): atomic config write-back no longer flattens a symlinked octopi.json
