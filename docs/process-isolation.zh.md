@@ -368,6 +368,19 @@ DELETE /api/v1/sessions/:id/effect-roots?path=...
 
 运行时 `allowRoots` = `agent.workspace` + `effectPolicy.transactionRoots` + `session.temporaryRoots`。
 
+### 6c. 受信写根（保护路径写入）
+
+`effectPolicy.transactionRoots` 在「可约束性」之外还有**第二重语义**：写/删目标是
+受保护系统路径（如 `/etc/**`、`/usr/**`）且**落在已声明的 transaction root 内**时，
+风险等级为 `medium`（记录 + 执行）而非 `critical`（拦截）——**当且仅当**该通道保留
+可逆记录（文件工具经 undo log；`shell` 需 `shellJournal: snapshot`）。
+
+- **默认不变**：不声明 `transactionRoots` 时保护路径写仍为 `critical`，并触发 3 次熔断。
+- `pathDenylist` 永远优先：被拒绝的路径不能被 grant 提级放行。
+- 每次降级都进审计（`security.authorized_write`），含命中的 grant 与降级前后等级。
+
+理由与让渡项见 `arch/trusted-write-roots.md`。
+
 ---
 
 ## 7. 我们不宣称什么

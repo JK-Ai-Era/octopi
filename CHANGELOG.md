@@ -6,6 +6,83 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.14 (2026-12-05)
+
+### feat(security): trusted write roots — effect-policy grants now reach the security guard
+
+The containment gate (`effect-policy.isPathAllowed`) and the risk gate
+(`security-guard.evaluateRisk`) were two unconnected worlds: declaring
+`effectPolicy.transactionRoots: ["/etc/nginx"]` authorized the path for tool
+effects, yet writes there still graded `critical` and tripped the 3-strike
+breaker. A host saying "this directory is yours to manage" was overruled by a
+second gate that never read the declaration — contradicting our own principle
+`transaction range ≈ auto-allow range` (`arch/tool-effect-policy.md` §4). For
+ops agents this meant `/etc/nginx/nginx.conf` was unwritable through any
+channel; for the eval harness it meant a task that legitimately configures a
+service could never pass.
+
+- **Grade, not bypass**: a protected-path write/delete whose target falls
+  inside a declared transaction root becomes `medium` (warn + execute) instead
+  of `critical` (block). `medium` is the only "allow but record" tier —
+  `high` maps to `confirm`, which fails closed to `block` unattended (eval/CI
+  would still be denied).
+- **Reversibility is a precondition, per channel, and it is a fact not a
+  guess**: only `file_write`/`file_edit` are grantable (their writes go through
+  `ToolFileEffects`→`TurnFileUndoLog`); `file_rename`/`file_copy` are excluded
+  because a *directory* rename records nothing (`file-ops.ts:197`),
+  `file_delete`/`file_rmdir` are excluded because the hard boundary blocks
+  protected-path deletion before the risk policy ever runs, and `priv_exec` is
+  excluded because its handler keeps no journal. `shell` writes downgrade only
+  with `shellJournal: snapshot`. No record → stays `critical`.
+- **Shell targets are normalized before matching**: `/etc/nginx/../ssh/x`
+  lexically starts with `/etc/nginx` and used to hit the grant; the structured
+  path is now the same `normalizePath` output the classifier uses.
+- **denylist uses the real contract**: it is a *root-relative glob*
+  (`validateDenyPattern` rejects leading `/`), matched through
+  `matchesDenyPattern` over the same candidate set `platform.ts` uses. The
+  first version compared absolute prefixes and was silently inert.
+- **`unknown` cannot be laundered**: if any factor in the same batch is
+  `unknown`, no downgrade is applied at all — otherwise the `unknown` rule
+  (放行) would have turned a granted `critical` into an allow.
+- **Session roots reach the risk gate too**: `runner` pushes the merged
+  session-scoped `transactionRoots` into the policy, closing the same
+  containment/risk divergence at session level.
+- **Fail-closed at the feature boundary**: a malformed `TrustedWriteContext`
+  thrown from a custom caller falls back to the undowngraded decision instead of
+  letting the guard's exception path grade it `medium`.
+- **Default unchanged**: without `transactionRoots` nothing moves; `/etc`
+  writes remain `critical` and 3-strike still applies (regression-locked).
+- **`pathDenylist` wins** over any grant; segment-boundary matching so
+  `/etc/nginx` never covers `/etc/nginx-evil` or `/etc/passwd`.
+- **Self-healing guidance (new `RiskFactor.guidance`)**: a blocked protected
+  write now tells the model to use `file_write`/`file_edit` (undo-logged,
+  grantable) and that shell redirection needs `shellJournal` — previously
+  `suggestDegradation().alternative` was computed but never consumed, leaving
+  agents to guess a channel and burn strikes. Guidance is placed first so the
+  240-char feedback clip cannot truncate it.
+- **Audit gap closed**: `OpsAuditedFileEffects` previously skipped *any* write
+  inside the effect roots, so an authorized `/etc` write left no trace. It now
+  records `ops.system_path.write` with `{insideRoots:true, authorized:true}`
+  for protected paths — same event vocabulary, no new event name to learn.
+- **Symmetry fix**: `DefaultToolCallRiskPolicy.assess()` now projects
+  `path`/`pathOp`/`guidance` — without it the downgrade and the guidance
+  vanished at the policy boundary.
+- **Adjacent bug found and fixed**: `classifyPath` was called without `cwd`
+  for file tools, so a relative path under `/etc` graded `safe`; the
+  structured path is now the normalized absolute path (same source as
+  classification).
+
+Found during implementation, **reported not fixed** (out of scope, tracked in
+`arch/trusted-write-roots.md` §8): `sed -i`/`awk`/`perl -i` are absent from
+`WRITE_COMMANDS`, so an in-place edit of a protected path grades `unknown`,
+produces no violation, and **executes** — a pre-existing bypass wider than the
+problem this change addresses.
+
+Spec: `arch/trusted-write-roots.md`. Tests: `tests/trusted-write-roots.test.ts`
+(21 cases). Docs: `docs/process-isolation{,.zh}.md` §6c.
+
+---
+
 ## v0.137.13 (2026-12-04)
 
 ### feat(engine): classify run failures by source boundary — model-layer vs engine-side

@@ -452,6 +452,23 @@ DELETE /api/v1/sessions/:id/effect-roots?path=...
 
 `allowRoots` at run time = `agent.workspace` + `effectPolicy.transactionRoots` + `session.temporaryRoots`.
 
+### 6c. Trusted write roots (protected-path writes)
+
+`effectPolicy.transactionRoots` has a **second meaning** beyond containability: a
+write/delete whose target is a protected system path (e.g. `/etc/**`, `/usr/**`)
+and **falls inside a declared transaction root** is graded `medium` (warn +
+execute) instead of `critical` (block) — *if and only if* the channel keeps a
+reversible record (file tools go through the undo log; `shell` requires
+`shellJournal: snapshot`).
+
+- **Default is unchanged**: without `transactionRoots`, protected writes stay
+  `critical` and trip the 3-strike breaker.
+- `pathDenylist` always wins: a denied path is not upgradable by a grant.
+- Every downgrade is audited (`security.authorized_write`) with the matched
+  grant and before/after levels.
+
+Rationale and give-ups: `arch/trusted-write-roots.md`.
+
 ---
 
 ## 7. What we do not claim

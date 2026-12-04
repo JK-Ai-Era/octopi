@@ -34,6 +34,8 @@ import {
   startsWithPathPrefix,
 } from './temp-path.js';
 import { resolveToolCapabilities } from '../../extension/execution-environment/tool-capabilities.js';
+import { expandHomePath } from '../../../paths.js';
+import { matchesDenyPattern } from '../../shared/paths/glob.js';
 
 // ── 路径分类 ──
 
@@ -292,11 +294,161 @@ export function evaluateRisk(
   context?: {
     cwd?: string;
     recentToolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>;
+    /** 受信写根上下文（规格 arch/trusted-write-roots.md）；缺省 = 不降级 */
+    trustedWrite?: TrustedWriteContext;
+  },
+): RiskDecision {
+  const decision = evaluateRiskInner(call, context);
+  // 特性边界 fail-closed（评审 #7）：库调用方可能手搓 TrustedWriteContext 传入
+  // 非字符串条目，匹配时抛 TypeError；guard 对 assess 抛异常的处理是「写类调用记
+  // medium violation」→ warn → 执行，等于异常反而放行。这里守住，异常一律不降级。
+  try {
+    return applyTrustedWriteRoots(decision, context?.trustedWrite, context?.cwd, call.name);
+  } catch {
+    return decision;
+  }
+}
+
+/**
+ * 真正经 `ToolFileEffects` 记录、因此写入可逆的文件工具。
+ *
+ * 判据不是 `toolKind === 'file-write'`（那会把 git_restore / git_commit 也算进来，
+ * 而它们由 git 管、不经 TurnFileUndoLog，降级后无法撤销——评审 #3）。
+ * 清单来源逐一核对：
+ * - file_write → `effects.writeFile`（builtin.ts:973）
+ * - file_edit → `effects.writeFile`（file-edit.ts:186）
+ * - file_delete → `effects.recordDelete`（builtin.ts:1066）
+ * - file_rename / file_copy → `requireEffects()` + `recordRename`/`recordOverwrite`
+ *   （file-ops.ts:204/295/302）
+ * 不在清单者（file_mkdir/file_rmdir 目录操作、git_* 由 git 管）→ 不降级。
+ */
+const REVERSIBLE_FILE_TOOLS: ReadonlySet<string> = new Set([
+  'file_write',
+  'file_edit',
+  // file_delete / file_rmdir / file_rename.from 由硬边界先拦（default-security-guard.ts:467），
+  // 本层降级对它们无效；列出会误导「删也能降级」。见规格 §7 give-up。
+  // file_rename / file_copy 不在此列（评审 #3）：目录 rename 不记账（file-ops.ts:197）。
+]);
+
+/**
+ * shell 里**不可**降级的工具：priv_exec 属 shell kind，但其 handler 没有
+ * 快照/记账（评审 #3），shellJournal 覆盖不到它。
+ */
+const NON_JOURNALED_SHELL_TOOLS: ReadonlySet<string> = new Set(['priv_exec']);
+
+/**
+ * 受信写根降级（规格 §2.1 收口）。
+ *
+ * 只做一件事：把**已声明 grant 内、有可逆记录、且未被 denylist 显式拒绝**的
+ * protected 写/删因子从 critical 降为 medium。其余一律不动。
+ *
+ * 为何降 medium 而非 high：high→confirm 在无人值守下回退 block（见规格 §2.1）。
+ *
+ * @param decision - 原始风险决策
+ * @param ctx - 受信写根上下文
+ * @param cwd - 相对路径解析基准
+ * @returns 可能被降级的决策（入参不被修改）
+ */
+function applyTrustedWriteRoots(
+  decision: RiskDecision,
+  ctx: TrustedWriteContext | undefined,
+  cwd: string | undefined,
+  toolName: string,
+): RiskDecision {
+  // 无 grant → 零变化（默认不变是硬约束，规格 §2.2）
+  if (!ctx || !ctx.transactionRoots?.length) return decision;
+
+  // 按通道判可逆性：
+  // - shell：需 shellJournal（ctx.shellReversible），且 priv_exec 另判（无记账）
+  // - file：只认真正经 ToolFileEffects 且**目标不可能不可逆**的工具（评审 #3）
+  const reversible = classifyToolKind(toolName) === 'shell'
+    ? ctx.shellReversible === true && !NON_JOURNALED_SHELL_TOOLS.has(toolName)
+    : REVERSIBLE_FILE_TOOLS.has(toolName);
+  if (!reversible) return decision;
+
+  let changed = false;
+  const factors = decision.factors.map((factor) => {
+    if (factor.level !== 'critical') return factor;
+    if (!factor.path) return factor;              // 无结构化路径 → 不猜
+    if (factor.pathOp === 'read') return factor;  // 读不降级
+    if (isDenylisted(factor.path, ctx.pathDenylist, ctx.transactionRoots)) return factor; // denylist 优先
+    const grant = matchTrustedWriteRoot(factor.path, ctx.transactionRoots, cwd);
+    if (!grant) return factor;
+    changed = true;
+    return {
+      ...factor,
+      level: 'medium' as RiskLevel,
+      description: `${factor.description}（受信写根降级: ${grant}）`,
+      grant,
+      guidance: protectedWriteGuidance(factor.path),
+    };
+  });
+
+  if (!changed) return decision;
+
+  // 降级不得洗白 unknown（安全要害，评审 #4）：
+  // computeOverallRisk 的规则是「有 unknown 且 maxLevel < high → 整体 unknown」，
+  // 而 unknown 在 guard 侧不产生 violation → 放行。若 grant 把 critical 降为
+  // medium 后同批 unknown 胜出，等于「grant 把 critical 洗成放行」——比不降级更糟。
+  // 因此同批存在 unknown 因子时，保留原始 critical 判定（宁可拦，不洗白）。
+  const hasUnknownFactor = factors.some((f) => f.level === 'unknown');
+  if (hasUnknownFactor) return decision;  // 完全不降级（评审 #4：避免 level/factors/reason 互相矛盾）
+
+  // 重算整体等级：降级后不能残留 critical（否则等于没降）
+  const level = computeOverallRisk(factors);
+  return { ...decision, level, factors, reason: buildReason(level, factors) };
+}
+
+/**
+ * 目标是否被显式 denylist 拒绝（grant 不得翻案拒绝清单，规格 §3.2）。
+ *
+ * 语义与 `platform.ts` 的 `denyPath` 同源（评审 #2）：denylist 是**根相对 glob**
+ * （`validateDenyPattern` 拒绝前导 `/`、尾随 `/`、`.`/`..` 段），匹配走
+ * `matchesDenyPattern`（相对根 + 各级后缀 + 文件名）。因此候选集必须是
+ * 「各 allow root 的相对路径 + 绝对路径 + 文件名」，不是绝对前缀比较。
+ *
+ * @param target - 目标路径（已归一化为绝对路径）
+ * @param denylist - 根相对 glob 清单
+ * @param roots - 参考根（通常传 transactionRoots + workspace）
+ * @returns 命中任一拒绝模式即 true
+ */
+function isDenylisted(
+  target: string,
+  denylist: readonly string[] | undefined,
+  roots: readonly string[] | undefined,
+): boolean {
+  if (!denylist || denylist.length === 0) return false;
+  const abs = target.replace(/\\/g, '/');
+  const candidates: string[] = [];
+  for (const root of roots ?? []) {
+    const r = expandHomePath(root).replace(/\\/g, '/');
+    if (r && abs.startsWith(r.endsWith('/') ? r : `${r}/`)) {
+      candidates.push(abs.slice((r.endsWith('/') ? r : `${r}/`).length));
+    } else if (r && abs === r) {
+      candidates.push('');
+    }
+  }
+  candidates.push(abs);
+  return candidates.some((candidate) => matchesDenyPattern(candidate, denylist));
+}
+
+/**
+ * 原始风险评估（不含受信写根降级）。
+ *
+ * @param call - 工具调用
+ * @param context - 上下文（cwd / 近期调用）
+ * @returns 原始风险决策
+ */
+function evaluateRiskInner(
+  call: ToolCall,
+  context?: {
+    cwd?: string;
+    recentToolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>;
   },
 ): RiskDecision {
   // 只有 shell 类工具需要深度评估（capabilities 派生，含 priv_exec 等 exec 标签工具）
   if (classifyToolKind(call.name) !== 'shell') {
-    return evaluateNonShellTool(call);
+    return evaluateNonShellTool(call, context?.cwd);
   }
 
   const command = getCommandString(call);
@@ -370,7 +522,7 @@ export function evaluateShellCommand(
   const redirectTargets = getRedirectTargets(parsed);
   for (const target of redirectTargets) {
     const pathRisk = classifyPath(target, cwd);
-    const pathFactor = evaluatePathRisk(target, pathRisk);
+    const pathFactor = evaluatePathRisk(target, pathRisk, 'write', cwd);
     if (pathFactor) {
       factors.push(pathFactor);
     }
@@ -551,6 +703,12 @@ function evaluateSegment(seg: ParsedSegment, cwd?: string): RiskFactor[] {
         source: 'target',
         description: `删除 ${recursive ? '(递归) ' : ''}目标: ${target} (${pathRisk})`,
         level: evaluateDeleteRisk(pathRisk, recursive),
+        // 归一化后参与 grant/deny 匹配（评审 #1）：原始形态 `/etc/nginx/../ssh/x`
+        // 字面上以 `/etc/nginx/` 开头，会错误命中 grant；shell 没有 ① 路径约束兜底，
+        // 这里必须是唯一归一化来源，与 file 通道同一份 normalizePath
+        path: normalizePath(target, cwd),
+        pathOp: 'delete',
+        ...(pathRisk === 'protected' ? { guidance: protectedWriteGuidance(target) } : {}),
       });
     }
 
@@ -583,6 +741,10 @@ function evaluateSegment(seg: ParsedSegment, cwd?: string): RiskFactor[] {
         source: 'target',
         description: `写入 ${recursive ? '(递归) ' : ''}目标: ${target} (${pathRisk})`,
         level: evaluateDeleteRisk(pathRisk, recursive),
+        // 同删除分支：归一化后才参与 grant/deny 匹配（评审 #1）
+        path: normalizePath(target, cwd),
+        pathOp: 'write',
+        ...(pathRisk === 'protected' ? { guidance: protectedWriteGuidance(target) } : {}),
       });
     }
 
@@ -719,7 +881,12 @@ function evaluateDeleteRisk(pathRisk: PathRisk, recursive: boolean): RiskLevel {
   }
 }
 
-function evaluatePathRisk(path: string, pathRisk: PathRisk): RiskFactor | null {
+function evaluatePathRisk(
+  path: string,
+  pathRisk: PathRisk,
+  pathOp: 'write' | 'delete' | 'read' = 'write',
+  cwd?: string,
+): RiskFactor | null {
   if (pathRisk === 'safe') return null; // 安全路径不需要额外标记
 
   const levels: Record<PathRisk, RiskLevel> = {
@@ -733,6 +900,13 @@ function evaluatePathRisk(path: string, pathRisk: PathRisk): RiskFactor | null {
     source: 'target',
     description: `目标路径: ${path} (${pathRisk})`,
     level: levels[pathRisk],
+    // 结构化路径：受信写根只能对「写/删」降级（读不适用，见 trusted-write-roots §2.1）
+    // 必须存归一化绝对路径——原始 `/etc/nginx/../ssh/x` 会错误命中 grant（评审 #1）
+    path: normalizePath(path, cwd),
+    pathOp,
+    ...(pathRisk === 'protected' && pathOp !== 'read'
+      ? { guidance: protectedWriteGuidance(path) }
+      : {}),
   };
 }
 
@@ -1491,7 +1665,7 @@ export function detectDownloadPipeRawString(command: string): string | null {
 
 // ── 非 Shell 工具评估 ──
 
-export function evaluateNonShellTool(call: ToolCall): RiskDecision {
+export function evaluateNonShellTool(call: ToolCall, cwd?: string): RiskDecision {
   const kind = classifyToolKind(call.name);
 
   // 文件工具（读写分档：写保护路径 critical，读保护路径 medium——SEC-12 方向①
@@ -1515,7 +1689,12 @@ export function evaluateNonShellTool(call: ToolCall): RiskDecision {
       // 参数角色分档（M1）：file_copy 的 `from` 是读面（读保护路径 = high），
       // 不是写面；`to` 与 file_rename 的 `from`（删除面）才是写面。
       const labelIsWrite = isWrite && !(call.name === 'file_copy' && label === 'from');
-      const pathRisk = classifyPath(value);
+      // 传 cwd：相对路径必须解析后再分类（否则 cwd=/etc 下写 `nginx/x.conf`
+      // 会因「相对路径 = safe」漏判，见规格 §6.12）
+      const pathRisk = classifyPath(value, cwd);
+      // 结构化路径存**归一化后的绝对路径**：与 classifyPath 同一份归一化，
+      // 使受信写根的段边界判定与风险分类不会各算一套（单一来源）
+      const normalized = normalizePath(value, cwd);
       if (pathRisk === 'protected') {
         // 写系统路径 = 不可逆损坏（critical）；读/列目录 = 仅记录（medium，
         // SEC-12 方向①拍板与 shell 读统一；方向②升档方案未采纳）
@@ -1523,6 +1702,10 @@ export function evaluateNonShellTool(call: ToolCall): RiskDecision {
           source: 'target',
           description: `${labelIsWrite ? '写入' : '读取'}保护路径: ${value} (${label})${labelIsWrite ? '' : '（仅记录）'}`,
           level: labelIsWrite ? 'critical' : 'medium',
+          // 受信写根判定的结构化输入（不可从 description 反解）
+          path: normalized,
+          pathOp: labelIsWrite ? 'write' : 'read',
+          ...(labelIsWrite ? { guidance: protectedWriteGuidance(value) } : {}),
         });
       } else if (pathRisk === 'sensitive') {
         factors.push({
@@ -1571,6 +1754,83 @@ export function evaluateNonShellTool(call: ToolCall): RiskDecision {
   return { level: 'low', factors: [], reason: '非 shell 工具' };
 }
 
+// ── 受信写根（trusted write roots） ──
+// 规格：arch/trusted-write-roots.md
+//
+// 为什么是 medium 不是 high：
+//   severityToAction（core/security-guard.ts）把 high 映射为 confirm，无人值守时
+//   confirmHighRiskDecision 返回 false → 回退 reject → block。评测/CI 等价于拒绝。
+//   medium → warn 才是不拦而执行的唯一档位。
+
+/**
+ * 受信写根判定所需的最小通道信息。
+ *
+ * `reversible` 必须由调用方**显式**声明，不得默认 true：
+ * medium 是直接放行，无可逆记录就是裸奔（规格 §2.2）。
+ *
+ * 注意：可逆性是**按通道**判定的——
+ * - file 工具（file_write/file_edit/…）经 ToolFileEffects→undo log，恒可逆；
+ * - shell 工具（重定向/sed -i/tee）仅在 shellJournal 开启时可逆。
+ * 因此评估器在降级时按 `pathOp` 所属的工具种类选择，不由调用方给一个全局布尔。
+ */
+export interface TrustedWriteContext {
+  /** 已声明的受信写根（effectPolicy.transactionRoots，绝对路径） */
+  transactionRoots?: readonly string[];
+  /** 显式拒绝面（denylist 优先于 grant，规格 §3.2） */
+  pathDenylist?: readonly string[];
+  /**
+   * shell 通道的写入是否已有可逆记录（shellJournal === 'snapshot'）。
+   * file 通道不看此项（其可逆性由 ToolFileEffects 保证）。
+   * 缺省 false：shell 写保护路径不降级。
+   */
+  shellReversible?: boolean;
+}
+
+/**
+ * 目标是否落在某个受信写根内（段边界，非子串）。
+ *
+ * @param target - 目标路径（绝对或相对）
+ * @param roots - 受信写根
+ * @param cwd - 相对路径解析基准
+ * @returns 命中的 root，未命中返回 null
+ */
+export function matchTrustedWriteRoot(
+  target: string,
+  roots: readonly string[] | undefined,
+  cwd?: string,
+): string | null {
+  if (!roots || roots.length === 0) return null;
+  const base = target.startsWith('~') || isAbsolutePath(target)
+    ? target
+    : resolve(cwd ?? '.', target);
+  const resolved = base.replace(/\\/g, '/');
+  for (const root of roots) {
+    // 只认「目标在 root 内」；startsWithPathPrefix 已做段边界，
+    // /etc/nginx 不会匹配 /etc/nginx-evil（规格 §6.4）
+    if (startsWithPathPrefix(resolved, expandHomePath(root))) return root;
+  }
+  return null;
+}
+
+/**
+ * protected 写/删被拦后给 LLM 的自愈提示（规格 §2.5）。
+ *
+ * 契约：description 守「类别级、不含调用方输入」，故路径与通道条件放这里。
+ *
+ * @param target - 目标路径
+ * @returns 操作指引文本
+ */
+export function protectedWriteGuidance(target: string): string {
+  // 必须短：run-agent 回传 LLM 的 description 有 240 字符上限（SECURITY_DESC_MAX_CHARS）。
+  // 只点名**真正受闸**的形态（评审 #8）：`sed -i` / `dd of=` 等不在 WRITE_COMMANDS，
+  // 判 unknown 直接放行，从未被识别——不能对模型声称"需要 shellJournal"。
+  return (
+    `该路径是系统保护区。改用 file_write / file_edit（经 undo log，grant 内可放行）；` +
+    `shell 重定向 > / tee / cp / mv / truncate 需 shellJournal 开启才可放行。` +
+    `未授权则该目录需在 effectPolicy.transactionRoots 声明（目标: ${target}）。`
+  );
+}
+
 // ── 整体风险计算 ──
 
 const RISK_ORDER: Record<RiskLevel, number> = {
@@ -1608,10 +1868,16 @@ function computeOverallRisk(factors: RiskFactor[]): RiskLevel {
 function buildReason(level: RiskLevel, factors: RiskFactor[]): string {
   if (factors.length === 0) return '无风险因素';
 
+  // 受信写根自愈提示（规格 §2.5）：**置于最前**——被拦回传 LLM 的 description 有
+  // 240 字符截断上限（run-agent SECURITY_DESC_MAX_CHARS），放后面会被截掉，
+  // 而这条提示正是 nginx 类任务不再盲撞的关键。
+  const guidance = factors.map(f => f.guidance).filter((g): g is string => typeof g === 'string');
+  const lead = guidance.length > 0 ? `【操作指引】${guidance.join(' / ')}\n` : '';
+
   const descriptions = factors.map(f => f.description);
   const prefix = level === 'unknown' ? '存在未知风险因素' : `风险等级: ${level}`;
 
-  return `${prefix} — ${descriptions.join('; ')}`;
+  return `${lead}${prefix} — ${descriptions.join('; ')}`;
 }
 
 // ── 工具分类 ──

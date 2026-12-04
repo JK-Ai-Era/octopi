@@ -1568,6 +1568,30 @@ export class SessionAwareRunner {
         this.effectPathDenylist = eff.pathDenylist;
         this.effectChannel = eff.effects;
         this.effectAllowRoots = mergeTransactionRoots(eff.allowRoots, sessionExtraRoots);
+        // 受信写根与 ① 同源同步（评审 #6）：session 临时 roots 也必须进 ②，
+        // 否则「session 声明 root → ① 放行、② 仍 critical」的矛盾在 session 级重演。
+        {
+          // 结构化 duck-typing：Core 的 SecurityGuard 接口不承诺该方法，
+          // 只有 engine 默认实现（及愿意支持受信写根的自定义实现）提供。
+          const security = this.harness.security as
+            | { getToolCallRiskPolicy?: () => unknown }
+            | undefined;
+          const policy = security?.getToolCallRiskPolicy?.() as
+            | { setTrustedWrite?: (ctx: unknown) => void }
+            | undefined;
+          if (policy && typeof policy.setTrustedWrite === 'function') {
+            const roots = mergeTransactionRoots(eff.transactionRoots ?? [], sessionExtraRoots);
+            policy.setTrustedWrite(
+              roots.length > 0
+                ? {
+                    transactionRoots: roots,
+                    pathDenylist: eff.pathDenylist,
+                    shellReversible: eff.shellJournal === 'snapshot',
+                  }
+                : undefined,
+            );
+          }
+        }
         this.effectMode = eff.mode;
         this.effectCommitManual = eff.commit === 'manual';
         this.effectProcessLimits = eff.processLimits;

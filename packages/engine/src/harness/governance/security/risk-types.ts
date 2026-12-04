@@ -66,10 +66,28 @@ export type RiskLevel = 'low' | 'medium' | 'high' | 'critical' | 'unknown';
 export interface RiskFactor {
   /** 风险来源 */
   source: 'operation' | 'target' | 'method' | 'combination';
-  /** 描述 */
+  /** 描述（类别级；不含调用方输入的自定义文本，防被工具参数放大） */
   description: string;
   /** 贡献的风险等级 */
   level: RiskLevel;
+  /**
+   * 结构化的目标路径（受信写根判定用）。
+   * 只由评估器从工具参数提取后写入，不从 description 反解（反解脆弱且易被伪造）。
+   */
+  path?: string;
+  /** 该路径的操作面：写/删可被受信写根降级；读不适用（读本来就 medium 仅记录） */
+  pathOp?: 'write' | 'delete' | 'read';
+  /**
+   * 操作指引（面向 LLM 的自愈提示）：被拦后该换哪个工具/通道、需要什么前提。
+   * 与 description 分开承载——description 守「类别级、不含调用方输入」契约，
+   * guidance 可含目标路径与通道条件（arch/trusted-write-roots.md §2.5）。
+   */
+  guidance?: string;
+  /**
+   * 命中并触发降级的受信写根（审计用；结构化而非从 description 反解）。
+   * 仅当该因子因 grant 从 critical 降为 medium 时存在。
+   */
+  grant?: string;
 }
 
 // ── 安全替代方案 ──

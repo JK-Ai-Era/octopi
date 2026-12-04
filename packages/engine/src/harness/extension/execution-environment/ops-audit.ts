@@ -23,6 +23,7 @@ import { dirname } from 'node:path';
 import type { ToolFileEffects } from '@octopi-agent/core/types/tools.js';
 
 import { isPathUnderRoots } from '../../shared/paths/index.js';
+import { isProtectedPath } from '../../governance/security/risk-evaluator.js';
 
 /** 审计事件词表（§7） */
 export type OpsAuditEvent =
@@ -377,12 +378,39 @@ export class OpsAuditedFileEffects implements ToolFileEffects {
     // 经 fileEffects 写口的写入本身是 undo 账在管（before/after 都在 TurnFileUndoLog，
     // 含 root 外路径）——本账目只是「越权写告警」的可见层，不虚报可逆性
     const outside = [path, fromPath].filter((p): p is string => p !== undefined && !this.underRoots(p));
-    if (outside.length === 0) return;
+    if (outside.length === 0) {
+      // 受信写根场景（arch/trusted-write-roots.md §2.4）：protected 路径的写**即使在
+      // 效应 root 内**也必须留痕——降级为 medium 后 guard 不再产生 violation，
+      // 若这里也跳过，grant 内写系统配置就是完全静默的。
+      this.noteAuthorizedSystemWrite(op, path);
+      return;
+    }
     this.record('ops.system_path.write', {
       op,
       path,
       ...(fromPath !== undefined ? { fromPath } : {}),
       outsideRoots: outside,
+    });
+    this.noteAuthorizedSystemWrite(op, path);
+  }
+
+  /**
+   * protected 系统路径写入的审计（受信写根降级的可见层）。
+   *
+   * 只在路径命中保护清单时记一条 `ops.system_path.write`（`insideRoots: true`），
+   * 与越权写共用事件名——审计消费者不需要为「授权后仍写系统路径」再学一个新词。
+   *
+   * @param op - 操作名（writeFile/recordOverwrite/…）
+   * @param path - 目标路径
+   */
+  private noteAuthorizedSystemWrite(op: string, path: string): void {
+    if (!this.underRoots(path)) return; // 越权写已在上面记过，不重复
+    if (!isProtectedPath(path)) return;
+    this.record('ops.system_path.write', {
+      op,
+      path,
+      insideRoots: true,
+      authorized: true,
     });
   }
 

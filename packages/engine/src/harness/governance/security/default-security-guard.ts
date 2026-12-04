@@ -551,6 +551,29 @@ export class DefaultSecurityGuard {
         description: decision.reason,
       });
 
+      // 受信写根降级审计（规格 §2.4 / 评审 #5）：medium 档是「不可拦截的授权」，
+      // 必须留可追溯账——记哪个 grant 把哪个路径从 critical 降到了 medium。
+      // 不进 LLM 历史（只进事件总线）；与 ops 账分离（这里是决策点，ops 账记执行）。
+      const granted = decision.factors.filter(
+        (f) => f.grant !== undefined && f.path !== undefined,
+      );
+      if (granted.length > 0) {
+        this.emitRunEvent({
+          type: 'security.authorized_write',
+          timestamp: Date.now(),
+          data: {
+            tool: call.name,
+            targets: granted.map((f) => ({
+              path: f.path,
+              pathOp: f.pathOp,
+              grant: f.grant,
+              levelBefore: 'critical',
+              levelAfter: f.level,
+            })),
+          },
+        });
+      }
+
       this.emitRunEvent({
         type: AgentEvents.INJECTION_DETECTED,
         timestamp: Date.now(),

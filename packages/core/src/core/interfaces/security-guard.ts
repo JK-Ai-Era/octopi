@@ -71,7 +71,26 @@ export interface ToolCallRiskPolicy {
     },
   ): {
     level: 'low' | 'medium' | 'high' | 'critical' | 'unknown';
-    factors: Array<{ source: string; description: string; level: string }>;
+    /**
+     * 风险因子。
+     *
+     * `path` / `pathOp` / `guidance` / `grant` 由 engine 默认策略填充，供宿主与
+     * security-guard 做结构化判定与审计（不从 description 反解）。默认实现之外
+     * 的自定义策略可以不带这些字段。
+     */
+    factors: Array<{
+      source: string;
+      description: string;
+      level: string;
+      /** 归一化后的绝对目标路径（受信写根判定用） */
+      path?: string;
+      /** 该路径的操作面：写/删可被受信写根降级；读不适用 */
+      pathOp?: 'write' | 'delete' | 'read';
+      /** 面向 LLM 的自愈提示（该换哪个通道） */
+      guidance?: string;
+      /** 命中并触发降级的受信写根（仅降级时存在，审计用） */
+      grant?: string;
+    }>;
     alternative?: { description: string; command?: string; steps?: string[] };
     reason: string;
     /** 强不确定（解析结构性不确定等）：需安全智能体过目，与等级正交（不改变拦截行为） */

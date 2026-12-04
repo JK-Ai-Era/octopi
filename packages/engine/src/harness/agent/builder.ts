@@ -1277,6 +1277,50 @@ export class AgentBuilder {
     return this;
   }
 
+  /**
+   * 解析受信写根上下文（规格 arch/trusted-write-roots.md）。
+   *
+   * 只读**配置级** `effectPolicy.transactionRoots`；session 级临时 root 在 run 期间
+   * 由 runner 解析（build 时无 sessionId），两处同用 `resolveEffectiveEffectPolicy`，
+   * 语义单源。
+   *
+   * @returns 受信写根上下文；未声明 transactionRoots 时 undefined（零变化）
+   */
+  private async resolveTrustedWriteContext(): Promise<
+    import('../governance/security/risk-evaluator.js').TrustedWriteContext | undefined
+  > {
+    const merged = mergeEffectPolicy(this._runnerConfig?.effectPolicy, this._effectPolicy, {
+      agentStandalone: this._effectPolicyStandalone,
+    });
+    if (!merged?.transactionRoots?.length) return undefined;
+    try {
+      const { resolveEffectiveEffectPolicy } = await import(
+        '../extension/execution-environment/effect-policy.js'
+      );
+      // isolation 缺省：只取路径面配置（transactionRoots/pathDenylist/shellJournal），
+      // 不参与 jail 判定，也不触发 untrusted 准入（那是 runner 起点的职责）。
+      const eff = resolveEffectiveEffectPolicy(
+        merged,
+        this._workspace?.trim() ? this._workspace : this._runnerConfig?.agentWorkspace,
+      );
+      if (!eff.transactionRoots?.length) return undefined;
+      return {
+        transactionRoots: eff.transactionRoots,
+        pathDenylist: eff.pathDenylist,
+        shellReversible: eff.shellJournal === 'snapshot',
+      };
+    } catch (cause) {
+      // 解析失败 → 不降级（fail-closed）；真实错误由 runner 起点的同一次解析抛出，
+      // 此处只记录，绝不把失败当放行。
+      console.warn(
+        `[AgentBuilder] 受信写根解析失败，protected 写仍按 critical 拦截: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+      );
+      return undefined;
+    }
+  }
+
   /** P4：宿主 confirmEffect（host-gate） */
   confirmEffect(fn: import('../extension/execution-environment/effect-policy.js').ConfirmEffect): this {
     this._confirmEffect = fn;
@@ -2185,12 +2229,15 @@ export class AgentBuilder {
     });
     // 风险策略永远接线（安全不可绕过）：未显式注入时用 workspace cwd 的默认实现
     if (security.setToolCallRiskPolicy) {
+      // 受信写根（规格 arch/trusted-write-roots.md）：仅当宿主显式声明
+      // effectPolicy.transactionRoots 时才降级 protected 写。默认 undefined = 零变化。
+      const trustedWrite = await this.resolveTrustedWriteContext();
       const riskPolicy = this._riskPolicy ?? new (await import('../governance/security/default-risk-policy.js')).DefaultToolCallRiskPolicy({
         cwd: this._workspace?.trim() ? this._workspace : undefined,
+        trustedWrite,
       });
       security.setToolCallRiskPolicy(riskPolicy);
     }
-    // 未注册工具硬边界：灌入工具面快照（空集 = 不校验，必须在 build 时接线）
     if (security.setRegisteredTools) {
       security.setRegisteredTools(
         new Set(this._toolBus.listForAgent(this._agentId ?? 'default').map((t) => t.definition.name)),
