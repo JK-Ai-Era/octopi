@@ -499,3 +499,63 @@ describe('受信写根 — 配置到判定的完整链路（不触碰真实文�
     expect(result.violations.some((v: { severity: string }) => v.severity === 'critical')).toBe(false);
   });
 });
+
+describe('受信写根 — high 档降级（v0.137.17，拍板 A）', () => {
+  const grant = { transactionRoots: ['/var', '/etc'], shellReversible: true };
+
+  it('36. grant 内递归 chown 的路径因子：元数据变更 → 不降级（不可回滚）', () => {
+    const d = evaluateRisk(SHELL('chown -R www-data:www-data /var/www/html'), {
+      cwd: '/app',
+      trustedWrite: grant,
+    });
+    // shellJournal 只记内容（path/hash/size），不记属主 → 拿内容可逆冒充元数据可逆就是审计说谎
+    expect(d.level).toBe('high');
+    expect(d.factors.some((f) => f.grant)).toBe(false);
+  });
+
+  it('37. grant 内普通 high 写（递归 cp）→ medium', () => {
+    const d = evaluateRisk(SHELL('cp -r /var/www/a /var/www/b'), {
+      cwd: '/app',
+      trustedWrite: grant,
+    });
+    expect(d.level).toBe('medium');
+    const f = d.factors.find((x) => x.grant);
+    expect(f?.levelBefore).toBe('high');
+    expect(f?.levelAfter).toBe('medium');
+  });
+
+  it('38. high 降级同样受 denylist 优先约束', () => {
+    const d = evaluateRisk(SHELL('cp -r /var/secret/a /var/secret/b'), {
+      cwd: '/app',
+      trustedWrite: { ...grant, pathDenylist: ['secret/**'] },
+    });
+    // denylist 命中 → 保留 high
+    expect(d.level).toBe('high');
+    expect(d.factors.some((f) => f.grant)).toBe(false);
+  });
+
+  it('39. critical 与 high 混合批次：unknown 存在时整体不降级（不得洗白）', () => {
+    const d = evaluateRisk(
+      SHELL('cp -r /var/www/a /var/www/b && frobnicate --unknown-flag'),
+      { cwd: '/app', trustedWrite: grant },
+    );
+    // 含未知命令 → 同批有 unknown，降级被完全抑制
+    const highPath = d.factors.find((f) => f.path?.startsWith('/var/www'));
+    expect(highPath?.grant).toBeUndefined();
+  });
+
+  it('40. 无 grant 时 high 行为完全不变（默认零变化）', () => {
+    const withTw = evaluateRisk(SHELL('cp -r /var/www/a /var/www/b'), { cwd: '/app', trustedWrite: grant });
+    const without = evaluateRisk(SHELL('cp -r /var/www/a /var/www/b'), { cwd: '/app' });
+    expect(without.level).toBe('high');
+    expect(withTw.level).toBe('medium');
+  });
+
+  it('41. 降级审计带 levelBefore/levelAfter（可回答从什么降到什么）', () => {
+    const d = evaluateRisk(SHELL('cp -r /var/www/a /var/www/b'), { cwd: '/app', trustedWrite: grant });
+    const f = d.factors.find((x) => x.grant)!;
+    expect(f.levelBefore).toBe('high');
+    expect(f.levelAfter).toBe('medium');
+    expect(f.grant).toBe('/var');
+  });
+});

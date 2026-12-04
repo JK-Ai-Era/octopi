@@ -90,6 +90,10 @@ export interface ToolCallRiskPolicy {
       guidance?: string;
       /** 命中并触发降级的受信写根（仅降级时存在，审计用） */
       grant?: string;
+      /** 降级前等级（仅降级时存在） */
+      levelBefore?: string;
+      /** 降级后等级（仅降级时存在） */
+      levelAfter?: string;
     }>;
     alternative?: { description: string; command?: string; steps?: string[] };
     reason: string;

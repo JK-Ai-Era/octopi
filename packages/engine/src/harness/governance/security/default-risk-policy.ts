@@ -114,8 +114,9 @@ export class DefaultToolCallRiskPolicy implements ToolCallRiskPolicy {
 
     return {
       level: decision.level,
-      // 投影必须带 path/pathOp/guidance：漏投影会让降级与自愈提示在 policy 层丢失
-      // （规格 §8.1 对称性陷阱）
+      // 投影必须带 path/pathOp/guidance/grant/levelBefore/levelAfter：漏投影会让
+      // 降级事实与自愈提示在 policy 层丢失——审计事件读到 grant 恒为 undefined，
+      // 事后无法回答「这次写是被谁授权的」（规格 §2.4 / §8.1 对称性陷阱）。
       factors: decision.factors.map(f => ({
         source: f.source,
         description: f.description,
@@ -123,6 +124,9 @@ export class DefaultToolCallRiskPolicy implements ToolCallRiskPolicy {
         ...(f.path !== undefined ? { path: f.path } : {}),
         ...(f.pathOp !== undefined ? { pathOp: f.pathOp } : {}),
         ...(f.guidance !== undefined ? { guidance: f.guidance } : {}),
+        ...(f.grant !== undefined ? { grant: f.grant } : {}),
+        ...(f.levelBefore !== undefined ? { levelBefore: f.levelBefore } : {}),
+        ...(f.levelAfter !== undefined ? { levelAfter: f.levelAfter } : {}),
       })),
       alternative,
       reason: decision.reason,

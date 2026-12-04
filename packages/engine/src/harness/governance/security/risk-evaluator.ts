@@ -537,20 +537,38 @@ function applyTrustedWriteRoots(
     : REVERSIBLE_FILE_TOOLS.has(toolName);
   if (!reversible) return decision;
 
+  // 元数据变更（chown/chmod/chgrp）在**独立因子**里标记（`写入操作: chown`，level 低），
+  // 因此必须先扫全批：命令含元数据变更时，内容因子也不得降级——shellJournal
+  // 只记内容，属主/权限位的变更没有可回滚记录（拿内容可逆冒充元数据可逆=说谎）。
+  const batchMutatesMetadata = decision.factors.some(isMetadataMutation);
+
   let changed = false;
   const factors = decision.factors.map((factor) => {
-    if (factor.level !== 'critical') return factor;
+    // v0.137.17（大哥 2026-12-05 拍板 A）：降级面从「仅 critical」扩到
+    // 「critical + high」。理由：high 走 confirm，无人值守下 fail-closed 回退
+    // block——等于拒绝，与不授权无差别；真实运维任务（chown -R、递归改权）
+    // 大量落 high，只在 critical 降级会让 grant 形同虚设。
+    //
+    // 但「可逆」仍是硬前提，且**按因子语义收窄**：shellJournal 快照只记
+    // 内容（path/hash/size，见 shell-journal.ts ShellInventoryEntry），**不记
+    // 属主与权限位**。因此同一命令含 chown/chmod/chgrp 时，其路径因子不降级。
+    if (factor.level !== 'critical' && factor.level !== 'high') return factor;
     if (!factor.path) return factor;              // 无结构化路径 → 不猜
     if (factor.pathOp === 'read') return factor;  // 读不降级
+    if (isMetadataMutation(factor)) return factor; // 该因子本身是元数据操作
+    if (batchMutatesMetadata) return factor;       // 同批含元数据变更 → 整体不降
     if (isDenylisted(factor.path, ctx.pathDenylist, ctx.transactionRoots)) return factor; // denylist 优先
     const grant = matchTrustedWriteRoot(factor.path, ctx.transactionRoots, cwd);
     if (!grant) return factor;
     changed = true;
+    const levelBefore = factor.level;
     return {
       ...factor,
       level: 'medium' as RiskLevel,
       description: `${factor.description}（受信写根降级: ${grant}）`,
       grant,
+      levelBefore,
+      levelAfter: 'medium' as RiskLevel,
       guidance: protectedWriteGuidance(factor.path),
     };
   });
@@ -561,13 +579,31 @@ function applyTrustedWriteRoots(
   // computeOverallRisk 的规则是「有 unknown 且 maxLevel < high → 整体 unknown」，
   // 而 unknown 在 guard 侧不产生 violation → 放行。若 grant 把 critical 降为
   // medium 后同批 unknown 胜出，等于「grant 把 critical 洗成放行」——比不降级更糟。
-  // 因此同批存在 unknown 因子时，保留原始 critical 判定（宁可拦，不洗白）。
+  // 因此同批存在 unknown 因子时，保留原始判定（宁可拦，不洗白）。
   const hasUnknownFactor = factors.some((f) => f.level === 'unknown');
   if (hasUnknownFactor) return decision;  // 完全不降级（评审 #4：避免 level/factors/reason 互相矛盾）
 
-  // 重算整体等级：降级后不能残留 critical（否则等于没降）
+  // 重算整体等级：降级后不能残留 critical/high（否则等于没降）
   const level = computeOverallRisk(factors);
   return { ...decision, level, factors, reason: buildReason(level, factors) };
+}
+
+/**
+ * 该因子是否属于**元数据变更**（属主 / 权限位），不是内容写。
+ *
+ * 为什么必须单独判：shellJournal 的快照只记内容（`path`/`hash`/`size`，
+ * 见 `shell-journal.ts` 的 `ShellInventoryEntry`），**不记属主与权限位**。
+ * 因此 `chown -R` / `chmod -R` 即使落在 grant 内也**没有可回滚记录**——
+ * 拿「内容可逆」冒充「元数据可逆」就是审计说谎。
+ *
+ * 识别靠因子描述里的操作词（`写入操作: chown` / `写入操作: chmod`），
+ * 这是 evaluator 自身产出的稳定标签，不是调用方输入。
+ *
+ * @param factor - 待判定的风险因子
+ * @returns 属主/权限变更则为 true（不得因 grant 降级）
+ */
+function isMetadataMutation(factor: { description: string }): boolean {
+  return /写入操作:\s*(chown|chmod|chgrp)\b/.test(factor.description);
 }
 
 /**

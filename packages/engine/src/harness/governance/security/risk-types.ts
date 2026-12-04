@@ -85,9 +85,13 @@ export interface RiskFactor {
   guidance?: string;
   /**
    * 命中并触发降级的受信写根（审计用；结构化而非从 description 反解）。
-   * 仅当该因子因 grant 从 critical 降为 medium 时存在。
+   * 仅当该因子因 grant 被降级为 medium 时存在。
    */
   grant?: string;
+  /** 降级前的等级（仅 grant 降级时存在；审计要能回答「从什么降到什么」） */
+  levelBefore?: RiskLevel;
+  /** 降级后的等级（目前恒为 medium；显式存以防未来多档降级） */
+  levelAfter?: RiskLevel;
 }
 
 // ── 安全替代方案 ──

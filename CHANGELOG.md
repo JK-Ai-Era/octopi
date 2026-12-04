@@ -6,6 +6,59 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.17 (2026-12-05)
+
+### feat(security): the grant now covers `high` too — but not metadata changes
+
+`transactionRoots` only downgraded `critical`. A live eval run showed why that
+is not enough: the nginx task's `chown -R www-data /var/www/html` graded `high`
+(`normal` path + recursive), went to `confirm`, and failed closed to `block`
+because nothing was there to confirm. The grant had been declared for `/var`
+and still the run was denied — the same shape of contradiction the grant exists
+to remove, one tier down.
+
+The downgrade surface is now `critical` **and** `high` → `medium` (warn +
+execute + record), inside the declared roots. Rationale recorded from the
+decision: `high → confirm` under unattended execution is indistinguishable from
+denial, so leaving `high` outside the grant makes a declared root unusable for
+exactly the operations ops agents perform (recursive copies, ownership fixes).
+
+Reversibility stays a hard precondition, and it is refined per factor rather
+than per command: `chown` / `chmod` / `chgrp` also carry `high` factors inside a
+grant, but the shell journal snapshots **content only** (`path` / `hash` /
+`size` in `ShellInventoryEntry`) and does not record ownership or mode bits.
+Downgrading those would be claiming a rollback capability that does not exist,
+so any batch containing a metadata mutation is left undowgraded — a conservative
+carve-out rather than a silent gap.
+
+Two projection fixes were found under way, both the same failure class that
+already bit this feature once:
+- `grant`, `levelBefore` and `levelAfter` were not projected by
+  `DefaultToolCallRiskPolicy`, so `security.authorized_write` read
+  `grant: undefined` even when a downgrade had happened. Audit now answers
+  "authorized by which root, from which level".
+- The metadata check has to scan the whole factor batch: `chown` is reported as
+  its **own** low-level operation factor (`写入操作: chown`), so a per-factor
+  check let the sibling path factor through.
+
+Also confirmed by running the real eval (not just unit tests): with the grant
+declared, `file_edit` and `file_write` into `/etc/nginx/**` all execute, and
+`ops.system_path.write {insideRoots: true, authorized: true}` is written to the
+audit ledger. The earlier `nginx-request-logging` trial scored 1.0 but by a
+different route (`python3 <<EOF` heredoc writes, which the shell parser does
+not classify) — worth noting as its own gap: interpreter payloads are not
+inspected.
+
+Known give-ups (unchanged, now stated precisely):
+- `chown` / `chmod` inside a grant stay `high` — the journal cannot undo them.
+- `file_delete` on a protected path stays blocked at the hard boundary (spec §7).
+
+Tests: 6 new cases (36–41) — metadata carve-out, `high` downgrade, denylist
+precedence over `high`, unknown suppression, default-zero-change, and audit
+fields. Full suite 6514 passed / 0 failed.
+
+---
+
 ## v0.137.16 (2026-12-05)
 
 ### feat(security): breaker window — 3 blocks within the last 10 tool calls, not 3 per run
