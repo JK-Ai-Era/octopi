@@ -6,8 +6,8 @@
  * 不 mock 项目内部模块交互，跑的是 buildFromConfigFile → runner.handle 全链。
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
-import { writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
+import { writeFileSync, mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -141,6 +141,7 @@ describe('octopi run · exit code contract', () => {
       MODEL: 2,
       TIMEOUT: 3,
       FATAL: 4,
+      STOPPED: 5,
     });
   });
 });
@@ -253,6 +254,107 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
     }
   }, 60_000);
 
+  test('session transcript persists to OCTOPI_HOME/sessions as jsonl (read back)', async () => {
+    // 会话落盘回归锁（headless 曾落 InMemory 缺省：sessions/ 只有空 undo 目录，
+    // run 轨迹整段不落盘）。断言认磁盘事实 + 回读内容（F1 教训：不认 save 痕迹）。
+    const mock = await startSseMock('hello from mock');
+    try {
+      const configPath = join(tempDir, 'octopi.json');
+      writeFileSync(configPath, JSON.stringify({
+        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        models: {
+          providers: {
+            mock: {
+              baseUrl: mock.url,
+              apiKey: 'test-key',
+              api: 'openai-completions',
+              models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            },
+          },
+        },
+      }, null, 2));
+
+      const code = await runCommand(
+        makeArgs(['run', 'persist this', '-c', configPath, '--session', 'persist-check-1']),
+      );
+      expect(code).toBe(RUN_EXIT_CODES.OK);
+      const jsonlPath = join(tempDir, 'sessions', 'persist-check-1.jsonl');
+      expect(existsSync(jsonlPath)).toBe(true);
+      const transcript = readFileSync(jsonlPath, 'utf8');
+      expect(transcript).toContain('persist this'); // user 消息
+      expect(transcript).toContain('hello from mock'); // assistant 回复
+    } finally {
+      await mock.close();
+    }
+  }, 60_000);
+
+  test('engine-initiated stop (budget hard limit) exits 5 with stopReason and runStopped credential', async () => {
+    // 退出码 5 回归锁：预算硬上限 → loop should_stop + policy_stopped。
+    // 此前 should_stop 走默认 0，把「没做完」记成正常完成（评测熔断 run 就这么被放行的）。
+    // mock 每轮都发工具调用（无限工具流）：任何小预算必然触顶，不依赖计数语义；
+    // 每轮 purpose 不同：防 run guard「连续相同调用」监督器（behavior_stopped）抢先停。
+    let callSeq = 0;
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        callSeq += 1;
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        // 首段流式正文（刻意无换行收尾）+ 工具调用：摘要不得与流式文本粘连（评审 F1）
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `partial output ${callSeq}` } }] })}\n\n`);
+        const toolArgs = JSON.stringify({ purpose: `list task dir round ${callSeq}`, path: tempDir });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: `c${callSeq}`, type: 'function', function: { name: 'file_list', arguments: toolArgs } }] } }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    const writes: string[] = [];
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    try {
+      const configPath = join(tempDir, 'octopi.json');
+      writeFileSync(configPath, JSON.stringify({
+        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        budgetPolicy: { maxToolCalls: 1, onPolicyHit: 'stop' },
+        models: {
+          providers: {
+            mock: {
+              baseUrl: `http://127.0.0.1:${port}/v1`,
+              apiKey: 'test-key',
+              api: 'openai-completions',
+              models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            },
+          },
+        },
+      }, null, 2));
+
+      const code = await runCommand(
+        makeArgs(['run', 'loop tools', '-c', configPath, '--cwd', tempDir, '--session', 'stop-check-1', '--json']),
+      );
+      expect(code).toBe(RUN_EXIT_CODES.STOPPED);
+      // --json 摘要随终态输出（含失败）：exitCode 真实、stopReason 与 engine.end 同源。
+      // 断言按**合并流**取最后一行（评审 F1）：摘要必须独占一行——粘连的 partial
+      // 文本会让 JSON.parse 炸，逐 write 捕获看不出粘连。
+      const out = writes.join('');
+      expect(out).toContain('partial output 1'); // 流式正文确实到过 stdout（粘连场景成立）
+      const lastLine = out.trimEnd().split('\n').pop() ?? '';
+      const summary = JSON.parse(lastLine) as { exitCode: number; stopReason?: string };
+      expect(summary.exitCode).toBe(RUN_EXIT_CODES.STOPPED);
+      expect(summary.stopReason).toBe('policy_stopped');
+      // runStopped 凭证落盘（停止留痕）：评测取证与会话审计都靠这条
+      const transcript = readFileSync(join(tempDir, 'sessions', 'stop-check-1.jsonl'), 'utf8');
+      expect(transcript).toContain('"source":"runStopped"');
+      expect(transcript).toContain('"stopReason":"policy_stopped"');
+    } finally {
+      spy.mockRestore();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  }, 60_000);
+
   test('unknown agent id exits with SETUP and lists available agents', async () => {
     const mock = await startSseMock('unused');
     try {
@@ -279,9 +381,43 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
     }
   });
 
+  test('explicit --session refuses an existing session (single-shot, no resume)', async () => {
+    // 单发语义锁（评审 F3）：--session 是可复现 id，不是续聊开关（--resume 属 chat 域，
+    // arch §4）。撞已有会话拒绝退出 1——续聊会污染复现性，覆盖会毁掉既有转录。
+    const mock = await startSseMock('hello from mock');
+    try {
+      const configPath = join(tempDir, 'octopi.json');
+      writeFileSync(configPath, JSON.stringify({
+        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        models: {
+          providers: {
+            mock: {
+              baseUrl: mock.url,
+              apiKey: 'test-key',
+              api: 'openai-completions',
+              models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            },
+          },
+        },
+      }, null, 2));
+
+      const first = await runCommand(makeArgs(['run', 'first', '-c', configPath, '--session', 'reuse-check-1']));
+      expect(first).toBe(RUN_EXIT_CODES.OK);
+      const second = await runCommand(makeArgs(['run', 'second', '-c', configPath, '--session', 'reuse-check-1']));
+      expect(second).toBe(RUN_EXIT_CODES.SETUP);
+    } finally {
+      await mock.close();
+    }
+  }, 60_000);
+
   test('provider auth failure surfaces as MODEL exit code path', async () => {
     // 401 端点：provider 抛错 → run 级 error → 退出码 2（模型层失败）
     const mock = await startSseMock('unused', { status: 401 });
+    const writes: string[] = [];
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    });
     try {
       const configPath = join(tempDir, 'octopi.json');
       writeFileSync(configPath, JSON.stringify({
@@ -298,11 +434,20 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
         },
       }, null, 2));
 
-      const args = makeArgs(['run', 'hi', '-c', configPath]);
+      const args = makeArgs(['run', 'hi', '-c', configPath, '--json']);
       const code = await runCommand(args);
       // 引擎对鉴权错的重试面可能把它变成 error 事件或异常——都属 MODEL 层失败
       expect([RUN_EXIT_CODES.MODEL, RUN_EXIT_CODES.SETUP]).toContain(code);
+      if (code === RUN_EXIT_CODES.MODEL) {
+        // 失败终态同样有摘要行（评审 F8b）：独占一行、exitCode 真实；
+        // 无停止闸门就不带 stopReason（F6：不造第五种形状）
+        const lastLine = writes.join('').trimEnd().split('\n').pop() ?? '';
+        const summary = JSON.parse(lastLine) as { exitCode: number; stopReason?: string };
+        expect(summary.exitCode).toBe(RUN_EXIT_CODES.MODEL);
+        expect(summary.stopReason).toBeUndefined();
+      }
     } finally {
+      spy.mockRestore();
       await mock.close();
     }
   }, 60_000);

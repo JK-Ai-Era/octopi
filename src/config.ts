@@ -156,12 +156,17 @@ function finalizeNormalizedConfig(validated: unknown): NormalizedHarnessConfig {
  * 快捷函数：从配置文件路径构建 Agent（IO 在根包，见 arch/npm-package-split.md §10.3）
  *
  * @param configPath - 配置文件路径；未指定时按 cwd → OCTOPI_HOME 查找
- * @param options - `config`：调用方已解析的配置（单次解析，避免重复告警与 TOCTOU 双配置）
+ * @param options - `config`：调用方已解析的配置（单次解析，避免重复告警与 TOCTOU 双配置）；
+ *   `store`：宿主注入的跨 agent 共享 SessionStore（本函数**不替你选**会话存储——
+ *   README 契约；缺省 = 各 builder 的 InMemorySessionStore）
  * @returns agentId → BuiltAgent
  */
 export async function buildFromConfigFile(
   configPath?: string,
-  options?: { config?: ReturnType<typeof loadConfig> },
+  options?: {
+    config?: ReturnType<typeof loadConfig>;
+    store?: import('@octopi-agent/engine/harness/agent/config-bridge.js').BridgeSessionStore;
+  },
 ): Promise<Map<string, import('@octopi-agent/engine/harness/agent/config-bridge.js').BuiltAgent>> {
   const { buildFromConfig } = await import('@octopi-agent/engine/harness/agent/config-bridge.js');
   const { createSecurityIntegrityGuard } = await import(
@@ -183,6 +188,8 @@ export async function buildFromConfigFile(
     },
     // 插件 provider：与 daemon 同语义——按配置发现插件后注入工厂解析器
     ...(await resolvePluginProviderOption(config)),
+    // 宿主会话持久面透传（不代选：缺省仍是 InMemory，README 契约不变）
+    ...(options?.store ? { store: options.store } : {}),
   });
 }
 

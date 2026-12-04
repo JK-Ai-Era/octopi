@@ -19,6 +19,8 @@ export const RUN_EXIT_CODES = {
   MODEL: 2,
   TIMEOUT: 3,
   FATAL: 4,
+  /** 引擎主动终止（loop should_stop/aborted：安全熔断、预算/上下文/策略、监督器） */
+  STOPPED: 5,
 } as const;
 
 interface RunSummary {
@@ -28,6 +30,8 @@ interface RunSummary {
   toolCalls: string[];
   durationMs: number;
   exitCode: number;
+  /** 引擎主动停止的闸门原因（P5 终态口径；与 engine.end.stopReason 同源） */
+  stopReason?: string;
 }
 
 /**
@@ -92,12 +96,24 @@ export async function runCommand(args: CliArgs): Promise<number> {
     }
   }
 
+  // 会话持久面（宿主决策）：runtime 宿主一律 JsonlSessionStore @ OCTOPI_HOME/sessions
+  // （AGENTS.md 布局：唯一 runtime Session 后端；与 gateway/daemon 同一后端）。
+  // buildFromConfigFile 不代选会话存储（README 契约），此前 headless 未注入 store
+  // 落到 InMemory 缺省——run 轨迹（runStopped 凭证/审计）整段不落盘。
+  const { JsonlSessionStore } = await import(
+    '@octopi-agent/engine/integration/storage/jsonl.js'
+  );
+  const { join } = await import('node:path');
+  const sessionStore = new JsonlSessionStore({
+    sessionsDir: join((await import('../init.js')).getOctopiHome(), 'sessions'),
+  });
+
   let config: ReturnType<typeof loadConfig>;
   let agents: Awaited<ReturnType<typeof buildFromConfigFile>>;
   try {
     config = loadConfig(configPath);
     // 透传已解析配置（单次解析）：避免重复告警 + 两次解析间文件改写导致的双配置
-    agents = await buildFromConfigFile(configPath, { config });
+    agents = await buildFromConfigFile(configPath, { config, store: sessionStore });
   } catch (err) {
     // 配置/构建失败 = SETUP（退出码 1）：loadConfig 会给出带路径的 fail-loud 信息
     console.error(err instanceof Error ? err.message : String(err));
@@ -184,11 +200,53 @@ export async function runCommand(args: CliArgs): Promise<number> {
   }
 
   const sessionId = args.session ?? `run:${randomUUID()}`;
+  // 单发语义（arch/headless-run-cli.md §4「不做 --resume」）：显式 --session 撞上已有
+  // 会话一律拒绝——续聊属 chat 域；覆盖则会毁掉既有转录（含真实 web 会话）。
+  // 边界（诚实声明）：exists→写入之间无原子性（store 无 create-only 口），并发同 id
+  // 仍靠上层隔离（评测容器各自 HOME 天然隔离）；跨进程 sessions.json 索引窗口见
+  // jsonl.ts 模块注释（P2-1 session-serve/flock 收口）。
+  if (args.session && (await sessionStore.exists(sessionId))) {
+    console.error(
+      `run: 会话 "${sessionId}" 已存在——headless run 是单发语义，不续聊（--resume 属 chat 域）。请换 --session id 或先删除已有会话`,
+    );
+    return RUN_EXIT_CODES.SETUP;
+  }
   const start = Date.now();
   let finalContent = '';
   const toolCalls: string[] = [];
   let steps = 0;
   let modelError: string | undefined;
+  /** loop 终态（engine.end.reason：completed / should_stop / aborted） */
+  let engineEndReason: string | undefined;
+  /** 停止闸门（engine.end.stopReason；仅 should_stop 终态带出） */
+  let engineStopReason: string | undefined;
+
+  const quiet = args.quiet === true;
+
+  // --json 摘要：run 阶段所有契约内终态都输出（含失败——评测/CI 失败时同样需要
+  // sessionId / stopReason 做取证；构建阶段失败无 sessionId，不产摘要行）。
+  // 摘要必须独占一行：流式文本可能无换行收尾，粘连会让失败取证的 JSON.parse
+  // 直接炸（评审 F1）——收行统一在此，各终态不再各写各的。
+  const finish = (exitCode: number, stopReason?: string): number => {
+    if (!quiet && finalContent && !finalContent.endsWith('\n')) {
+      process.stdout.write('\n');
+    }
+    if (args.json) {
+      const summary: RunSummary = {
+        sessionId,
+        agentId,
+        steps,
+        toolCalls,
+        durationMs: Date.now() - start,
+        exitCode,
+        // stopReason 只带停止闸门（与 engine.end.stopReason 同源，评审 F6）：
+        // 无闸门的非完成终态（no_terminal/aborted）留空，不造第五种形状
+        ...(stopReason ? { stopReason } : {}),
+      };
+      process.stdout.write(JSON.stringify(summary) + '\n');
+    }
+    return exitCode;
+  };
 
   const userMessage = { role: 'user' as const, content: message, timestamp: Date.now() };
 
@@ -207,15 +265,14 @@ export async function runCommand(args: CliArgs): Promise<number> {
   // --timeout：进程级软超时 → AbortController；runner 在消息边界响应 abort
   const abort = new AbortController();
   let timedOut = false;
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   if (args.timeout && args.timeout > 0) {
-    const t = setTimeout(() => {
+    timeoutHandle = setTimeout(() => {
       timedOut = true;
       abort.abort();
     }, args.timeout);
-    t.unref?.();
+    timeoutHandle.unref?.();
   }
-
-  const quiet = args.quiet === true;
 
   try {
     const stream = built.runner.handle(sessionId, userMessage, runConfig, abort.signal);
@@ -244,9 +301,12 @@ export async function runCommand(args: CliArgs): Promise<number> {
         }
       }
       if (type === 'engine.end' && typeof data.reason === 'string') {
-        // loopEndReason='error' 时 adaptLoopEvent 映射为 engine.error（data.error 为字符串）；
-        // 这里只在成功收口时清 modelError——失败已由 engine.error 分支记录
-        if (data.reason === 'completed' || data.reason === 'should_stop') {
+        // loopEndReason='error' 时 adaptLoopEvent 映射为 engine.error（data.error 为字符串）。
+        // 'should_stop' 不是成功收口（引擎主动终止：安全熔断/预算/上下文/监督器），
+        // 不清 modelError 也不按完成处理——终态判定见收尾退出码块。
+        engineEndReason = data.reason;
+        if (typeof data.stopReason === 'string') engineStopReason = data.stopReason;
+        if (data.reason === 'completed') {
           modelError = undefined;
         }
       }
@@ -258,45 +318,43 @@ export async function runCommand(args: CliArgs): Promise<number> {
   } catch (err) {
     if (timedOut) {
       console.error('run: 超时中止（--timeout 到点）');
-      return RUN_EXIT_CODES.TIMEOUT;
+      return finish(RUN_EXIT_CODES.TIMEOUT);
     }
     const msg = err instanceof Error ? err.message : String(err);
     modelError = modelError ?? msg;
   } finally {
+    // 结束即解除武装：迟到的定时器回调不得把已完成的 run 翻成超时（评审 F5）
+    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
     abort.abort(); // 幂等；确保流内等待点全部释放
   }
 
-  // 判定顺序：超时 > 模型失败 > 成功。超时是更根本的因（错误可能只是超时中断的下游表象）
+  // 判定顺序：超时 > 模型失败 > 引擎主动终止 > 成功。超时是更根本的因（错误可能只是超时中断的下游表象）
   if (timedOut) {
     console.error('run: 超时中止（--timeout 到点）');
-    return RUN_EXIT_CODES.TIMEOUT;
+    return finish(RUN_EXIT_CODES.TIMEOUT);
   }
 
   if (modelError) {
     console.error(`run: 失败 — ${modelError}`);
-    return RUN_EXIT_CODES.MODEL;
+    return finish(RUN_EXIT_CODES.MODEL);
   }
 
-  const durationMs = Date.now() - start;
+  // 完成必须有终态凭证：engine.end 只有 reason='completed' 才算完成（fail-loud，
+  // 评审 F2）：流结束但终态缺失（engine.end 未到达）或非完成（should_stop 安全熔断/
+  // 预算/上下文/监督器、aborted）都不是成功——不把「没做完」记成正常结束。
+  // P5 口径：单次 security_blocked 自愈跑完时 engine.end.reason='completed'，不进此分支。
+  if (engineEndReason !== 'completed') {
+    const detail = engineStopReason
+      ? `stopReason=${engineStopReason}`
+      : `reason=${engineEndReason ?? 'no_terminal'}`;
+    console.error(`run: 引擎主动终止 — ${detail}`);
+    return finish(RUN_EXIT_CODES.STOPPED, engineStopReason);
+  }
 
-  // 输出：非 quiet 且流式已打印完毕；quiet 模式一次性打印最终文本
+  // quiet 模式一次性打印最终文本（非 quiet 已流式输出，换行收尾由 finish 统一保证）
   if (quiet && finalContent) {
     process.stdout.write(finalContent.trimEnd() + '\n');
-  } else if (!quiet && finalContent && !finalContent.endsWith('\n')) {
-    process.stdout.write('\n');
   }
 
-  if (args.json) {
-    const summary: RunSummary = {
-      sessionId,
-      agentId,
-      steps,
-      toolCalls,
-      durationMs,
-      exitCode: RUN_EXIT_CODES.OK,
-    };
-    process.stdout.write(JSON.stringify(summary) + '\n');
-  }
-
-  return RUN_EXIT_CODES.OK;
+  return finish(RUN_EXIT_CODES.OK);
 }

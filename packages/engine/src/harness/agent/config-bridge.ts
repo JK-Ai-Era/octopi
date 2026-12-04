@@ -36,6 +36,11 @@ import {
 import type { Agent } from '../run/agent/index.js';
 import { wireDelegation } from '../collaboration/delegation/wiring.js';
 
+/** SessionStore 形状单点（宿主注入面；Jsonl/InMemory 后端均适配）——三处共用防漂移（评审 F10） */
+export type BridgeSessionStore = import('@octopi-agent/core/interfaces/session-store.js').SessionStore<
+  import('../session/types.js').SessionData
+>;
+
 export interface BuiltAgent {
   agent: Agent;
   runner: SessionAwareRunner;
@@ -50,9 +55,7 @@ export interface BuiltAgent {
    */
   events: import('@octopi-agent/core/primitives/event-bus.js').EventBus;
   /** SessionStore（委派子 Run 预创建 child session 用；`arch/delegation.md` D7） */
-  store: import('@octopi-agent/core/interfaces/session-store.js').SessionStore<
-    import('../session/types.js').SessionData
-  >;
+  store: BridgeSessionStore;
   /** Provider 注册表（宿主装配工具面用：summary 档位 fallback 等；与 runner 同源） */
   providers: Map<string, ModelProvider>;
   /** 后置注册工具（`delegate_*` 等运行期才可构造的工具） */
@@ -205,6 +208,7 @@ export async function buildFromConfig(
         concurrencyConfig: config.concurrency,
         observabilityConfig: config.observability,
         runnerConfig: options?.runnerConfig,
+        store: options?.store,
       });
       agents.set(agentConfig.id, built);
     } catch (err) {
@@ -276,10 +280,16 @@ async function buildAgent(
     observabilityConfig?: import('../../config.js').HarnessConfig['observability'];
     /** 宿主注入的 Runner 附加配置（ops P2 securityIntegrity / opsAuditPath 等） */
     runnerConfig?: import('../run/runner.js').SessionAwareRunnerConfig;
+    /** 跨 agent 共享的 SessionStore（宿主注入；缺省 = 各自 InMemorySessionStore） */
+    store?: BridgeSessionStore;
   },
 ): Promise<BuiltAgent> {
   const builder = new AgentBuilder();
   if (shared.runnerConfig) builder.runnerConfig(shared.runnerConfig);
+  // 会话持久面由宿主决定（README 契约：buildFromConfigFile 不替你选会话存储）。
+  // 注入同一实例 = 多 agent 共享会话真相源（与 gateway createDefaultStore 同规）；
+  // 不注入保持库层缺省 InMemorySessionStore。
+  if (shared.store) builder.store(shared.store);
 
   // 解析主模型 provider（宿主可在此包装 circuit breaker；config-bridge 用原始 provider）
   const resolvedModel = resolveModelConfig(agentConfig.model, shared.flatModels);
@@ -402,4 +412,13 @@ export interface BuildFromConfigOptions {
   resolvePluginProvider?: (
     ref: string,
   ) => import('../extension/plugin-ecosystem/plugins/contribution-registry.js').PluginProviderRecord | undefined;
+  /**
+   * 跨 agent **共享**的 SessionStore（会话持久面）。
+   *
+   * 缺省 = 各 builder 的 `InMemorySessionStore`（库层嵌入缺省）——会话存储由
+   * 宿主自选（README「buildFromConfigFile 不替你选会话存储」契约）。CLI runtime
+   * / gateway 等常驻宿主应注入 `JsonlSessionStore` @ `OCTOPI_HOME/sessions`
+   * （AGENTS.md 运行时布局：唯一 runtime Session 后端）。
+   */
+  store?: BridgeSessionStore;
 }

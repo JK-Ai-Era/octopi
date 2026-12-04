@@ -14,7 +14,15 @@
 export interface AgentEventMap {
   // ── 引擎桥接（yield → bus） ──
   'engine.start': { sessionId?: string };
-  'engine.end': { reason: string };
+  'engine.end': {
+    reason: string;
+    /**
+     * 停止闸门（P5 终态口径）：仅 `reason='should_stop'` 时带出——
+     * security_blocked 单次拦截也会置位 stopReason 但 run 正常跑完，
+     * 非 should_stop 一律不带，防止把正常完成误报成停止。
+     */
+    stopReason?: string;
+  };
   'engine.error': { error: string; reason?: string };
   /**
    * 模型调用即将重试（重试窗口对用户可见）

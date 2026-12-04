@@ -6,6 +6,65 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.12 (2026-12-04)
+
+### fix(cli): headless `octopi run` persists session transcripts and exits 5 on engine-stopped runs
+
+Two gaps in `octopi run`'s forensic/contract surface, both surfaced by eval
+rehearsal (FrontierHarness adapter) runs:
+
+- **Sessions were never persisted.** `sessions/<sid>/` only ever got the empty
+  `undo/` dir — no `.jsonl`, no transcript, no `runStopped` credential. Root
+  cause: `buildFromConfigFile` left the session store at the builder's
+  `InMemorySessionStore` default. Per the documented contract ("it does not pick
+  session storage for you", README) the **host** must inject one — gateway does
+  (`createDefaultStore` → `JsonlSessionStore`), the CLI run host never did. Now
+  `run` injects `JsonlSessionStore` @ `OCTOPI_HOME/sessions` (the sole runtime
+  session backend, same one gateway/daemon use) through a new additive
+  `BuildFromConfigOptions.store` + `buildFromConfigFile(path, { store })`
+  passthrough (one instance shared across agents). The library default is
+  unchanged: `buildFromConfigFile` still chooses nothing.
+- **Engine-stopped runs exited 0.** A run terminated by the engine
+  (`loopEnd=should_stop` — security circuit break, budget/context/policy,
+  run-guard supervisor) reported as normal completion: "not finished" looked
+  done. The exit-code table gains **`5` = engine-stopped or missing terminal**,
+  and exit 0 now requires the terminal credential (`engine.end
+  reason='completed'`) — a stream that ends without `engine.end` no longer
+  counts as success. `engine.end` carries `stopReason` under P5 terminal
+  semantics (only when `reason='should_stop'`, so a single self-healed
+  `security_blocked` on a normally completed run is never misreported as
+  stopped — mirrors `run.timing`'s `effectiveStopReason`). The `--json` summary
+  now prints on every in-contract run-phase terminal (failures included; the
+  fatal catch-all and pre-run setup errors print none) **as its own line** —
+  streamed text is newline-terminated first so the summary always parses — with
+  the real `exitCode` and `stopReason` (the stop gate only, when one fired).
+  Code 2's documented scope widens from "model failure" to "run failure (model
+  or engine internals)": with persistence on, a disk error surfaces through the
+  same `engine.error` channel and the CLI does not classify error kinds.
+- **`--session` stays single-shot.** Persistence could have turned a reused id
+  into an accidental resume (whole history into the LLM window, or a stray turn
+  inside a real web session). An explicit `--session` matching an existing
+  session is refused (exit 1) — resuming is chat's `--resume`, not this command.
+  Known boundary, now documented in README: `JsonlSessionStore` serializes
+  writers **in-process** only; several processes sharing one `OCTOPI_HOME`
+  (e.g. `octopi run` beside a live gateway) can race the shared `sessions.json`
+  meta index — transcript files are atomic and survive — cross-process locking
+  is tracked with P2-1.
+
+Docs: README + README.zh exit-code/summary lists and the `{ store }` host hook
+with its cross-process meta-index caveat (bilingual in lockstep), `octopi
+--help` codes + single-shot `--session` line, `arch/headless-run-cli.md`
+§2 contract table and §4 scope note.
+Tests assert disk facts, not traces: transcript read-back at the persistence
+boundary (jsonl holds the user/assistant messages and the `runStopped`
+credential with `"stopReason"`), exit code 5 end-to-end via a
+`budgetPolicy.maxToolCalls` hard stop (infinite tool-calling mock with streamed
+partial text and varying purposes — so the identical-call supervisor cannot
+steal the stop gate and the summary-line integrity is exercised against glue),
+a failure-terminal summary lock (`--json` on the 401 path), a `--session`
+reuse-refusal lock, and a P5 payload unit lock in run-stop-visibility
+(should_stop carries `stopReason`; completed never does).
+
 ## v0.137.11 (2026-12-04)
 
 ### fix(context): summary contamination gate stops rejecting quoted evidence — structural narrowing, positive template check, targeted retry, rejection forensics

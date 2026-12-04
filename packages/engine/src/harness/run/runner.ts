@@ -432,7 +432,21 @@ export function adaptLoopEvent(
         state.errorMessage = errorText;
         return { type: 'engine.error', timestamp: event.timestamp, agentId: meta.agentId, sessionId: meta.sessionId, data: { error: errorText } };
       }
-      return { type: 'engine.end', timestamp: event.timestamp, agentId: meta.agentId, sessionId: meta.sessionId, data: { reason: event.reason } };
+      return {
+        type: 'engine.end',
+        timestamp: event.timestamp,
+        agentId: meta.agentId,
+        sessionId: meta.sessionId,
+        data: {
+          reason: event.reason,
+          // P5 终态口径（与 run.timing 的 effectiveStopReason 同一判定）：
+          // stopReason 是「停止闸门候选」（security_blocked 单次拦截也会置位但
+          // run 自愈跑完），只在引擎主动停止（should_stop）时作终态带出。
+          ...(event.reason === 'should_stop' && state.stopReason
+            ? { stopReason: state.stopReason }
+            : {}),
+        },
+      };
     case 'step_start':
       // 必须带 session 元数据：gatewayBus.onAll 以 event.sessionId 为 WS 广播前提
       return { type: 'step.start', timestamp: event.timestamp, agentId: meta.agentId, sessionId: meta.sessionId, data: {} };

@@ -91,8 +91,12 @@ octopi --version     # 已安装版本（也可: octopi version / -v）
 
 **无人值守 / CI**：`octopi run` 以完整 agent 机制执行一条提示词——与 gateway 同一配置桥
 （persona、工具、技能、记忆、会话持久化），不启 TUI、不启服务。提示词直接内联或用
-`--file` 给文件；进程退出码即契约（`0` 完成、`1` 配置错、`2` 模型失败、`3` 超时、
-`4` 致命错），`--json` 会多打一行摘要（sessionId、steps、toolCalls、durationMs）。示例：
+`--file` 给文件；进程退出码即契约（`0` 完成、`1` 配置错、`2` run 级失败——模型层或
+引擎内部错（原因见 stderr）、`3` 超时、`4` 致命错、`5` 引擎主动终止或缺失终态——
+安全熔断/预算/上下文/监督器），`--json` 会在每个终态（含失败）**独占一行**打摘要
+（sessionId、steps、toolCalls、durationMs、exitCode、`stopReason`——仅停止闸门触发
+时出现）。会话与其它 runtime 宿主一样落 `OCTOPI_HOME/sessions`（JSONL）；`--session`
+是单发身份不是续聊开关——撞已有 id 直接拒绝，绝不续聊。示例：
 
 ```bash
 octopi run --file task.txt --json -q
@@ -185,7 +189,11 @@ runtime?.dispose(); // 自主子系统持有定时器——dispose 后进程才�
 
 `runner.handle()` 是会话感知入口：会话生命周期与写回都由它负责。`systemPrompt` 留空时由 runner 每轮解析 persona（改 `AGENTS.md` 下一轮即生效）；传字符串则把该 prompt 钉死在本次调用上。
 
-**两条路径，体量不一样。** 手搓（上面这条）意味着你还得自己接基质——`.memoryStore(...)`、`.wisdomStore(...)`，否则你的 agent 有人格却没有记忆。另一条是 `buildFromConfigFile()`：它走权威装配（`wireAgentBuilder`），把 SQLite 背书的 memory / wisdom / cognition 挂到 agent home，返回 `agentId → BuiltAgent` 的 `Map`（含 `agent`、`runner`、`runtime` 等）。它**不替你选会话存储**——那仍是你自己的决定，与上面一致。若只要单个 agent、不需要宿主会话存储，`build({ mode: 'core' })` + `agent.run()` 是最朴素的库层路径。
+**两条路径，体量不一样。** 手搓（上面这条）意味着你还得自己接基质——`.memoryStore(...)`、`.wisdomStore(...)`，否则你的 agent 有人格却没有记忆。另一条是 `buildFromConfigFile()`：它走权威装配（`wireAgentBuilder`），把 SQLite 背书的 memory / wisdom / cognition 挂到 agent home，返回 `agentId → BuiltAgent` 的 `Map`（含 `agent`、`runner`、`runtime` 等）。它**不替你选会话存储**——那仍是你自己的决定：用 `buildFromConfigFile(path, { store })`
+显式传入（多 agent 共享同一实例；`octopi run` 注入的就是 `JsonlSessionStore` @
+`OCTOPI_HOME/sessions`）。已知边界：`JsonlSessionStore` 的写入串行只保**进程内**——
+多个进程共用一个 `OCTOPI_HOME`（如 `octopi run` 与在跑的 gateway 并行）可能竞态共享的
+`sessions.json` 元索引（转录 `.jsonl` 本身是原子写、不受影响）；跨进程锁已在规划中。若只要单个 agent、不需要宿主会话存储，`build({ mode: 'core' })` + `agent.run()` 是最朴素的库层路径。
 
 **身份归你管。** `RunConfig.principal` 携带「谁在驱动」；若你托管真实用户，每次调用都要传，并在调用前把你的 `conversationId` 映射成 `sessionId`。省略它等于走无宿主路径——自己用的 CLI 没问题，第二个用户出现的瞬间就不对了。引擎永不从自然语言里猜 principal。
 

@@ -108,8 +108,13 @@ initialized → TUI chat.
 mechanism — same config bridge as the gateway (persona, tools, skills, memory,
 session persistence), no TUI and no server. Give the prompt inline or with
 `--file`; the process exit code is the contract (`0` completed, `1` setup,
-`2` model failure, `3` timeout, `4` fatal) and `--json` prints a summary line
-(sessionId, steps, toolCalls, durationMs). Example:
+`2` run failure — model or engine internals, reason on stderr, `3` timeout,
+`4` fatal, `5` engine-stopped or missing terminal — security/budget/context/
+guard) and `--json` prints a summary line of its own on every terminal outcome
+(sessionId, steps, toolCalls, durationMs, exitCode, `stopReason` — the stop
+gate, present only when one fired). Sessions are persisted to
+`OCTOPI_HOME/sessions` (JSONL) like every other runtime host; `--session` is
+single-shot identity — an existing id is refused, never resumed. Example:
 
 ```bash
 octopi run --file task.txt --json -q
@@ -224,7 +229,14 @@ your agent has a persona but no memory. `buildFromConfigFile()` is the other pat
 it runs the canonical wiring (`wireAgentBuilder`), which attaches SQLite-backed
 memory / wisdom / cognition against the agent home, and returns a `Map` of
 `agentId → BuiltAgent` (`{ agent, runner, runtime, ... }`). It does **not** pick a
-session store for you — that stays your call, exactly as above.
+session store for you — that stays your call: pass one explicitly with
+`buildFromConfigFile(path, { store })` (one instance is shared across agents;
+`octopi run` injects `JsonlSessionStore` @ `OCTOPI_HOME/sessions`).
+Known boundary: `JsonlSessionStore` serializes writers **in-process** only —
+several processes sharing one `OCTOPI_HOME` (e.g. `octopi run` beside a live
+gateway) can race the shared `sessions.json` meta index (transcript files
+themselves are written atomically and survive); cross-process locking is on the
+roadmap.
 For a single agent with no host session store, `build({ mode: 'core' })`
 plus `agent.run()` is the bare library-level path.
 

@@ -89,7 +89,7 @@ Options:
   --cache-discount <r>  llm-diff: cache-hit price as a ratio of full price (default 0.1);
                         used for the aging payback estimate
   --file, -f <path>     run: read the message from a file (mutually exclusive with prompt)
-  --session <id>        run: explicit sessionId (default run:<uuid>)
+  --session <id>        run: explicit sessionId (default run:<uuid>); single-shot — refuses an existing id
   --cwd <path>          run: override the working directory for this run
   --quiet, -q           run: suppress event stream; print only the final text
   --timeout <ms>        run: soft timeout; aborts the run at a message boundary
@@ -111,7 +111,7 @@ Examples:
   octopi run -c ./my-config.json "fix the failing test in tests/a.test.ts"
   octopi run --file task.txt --json -q
 
-Exit codes for run: 0=completed 1=setup/config error 2=model failure 3=timeout 4=fatal
+Exit codes for run: 0=completed 1=setup/config error 2=run failure (model/engine internals) 3=timeout 4=fatal 5=engine-stopped or missing terminal (security/budget/context/guard)
 `);
 }
 

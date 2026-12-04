@@ -305,6 +305,37 @@ describe('② 停止必须可见：桥接捕获原因', () => {
     expect(blockedThenDone.loopEndReason).toBe('completed');
     expect(blockedThenDone.loopEndReason).not.toBe('should_stop');
   });
+
+  it('engine.end 载荷 P5 口径：stopReason 仅随 should_stop 带出', () => {
+    // 熔断终态：should_stop → engine.end 带 stopReason（CLI/CI 据此出退出码 5）
+    const stopped = newState();
+    adaptLoopEvent(
+      { type: 'security_blocked', timestamp: 1, data: { reason: 'blocked', terminal: true, detail: 'critical 拦截 ×3 熔断' } },
+      meta,
+      stopped,
+    );
+    const endEvent = adaptLoopEvent(
+      { type: 'agent_end', reason: 'should_stop', timestamp: 2 },
+      meta,
+      stopped,
+    );
+    expect(endEvent?.data).toMatchObject({ reason: 'should_stop', stopReason: 'security_stopped' });
+
+    // 单次拦截自愈跑完：completed → 不带 stopReason（不得把正常完成误报成停止）
+    const blockedThenDone = newState();
+    adaptLoopEvent(
+      { type: 'security_blocked', timestamp: 1, data: { reason: 'blocked' } },
+      meta,
+      blockedThenDone,
+    );
+    const doneEvent = adaptLoopEvent(
+      { type: 'agent_end', reason: 'completed', timestamp: 2 },
+      meta,
+      blockedThenDone,
+    );
+    expect(doneEvent?.data).toMatchObject({ reason: 'completed' });
+    expect(doneEvent?.data).not.toHaveProperty('stopReason');
+  });
 });
 
 describe('② 停止消息在聊天回放可见', () => {
