@@ -262,10 +262,18 @@ export interface EffectiveEffectPolicy {
   commit: EffectCommitPolicy;
   onClose: 'commit' | 'discard';
   effects: EffectConfirmChannel;
-  /** L2 允许根（含 workspace + transactionRoots） */
+  /** L2 允许根（workspace + transactionRoots） */
   allowRoots: string[];
-  /** 事务 root 语义标签 */
-  transactionRoots: Array<'workspace' | 'memory' | 'host'>;
+  /** 配置声明的额外事务 root（**绝对路径**；不含 workspace，与 allowRoots 区分） */
+  declaredTransactionRoots: string[];
+  /**
+   * 事务 root 语义**标签**（只描述「哪些语义根进了事务」，不是路径）。
+   *
+   * v0.137.15 更名自 `transactionRoots`：原名与 `EffectPolicyConfig.transactionRoots`
+   * （字符串路径）同名不同义，调用方误把标签当路径传给受信写根，导致 grant 永远
+   * 匹配不上、降级静默失效。需要路径请用 `declaredTransactionRoots` 或 `allowRoots`。
+   */
+  transactionRootKinds: Array<'workspace' | 'memory' | 'host'>;
   undoLimit?: { maxEntries?: number; maxBlobBytes?: number };
   shellJournal: ShellJournalMode;
   shellJournalLimit?: { maxFiles?: number; maxBytes?: number; maxFileSize?: number };
@@ -294,7 +302,8 @@ export interface EffectiveEffectPolicy {
 type ModePreset = Omit<
   EffectiveEffectPolicy,
   | 'allowRoots'
-  | 'transactionRoots'
+  | 'declaredTransactionRoots'
+  | 'transactionRootKinds'
   | 'requestedMode'
   | 'untrustedAdmission'
   | 'toolSurface'
@@ -697,7 +706,8 @@ export function resolveEffectiveEffectPolicy(
     onClose,
     effects: config.effects ?? d.effects,
     allowRoots,
-    transactionRoots: [
+    declaredTransactionRoots: extra,
+    transactionRootKinds: [
       'workspace',
       'memory',
       ...extra.map(() => 'host' as const),

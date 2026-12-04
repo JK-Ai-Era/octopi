@@ -27,7 +27,7 @@ import {
   createUnconfiguredFileEffects,
   createUnconfiguredMemoryEffects,
 } from '../extension/execution-environment/undo-log.js';
-import { mergeEffectPolicy } from '../extension/execution-environment/effect-policy.js';
+import { mergeEffectPolicy, mergeTransactionRoots } from '../extension/execution-environment/effect-policy.js';
 import { JournaledMemoryStore } from '../extension/execution-environment/memory-undo.js';
 import type {
   ModelProvider,
@@ -1303,9 +1303,14 @@ export class AgentBuilder {
         merged,
         this._workspace?.trim() ? this._workspace : this._runnerConfig?.agentWorkspace,
       );
-      if (!eff.transactionRoots?.length) return undefined;
+      // 路径取自解析结果的 declaredTransactionRoots（配置声明的绝对路径）。
+      // **不能**取 transactionRootKinds——那是语义标签 `'workspace'|'memory'|'host'`，
+      // 拿标签匹配真实路径永远失败，受信写根会静默失效（v0.137.15 修）。
+      // workspace 不在其中：它是工具基准目录，不是「授权写系统路径」。
+      const declared = eff.declaredTransactionRoots;
+      if (declared.length === 0) return undefined;
       return {
-        transactionRoots: eff.transactionRoots,
+        transactionRoots: mergeTransactionRoots(declared, []),
         pathDenylist: eff.pathDenylist,
         shellReversible: eff.shellJournal === 'snapshot',
       };

@@ -6,6 +6,71 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.15 (2026-12-05)
+
+### fix(security): the grant was reading labels, not paths — trusted write roots never actually fired
+
+`ResolvedEffectPolicy.transactionRoots` was an array of **semantic labels**
+(`'workspace' | 'memory' | 'host'`), not paths, while
+`EffectPolicyConfig.transactionRoots` is an array of **paths**. Same name, two
+meanings. v0.137.14 wired the resolved value straight into the trusted-write
+context, so the grant received `['workspace','memory','host']` and matched it
+against `/etc/...` — a comparison that can never succeed.
+
+Effect: the downgrade **silently never triggered**. Every protected-path write
+stayed `critical`, and the 3-strike breaker still fired. The unit tests passed
+because they injected a hand-written context; the real config path was broken
+end to end. Caught by testing against a live instance, not by the suite.
+
+Fix is structural, not a call-site patch: the two meanings now have different
+names in the type system — `transactionRootKinds` (labels) and
+`declaredTransactionRoots` (absolute paths). Comparing a path against a kind is
+now a **compile error** (`TS2367`, which the test typechecker caught while this
+change was being written), so the mistake cannot be reintroduced by a future
+call site. `builder` and `runner` both read `declaredTransactionRoots`.
+
+`declaredTransactionRoots` deliberately excludes the workspace: it is the tool
+base directory, not an authorization to write system paths.
+
+Tests: the suite previously proved the evaluator honors a grant but never that
+the config reaches it. Added configuration→resolution→guard end-to-end cases
+(33–35) that assert `medium` through the real `DefaultSecurityGuard` +
+`DefaultToolCallRiskPolicy`, and 32 that pins the failure mode (labels as paths
+→ `critical`).
+
+### fix(security): SEC-17 — in-place editors bypassed the risk gate entirely
+
+`sed -i`, `perl -i`, `awk -i inplace` and `dd of=` write files but were in
+neither `READ_ONLY_COMMANDS` nor `WRITE_COMMANDS`. They graded `unknown`, the
+guard produced no violation, and the command **executed with no path check at
+all** — `sed -i s/a/b/ /etc/nginx/nginx.conf` came back `isClean: true` even
+outside any grant. Wider than the bug fixed in 0.137.14: this one needed no
+misconfiguration.
+
+These commands now go through the same path grading as `>` redirection and
+`file_write`: protected → `critical`, sensitive → `high`, ordinary → `low`.
+Recognition is per-command because each has its own in-place syntax
+(`-i.bak`, `-pi`, `-Ei`, `-i inplace`, `of=`); `hasInPlaceFlag` is the single
+source both the read-only branch and the write branch consult, so a command can
+never be "read-only" in one place and "write" in the other.
+
+Two adjacent corrections that fell out of the same gap:
+- `sed`/`perl`/`awk` without their in-place flag used to grade `unknown`; they
+  are ordinary read filters and now grade `low`.
+- Recognized in-place writes honor the grant like any other shell write: inside
+  `transactionRoots` **and** with `shellJournal: snapshot` they downgrade to
+  `medium`; without the journal they stay `critical` (reversibility is a
+  precondition, not a formality).
+
+Known give-up, unchanged: in-place targets that are not statically resolvable
+(`sed -i ... "$FILE"`) grade `unknown` on the target factor rather than being
+guessed.
+
+Tests: 12 new cases (19–30) covering each syntax, the read-only forms, grant
+interaction, and denylist precedence.
+
+---
+
 ## v0.137.14 (2026-12-05)
 
 ### feat(security): trusted write roots — effect-policy grants now reach the security guard

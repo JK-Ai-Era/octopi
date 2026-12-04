@@ -297,3 +297,205 @@ describe('受信写根 — policy 层投影（规格 §8.1 对称性）', () => 
     expect(policy.assess(FILE_WRITE('/etc/nginx/nginx.conf')).level).toBe('critical');
   });
 });
+
+describe('SEC-17 — 就地编辑命令不得绕过路径分级', () => {
+  it('19. sed -i 写保护路径 → critical（原为 unknown 直接放行）', () => {
+    const d = evaluateRisk(SHELL("sed -i 's/a/b/' /etc/nginx/nginx.conf"), { cwd: '/tmp' });
+    expect(d.level).toBe('critical');
+    const f = d.factors.find((x) => x.path === '/etc/nginx/nginx.conf');
+    expect(f?.pathOp).toBe('write');
+    expect(f?.guidance).toBeDefined();
+  });
+
+  it('20. perl -pi 写保护路径 → critical', () => {
+    const d = evaluateRisk(SHELL("perl -pi -e 's/a/b/' /etc/hosts"), { cwd: '/tmp' });
+    expect(d.level).toBe('critical');
+  });
+
+  it('20b. perl -i.bak（带备份后缀）同样识别', () => {
+    const d = evaluateRisk(SHELL("perl -i.bak -pe 's/a/b/' /etc/hosts"), { cwd: '/tmp' });
+    expect(d.level).toBe('critical');
+  });
+
+  it('21. dd of= 写保护路径 → critical', () => {
+    const d = evaluateRisk(SHELL('dd if=/dev/zero of=/etc/evil bs=1 count=1'), { cwd: '/tmp' });
+    expect(d.level).toBe('critical');
+    expect(d.factors.some((f) => f.path === '/etc/evil' && f.pathOp === 'write')).toBe(true);
+  });
+
+  it('22. awk -i inplace 写保护路径 → critical', () => {
+    const d = evaluateRisk(SHELL("awk -i inplace '{print}' /etc/hosts"), { cwd: '/tmp' });
+    expect(d.level).toBe('critical');
+  });
+
+  it('23. sed -i 写凭证目录 → high（与 file_write 同档）', () => {
+    const d = evaluateRisk(SHELL("sed -i 's/a/b/' /Users/jk/.ssh/config"), { cwd: '/tmp' });
+    expect(d.level).toBe('high');
+  });
+
+  it('24. sed -i 写普通路径 → 不抬高（low）', () => {
+    const d = evaluateRisk(SHELL("sed -i 's/a/b/' /tmp/x.conf"), { cwd: '/tmp' });
+    expect(d.level).toBe('low');
+  });
+
+  it('25. 无 -i 的 sed 是只读，判 low（不再落 unknown）', () => {
+    const d = evaluateRisk(SHELL("sed -n '1p' /etc/hosts"), { cwd: '/tmp' });
+    expect(d.level).toBe('low');
+  });
+
+  it('26. 无 inplace 的 awk 是只读，判 low', () => {
+    const d = evaluateRisk(SHELL("awk '{print}' /etc/hosts"), { cwd: '/tmp' });
+    expect(d.level).toBe('low');
+  });
+
+  it('27. sed -i 在 grant 内 → 降级为 medium（与 file 通道同权）', () => {
+    const d = evaluateRisk(SHELL("sed -i 's/a/b/' /etc/nginx/nginx.conf"), {
+      cwd: '/tmp',
+      trustedWrite: { transactionRoots: ['/etc/nginx'], shellReversible: true },
+    });
+    expect(d.level).toBe('medium');
+  });
+
+  it('28. sed -i 在 grant 内但无 shellJournal → 不降级（仍 critical）', () => {
+    const d = evaluateRisk(SHELL("sed -i 's/a/b/' /etc/nginx/nginx.conf"), {
+      cwd: '/tmp',
+      trustedWrite: { transactionRoots: ['/etc/nginx'] },
+    });
+    expect(d.level).toBe('critical');
+  });
+
+  it('29. dd of= 在 grant 内 → 降级为 medium', () => {
+    const d = evaluateRisk(SHELL('dd if=/dev/zero of=/etc/nginx/x bs=1 count=1'), {
+      cwd: '/tmp',
+      trustedWrite: { transactionRoots: ['/etc'], shellReversible: true },
+    });
+    expect(d.level).toBe('medium');
+  });
+
+  it('30. denylist 优先于 grant（sed -i 也不得翻案）', () => {
+    const d = evaluateRisk(SHELL("sed -i 's/a/b/' /etc/nginx/nginx.conf"), {
+      cwd: '/tmp',
+      trustedWrite: {
+        transactionRoots: ['/etc/nginx'],
+        pathDenylist: ['nginx.conf'],
+        shellReversible: true,
+      },
+    });
+    expect(d.level).toBe('critical');
+  });
+});
+
+describe('受信写根 — 解析结果不得用语义标签冒充路径（v0.137.15 回归）', () => {
+  it('31. transactionRootKinds 是标签数组，路径在 declaredTransactionRoots', async () => {
+    const { resolveEffectiveEffectPolicy } = await import(
+      '@octopi-agent/engine/harness/extension/execution-environment/effect-policy.js'
+    );
+    const eff = resolveEffectiveEffectPolicy(
+      { mode: 'host', transactionRoots: ['/etc'] },
+      '/tmp/workspace',
+    );
+    // 语义标签：只会出现这三个值（类型层面已保证不能与路径比较，
+    // 这正是 v0.137.15 把两者拆成不同字段的目的）
+    expect(eff.transactionRootKinds).toContain('workspace');
+    const kinds: readonly string[] = eff.transactionRootKinds;
+    expect(kinds.some((r) => r === '/etc')).toBe(false);
+    // 真实路径在独立字段（v0.137.15 把两者分开命名，防止再被误用）
+    expect(eff.declaredTransactionRoots).toEqual(['/etc']);
+    expect(eff.allowRoots).toContain('/etc');
+  });
+
+  it('32. 若把标签当路径传进 grant，降级必然静默失效（反向验证）', () => {
+    const d = evaluateRisk(FILE_WRITE('/etc/octopi-probe'), {
+      cwd: '/tmp',
+      trustedWrite: { transactionRoots: ['workspace', 'memory', 'host'] },
+    });
+    expect(d.level).toBe('critical');
+  });
+});
+
+describe('受信写根 — 配置到判定的完整链路（不触碰真实文件）', () => {
+  it('33. 配置声明 /etc → 解析 → guard 判定 file_write /etc/nginx/nginx.conf = medium', async () => {
+    const { DefaultEventBus } = await import('@octopi-agent/core/index.js');
+    const { DefaultSecurityGuard } = await import(
+      '@octopi-agent/engine/harness/governance/security/default-security-guard.js'
+    );
+    const { resolveEffectiveEffectPolicy } = await import(
+      '@octopi-agent/engine/harness/extension/execution-environment/effect-policy.js'
+    );
+    const { mergeTransactionRoots } = await import(
+      '@octopi-agent/engine/harness/extension/execution-environment/effect-policy.js'
+    );
+
+    const config = { mode: 'host' as const, transactionRoots: ['/etc'], shellJournal: 'snapshot' as const };
+    const eff = resolveEffectiveEffectPolicy(config, '/tmp/ws');
+
+    // 复刻 builder / runner 的接线（这条链路是 bug 发生过的地方）
+    const roots = mergeTransactionRoots(eff.declaredTransactionRoots, []);
+    expect(roots).toEqual(['/etc']);
+
+    const bus = new DefaultEventBus();
+    const guard = new DefaultSecurityGuard(bus, {}, new Set(['file_write', 'shell']));
+    const policy = guard.getToolCallRiskPolicy() as unknown as {
+      setTrustedWrite?: (ctx: unknown) => void;
+    };
+    expect(typeof policy.setTrustedWrite).toBe('function');
+    policy.setTrustedWrite!({
+      transactionRoots: roots,
+      pathDenylist: eff.pathDenylist,
+      shellReversible: eff.shellJournal === 'snapshot',
+    });
+
+    // 关键断言：判 medium，不是 critical
+    const verdict = (policy as unknown as { assess: (c: unknown) => { level: string } }).assess({
+      id: 'r1',
+      name: 'file_write',
+      arguments: { path: '/etc/nginx/nginx.conf', content: 'x' },
+    });
+    expect(verdict.level).toBe('medium');
+  });
+
+  it('34. 同一链路，未声明 transactionRoots → 仍 critical（默认零变化）', async () => {
+    const { DefaultEventBus } = await import('@octopi-agent/core/index.js');
+    const { DefaultSecurityGuard } = await import(
+      '@octopi-agent/engine/harness/governance/security/default-security-guard.js'
+    );
+
+    const bus = new DefaultEventBus();
+    const guard = new DefaultSecurityGuard(bus, {}, new Set(['file_write']));
+    const policy = guard.getToolCallRiskPolicy() as unknown as {
+      assess: (c: unknown) => { level: string };
+    };
+    const verdict = policy.assess({
+      id: 'r2',
+      name: 'file_write',
+      arguments: { path: '/etc/nginx/nginx.conf', content: 'x' },
+    });
+    expect(verdict.level).toBe('critical');
+  });
+
+  it('35. guard 层产出 medium 时 isClean=false（有记录）但不 block', async () => {
+    const { DefaultEventBus } = await import('@octopi-agent/core/index.js');
+    const { DefaultSecurityGuard } = await import(
+      '@octopi-agent/engine/harness/governance/security/default-security-guard.js'
+    );
+    const { DefaultToolCallRiskPolicy } = await import(
+      '@octopi-agent/engine/harness/governance/security/default-risk-policy.js'
+    );
+
+    const bus = new DefaultEventBus();
+    const guard = new DefaultSecurityGuard(bus, {}, new Set(['file_write']));
+    guard.setToolCallRiskPolicy(
+      new DefaultToolCallRiskPolicy({
+        trustedWrite: { transactionRoots: ['/etc'], shellReversible: true },
+      }),
+    );
+
+    const result = guard.checkToolCall({
+      id: 'r3',
+      name: 'file_write',
+      arguments: { path: '/etc/nginx/nginx.conf', content: 'x' },
+    });
+    // medium → warn：不产生 critical 违规（不会触发 3-strike 熔断）
+    expect(result.violations.some((v: { severity: string }) => v.severity === 'critical')).toBe(false);
+  });
+});

@@ -187,6 +187,10 @@ function cmdKey(cmd: string): string {
   return base.toLowerCase().replace(/\.exe$/i, '');
 }
 
+/** 就地编辑命令（SEC-17）：这些命令的「写」取决于标志位，不能整体进
+ *  READ_ONLY 或 WRITE 清单——无标志时是只读，带标志时是写。 */
+const IN_PLACE_EDIT_COMMANDS = new Set(['sed', 'perl', 'perl5', 'awk', 'gawk', 'mawk', 'nawk']);
+
 /** 只读命令 */
 const READ_ONLY_COMMANDS = new Set([
   'cat', 'head', 'tail', 'less', 'more',
@@ -219,6 +223,173 @@ const FILE_READING_COMMANDS = new Set([
 /** 只读命令的目标参数（仅过滤选项；模式串误判为路径的代价 = 保守告警） */
 function extractReadTargets(args: string[]): string[] {
   return args.filter((a) => !a.startsWith('-'));
+}
+
+// ── 就地编辑命令识别（SEC-17）──
+//
+// 为什么单独一张表：`sed -i` / `perl -i` / `awk -i inplace` / `dd of=` 不是
+// 「末位参数是目标」的写命令，进不了 WRITE_COMMANDS，历史上落 unknown →
+// guard 不产生 violation → 直接放行。它们却是**真实的系统文件写入通道**
+// （`sed -i s/a/b/ /etc/nginx/nginx.conf`）。
+//
+// 设计口径：宁可多标（保守告警）不可漏标（放行写）。多标的代价 = 正常路径
+// 判 low 无副作用；漏标的代价 = 保护路径写入无声通过。
+
+/** sed 短选项簇中不带值的字母（用于识别 `-Ei` / `-ni` 这类粘连形态） */
+const SED_VALUELESS_FLAGS = new Set(['n', 'r', 'E', 's', 'u', 'z']);
+
+/** perl 短选项簇中不带值的字母（用于识别 `-pi` / `-ni` / `-pi.bak`） */
+const PERL_VALUELESS_FLAGS = new Set([
+  'p', 'n', 'l', 'a', 'w', 's', 'U', 't', 'd', 'D', 'x', 'F', 'c',
+]);
+
+/**
+ * 短选项簇里是否含某个标志字母（`-pi` / `-Ei` / `-i.bak`）。
+ *
+ * @param arg - 单个参数
+ * @param flag - 目标字母（'i'）
+ * @param valueless - 该命令中不带值的短选项字母集
+ * @returns 命中则返回备份后缀（可能为空串）；未命中返回 undefined
+ */
+function shortClusterFlag(
+  arg: string,
+  flag: string,
+  valueless: ReadonlySet<string>,
+): string | undefined {
+  if (!arg.startsWith('-') || arg.startsWith('--') || arg.length < 2) return undefined;
+  const body = arg.slice(1);
+  const idx = body.indexOf(flag);
+  if (idx < 0) return undefined;
+  const prefix = body.slice(0, idx);
+  // 前缀字母必须全是无值标志：否则可能是带值选项（如 -e 's/a/b/'）的一部分
+  if (![...prefix].every((c) => valueless.has(c))) return undefined;
+  // i 之后是可选备份后缀（点开头）
+  const suffix = body.slice(idx + 1);
+  if (suffix && !suffix.startsWith('.')) return undefined;
+  return suffix;
+}
+
+/**
+ * 该命令段是否带「就地写回」标志（SEC-17 判定的单源）。
+ *
+ * `sed -i` / `perl -i` / `awk -i inplace` / `dd of=` 才是写；无标志时是只读
+ * 过滤器。两个调用点（只读分支与就地编辑分支）必须看同一份判定，否则一处
+ * 认为只读、另一处认为写，会出现互相矛盾的等级。
+ *
+ * @param key - 命令名（小写 basename）
+ * @param args - 该段参数
+ * @returns 带就地写标志则为 true
+ */
+function hasInPlaceFlag(key: string, args: string[]): boolean {
+  if (key === 'dd') {
+    return args.some((a) => a.startsWith('of='));
+  }
+  if (key === 'sed') {
+    return args.some(
+      (a) =>
+        a === '--in-place' ||
+        a.startsWith('--in-place=') ||
+        shortClusterFlag(a, 'i', SED_VALUELESS_FLAGS) !== undefined,
+    );
+  }
+  if (key === 'perl' || key === 'perl5') {
+    return args.some(
+      (a) =>
+        a === '--in-place' ||
+        a.startsWith('--in-place=') ||
+        shortClusterFlag(a, 'i', PERL_VALUELESS_FLAGS) !== undefined,
+    );
+  }
+  if (key === 'awk' || key === 'gawk' || key === 'mawk' || key === 'nawk') {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i]!;
+      if (a === '-i') {
+        if (args[i + 1]?.includes('inplace')) return true;
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('-i') && a.slice(2).includes('inplace')) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
+ * 提取就地编辑命令的**目标路径**（SEC-17）。
+ *
+ * 覆盖面：`sed -i`（含 `-Ei`/`-i.bak`/`--in-place`）、`perl -i`（含 `-pi`）、
+ * `awk -i inplace` / gawk、`dd of=`。其余命令返回空数组（不改变既有判定）。
+ *
+ * 保守性：`-e`/`-f` 取脚本值、脚本位置参数按各自语法跳过；剩余位置参数
+ * 全部视为可能被写的目标（perl/awk 无 `-e` 时首个位置参数是程序文件，跳过）。
+ *
+ * @param key - 命令名（已验证小写 basename）
+ * @param args - 该段参数
+ * @param cwd - 相对路径基准（仅用于排除解码后的空串，不做解析）
+ * @returns 目标路径列表（原始形态，由调用方归一化）
+ */
+function extractInPlaceEditTargets(key: string, args: string[], cwd?: string): string[] {
+  void cwd;
+
+  if (!hasInPlaceFlag(key, args)) return [];
+
+  /** 去掉选项与其值，返回位置参数 */
+  const positionals = (
+    valueOptions: ReadonlySet<string>,
+  ): string[] => {
+    const out: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === '--') {
+        out.push(...args.slice(i + 1));
+        break;
+      }
+      if (a.startsWith('-')) {
+        // `-e script` / `--expression=script` 形态：短选项带值则吃掉下一个
+        if (a.length === 2 && valueOptions.has(a[1]!)) {
+          i += 1;
+        }
+        continue;
+      }
+      out.push(a);
+    }
+    return out;
+  };
+
+  if (key === 'sed') {
+    const scriptGiven = args.some(
+      (a) => a === '-e' || a === '-f' || a.startsWith('--expression') || a.startsWith('--file'),
+    );
+    const rest = positionals(new Set(['e', 'f', 'l']));
+    // 无 -e/-f 时首个位置参数是脚本本身，不是文件
+    return scriptGiven ? rest : rest.slice(1);
+  }
+
+  if (key === 'perl' || key === 'perl5') {
+    const scriptGiven = args.some((a) => a === '-e' || a === '-E');
+    const rest = positionals(new Set(['e', 'E', 'I', 'M', 'm', 'x']));
+    return scriptGiven ? rest : rest.slice(1);
+  }
+
+  if (key === 'awk' || key === 'gawk' || key === 'mawk' || key === 'nawk') {
+    const programGiven = args.some((a) => a === '-f' || a.startsWith('--file'));
+    const rest = positionals(new Set(['f', 'v', 'F', 'i', 'e']));
+    return programGiven ? rest : rest.slice(1);
+  }
+
+  if (key === 'dd') {
+    const targets: string[] = [];
+    for (const a of args) {
+      if (a.startsWith('of=')) {
+        const value = a.slice(3);
+        if (value) targets.push(value);
+      }
+    }
+    return targets;
+  }
+
+  return [];
 }
 
 /**
@@ -620,7 +791,7 @@ function evaluateSegment(seg: ParsedSegment, cwd?: string): RiskFactor[] {
   // 保护路径读取 = medium（仅记录）——系统文件读取是无人值守运维的常规诊断面，
   // 升 high 会让 T1 无人值守流在 fail-closed 确认语义下被拒，故不与 file_read 的
   // high 追平（tier 级口径差异待拍板，见 security-open-issues SEC-12）。
-  if (READ_ONLY_COMMANDS.has(key)) {
+  if (READ_ONLY_COMMANDS.has(key) || (IN_PLACE_EDIT_COMMANDS.has(key) && !hasInPlaceFlag(key, seg.args))) {
     factors.push({
       source: 'operation',
       description: `只读操作: ${cmd}`,
@@ -751,6 +922,40 @@ function evaluateSegment(seg: ParsedSegment, cwd?: string): RiskFactor[] {
     factors.push({
       source: 'operation',
       description: `写入操作: ${cmd}`,
+      level: 'low',
+    });
+    return factors;
+  }
+
+  // 就地编辑命令（SEC-17）：sed -i / perl -i / awk -i / dd of= 等不经过
+  // WRITE_COMMANDS（它们不是「以路径为末位参数」的写命令），历史上落 unknown
+  // → guard 不产生 violation → **直接放行**，即使不在任何 grant 内也能改系统
+  // 文件。这里把这些形态的**目标路径**送进同一套路径分级：protected→critical，
+  // sensitive→high，与 `>` 重定向 / file_write 同档。
+  const inPlaceTargets = extractInPlaceEditTargets(key, seg.args, cwd);
+  if (inPlaceTargets.length > 0) {
+    for (const target of inPlaceTargets) {
+      if (isUnresolvableTarget(target)) {
+        factors.push({
+          source: 'target',
+          description: `就地编辑目标不可静态解析（变量/命令替换）: ${target}`,
+          level: 'unknown',
+        });
+        continue;
+      }
+      const pathRisk = classifyPath(target, cwd);
+      factors.push({
+        source: 'target',
+        description: `就地编辑目标: ${target} (${pathRisk})`,
+        level: evaluateDeleteRisk(pathRisk, false),
+        path: normalizePath(target, cwd),
+        pathOp: 'write',
+        ...(pathRisk === 'protected' ? { guidance: protectedWriteGuidance(target) } : {}),
+      });
+    }
+    factors.push({
+      source: 'operation',
+      description: `就地编辑: ${cmd}`,
       level: 'low',
     });
     return factors;

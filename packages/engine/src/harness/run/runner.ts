@@ -1553,6 +1553,7 @@ export class SessionAwareRunner {
           requiresJail,
           buildOpsJailState,
         } = await import('../extension/execution-environment/effect-policy.js');
+        const { expandHomePath } = await import('../../paths.js');
         const { probeProcessIsolation } = await import(
           '../extension/execution-environment/process-isolation.js'
         );
@@ -1580,7 +1581,11 @@ export class SessionAwareRunner {
             | { setTrustedWrite?: (ctx: unknown) => void }
             | undefined;
           if (policy && typeof policy.setTrustedWrite === 'function') {
-            const roots = mergeTransactionRoots(eff.transactionRoots ?? [], sessionExtraRoots);
+            // 路径取自 declaredTransactionRoots（**绝对路径**），**不能**取
+            // transactionRootKinds——那是语义标签 `'workspace'|'memory'|'host'`，
+            // 拿标签匹配真实路径永远失败，受信写根会静默失效（v0.137.15 修）。
+            // workspace 不在其中：它是工具基准目录，不是「授权写系统路径」。
+            const roots = mergeTransactionRoots(eff.declaredTransactionRoots, sessionExtraRoots);
             policy.setTrustedWrite(
               roots.length > 0
                 ? {
