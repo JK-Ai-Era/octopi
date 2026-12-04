@@ -23,7 +23,17 @@ export interface AgentEventMap {
      */
     stopReason?: string;
   };
-  'engine.error': { error: string; reason?: string };
+  'engine.error': {
+    error: string;
+    /**
+     * 来源类别（退出码轴）：'model' = 模型层（LLM 调用彻底失败，重试可能有意义）；
+     * 'internal' = 引擎侧（持久化/内部异常/授权拒绝，盲目重试无意义）。
+     * 缺省按 'model' 处理（向后兼容）。
+     */
+    kind?: 'model' | 'internal';
+    /** 细分原因：model 时为 ErrorReason（auth/rate_limit/…，classifyError 单源）；internal 时如 denied */
+    reason?: string;
+  };
   /**
    * 模型调用即将重试（重试窗口对用户可见）
    *

@@ -16,11 +16,14 @@ import { buildFromConfigFile, loadConfig } from '../config.js';
 export const RUN_EXIT_CODES = {
   OK: 0,
   SETUP: 1,
+  /** 模型层失败（LLM 调用彻底失败；细分见摘要 errorKind = ErrorReason） */
   MODEL: 2,
   TIMEOUT: 3,
   FATAL: 4,
   /** 引擎主动终止（loop should_stop/aborted：安全熔断、预算/上下文/策略、监督器） */
   STOPPED: 5,
+  /** 引擎侧失败/拒止（内部异常、持久化失败、授权拒绝——非模型层，盲目重试无意义） */
+  ENGINE: 6,
 } as const;
 
 interface RunSummary {
@@ -32,6 +35,8 @@ interface RunSummary {
   exitCode: number;
   /** 引擎主动停止的闸门原因（P5 终态口径；与 engine.end.stopReason 同源） */
   stopReason?: string;
+  /** 错误细分（错误发生时）：model 时为 ErrorReason（auth/rate_limit/…），internal 时如 denied/internal */
+  errorKind?: string;
 }
 
 /**
@@ -215,7 +220,12 @@ export async function runCommand(args: CliArgs): Promise<number> {
   let finalContent = '';
   const toolCalls: string[] = [];
   let steps = 0;
-  let modelError: string | undefined;
+  /** run 级失败（engine.error 或流内异常逃逸） */
+  let runError: string | undefined;
+  /** 错误来源类别（engine.error.kind）：model=模型层 / internal=引擎侧 */
+  let errorKind: 'model' | 'internal' | undefined;
+  /** 错误细分（engine.error.reason）：ErrorReason 或 denied 等 */
+  let errorReason: string | undefined;
   /** loop 终态（engine.end.reason：completed / should_stop / aborted） */
   let engineEndReason: string | undefined;
   /** 停止闸门（engine.end.stopReason；仅 should_stop 终态带出） */
@@ -242,6 +252,9 @@ export async function runCommand(args: CliArgs): Promise<number> {
         // stopReason 只带停止闸门（与 engine.end.stopReason 同源，评审 F6）：
         // 无闸门的非完成终态（no_terminal/aborted）留空，不造第五种形状
         ...(stopReason ? { stopReason } : {}),
+        // 错误细分（与 engine.error 同源）：model 时 = ErrorReason（auth/rate_limit/…），
+        // internal 时 = denied/internal 等；仅错误发生时出现
+        ...(runError ? { errorKind: errorReason ?? errorKind ?? 'unknown' } : {}),
       };
       process.stdout.write(JSON.stringify(summary) + '\n');
     }
@@ -303,16 +316,19 @@ export async function runCommand(args: CliArgs): Promise<number> {
       if (type === 'engine.end' && typeof data.reason === 'string') {
         // loopEndReason='error' 时 adaptLoopEvent 映射为 engine.error（data.error 为字符串）。
         // 'should_stop' 不是成功收口（引擎主动终止：安全熔断/预算/上下文/监督器），
-        // 不清 modelError 也不按完成处理——终态判定见收尾退出码块。
+        // 不清 runError 也不按完成处理——终态判定见收尾退出码块。
         engineEndReason = data.reason;
         if (typeof data.stopReason === 'string') engineStopReason = data.stopReason;
         if (data.reason === 'completed') {
-          modelError = undefined;
+          runError = undefined;
         }
       }
       if (type === 'engine.error' && typeof data.error === 'string') {
-        // 模型层失败的权威信号：agent_end.reason='error' 映射而来（含重试耗尽后的 abort）
-        modelError = data.error;
+        // run 级失败的权威信号：agent_end.reason='error' 映射而来（含重试耗尽后的 abort）。
+        // kind/reason 随事件带出（引擎侧分类单源）：退出码分流与摘要取证都用它
+        runError = data.error;
+        if (data.kind === 'model' || data.kind === 'internal') errorKind = data.kind;
+        if (typeof data.reason === 'string') errorReason = data.reason;
       }
     }
   } catch (err) {
@@ -321,22 +337,34 @@ export async function runCommand(args: CliArgs): Promise<number> {
       return finish(RUN_EXIT_CODES.TIMEOUT);
     }
     const msg = err instanceof Error ? err.message : String(err);
-    modelError = modelError ?? msg;
+    if (runError) {
+      // 混合失败（评审 F5）：首错定级（终态因果序——run 已因首错终止，第二错是
+      // 附带损伤），但第二错不吞——显式打 stderr 留痕，禁止静默丢第二现场
+      console.error(`run: 收尾异常（不改变退出码归因）— ${msg}`);
+    } else {
+      runError = msg;
+      // 流内异常逃逸 = 引擎机械层失败（loop 对业务错误永不 throw）
+      if (!errorKind) errorKind = 'internal';
+    }
   } finally {
     // 结束即解除武装：迟到的定时器回调不得把已完成的 run 翻成超时（评审 F5）
     if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
     abort.abort(); // 幂等；确保流内等待点全部释放
   }
 
-  // 判定顺序：超时 > 模型失败 > 引擎主动终止 > 成功。超时是更根本的因（错误可能只是超时中断的下游表象）
+  // 判定顺序：超时 > run 失败（模型层→2 / 引擎侧→6）> 引擎主动终止 > 成功。
+  // 超时是更根本的因（错误可能只是超时中断的下游表象）
   if (timedOut) {
     console.error('run: 超时中止（--timeout 到点）');
     return finish(RUN_EXIT_CODES.TIMEOUT);
   }
 
-  if (modelError) {
-    console.error(`run: 失败 — ${modelError}`);
-    return finish(RUN_EXIT_CODES.MODEL);
+  if (runError) {
+    console.error(`run: 失败 — ${runError}`);
+    // 分类轴（engine.error.kind，引擎侧分类单源）：'model'=模型层失败（重试可能
+    // 有意义）→ 2；'internal'=引擎侧失败/拒止（持久化/内部/授权）→ 6。
+    // 缺省按 model（向后兼容旧行为）。
+    return finish(errorKind === 'internal' ? RUN_EXIT_CODES.ENGINE : RUN_EXIT_CODES.MODEL);
   }
 
   // 完成必须有终态凭证：engine.end 只有 reason='completed' 才算完成（fail-loud，

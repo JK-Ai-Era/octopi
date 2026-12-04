@@ -108,13 +108,15 @@ initialized → TUI chat.
 mechanism — same config bridge as the gateway (persona, tools, skills, memory,
 session persistence), no TUI and no server. Give the prompt inline or with
 `--file`; the process exit code is the contract (`0` completed, `1` setup,
-`2` run failure — model or engine internals, reason on stderr, `3` timeout,
-`4` fatal, `5` engine-stopped or missing terminal — security/budget/context/
-guard) and `--json` prints a summary line of its own on every terminal outcome
-(sessionId, steps, toolCalls, durationMs, exitCode, `stopReason` — the stop
-gate, present only when one fired). Sessions are persisted to
-`OCTOPI_HOME/sessions` (JSONL) like every other runtime host; `--session` is
-single-shot identity — an existing id is refused, never resumed. Example:
+`2` model-layer failure, `3` timeout, `4` fatal, `5` engine-stopped or missing
+terminal, `6` engine-side failure or denial (internal, persistence, denied)) and
+`--json` prints a summary line of its own on every terminal outcome (sessionId,
+steps, toolCalls, durationMs, exitCode, `stopReason` — the stop gate, present
+only when one fired — and `errorKind` — the error class, e.g. `auth` /
+`rate_limit` for model failures or `internal` / `denied` engine-side). Sessions
+are persisted to `OCTOPI_HOME/sessions` (JSONL) like every other runtime host;
+`--session` is single-shot identity — an existing id is refused, never resumed.
+Example:
 
 ```bash
 octopi run --file task.txt --json -q

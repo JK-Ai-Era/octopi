@@ -303,7 +303,16 @@ export async function* withAgentRunHooks(
     failure = unwrapExtensionTerminalError(error);
     reason = failure instanceof HookDeniedError ? 'denied' : 'error';
     success = isSuccessfulRunEnd(reason);
-    yield { type: 'agent_end', reason: 'error', timestamp: Date.now(), error: failure };
+    // 扩展钩子机械层失败（含拒绝）：来源标记 'host'，不冒充模型层错误；
+    // 拒绝的细分随事件带出（评审 F6：此处是唯一知道 denied 的地方）
+    yield {
+      type: 'agent_end',
+      reason: 'error',
+      timestamp: Date.now(),
+      error: failure,
+      errorOrigin: 'host',
+      ...(reason === 'denied' ? { errorReason: 'denied' } : {}),
+    };
   } finally {
     const messages = context.messages;
     await port.observe('loop_end', {

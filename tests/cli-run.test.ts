@@ -7,12 +7,13 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
-import { writeFileSync, mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync, rmSync, existsSync, readFileSync, chmodSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from '../src/cli/args.js';
 import { runCommand, RUN_EXIT_CODES } from '../src/cli/run.js';
+import { POSIX_FILE_MODE } from './helpers/file-mode.js';
 
 // ── 临时目录 ──
 
@@ -142,6 +143,7 @@ describe('octopi run · exit code contract', () => {
       TIMEOUT: 3,
       FATAL: 4,
       STOPPED: 5,
+      ENGINE: 6,
     });
   });
 });
@@ -355,6 +357,54 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
     }
   }, 60_000);
 
+  test.skipIf(
+    // 评审 F4：chmod 造只读仅在 POSIX 非 root 下真实生效（Windows 是 ACL 面、
+    // root 无视权限位——两种平台跑这条都会假红），按 tests/helpers/file-mode.ts 口径跳过
+    !POSIX_FILE_MODE || (process.getuid?.() ?? 0) === 0,
+  )('disk failure surfaces as ENGINE exit code (not model failure)', async () => {
+    // 错误分类学锁（大哥点名的误导：磁盘错走 code 2 会让评测以为重试有意义）。
+    // 机制：sessions 目录只读 → 持久化 EACCES 从流内**逃逸**（收口 catch 的
+    // engine.error 是遥测面，不进 CLI 流）→ run.ts 逃逸按引擎侧定级 → 退出码 6，
+    // 摘要 errorKind=internal（评审 F2：定级在逃逸路径，不在遥测发射点）。
+    const mock = await startSseMock('hello from mock');
+    const sessionsDir = join(tempDir, 'sessions');
+    mkdirSync(sessionsDir, { recursive: true, mode: 0o500 });
+    const writes: string[] = [];
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    try {
+      const configPath = join(tempDir, 'octopi.json');
+      writeFileSync(configPath, JSON.stringify({
+        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        models: {
+          providers: {
+            mock: {
+              baseUrl: mock.url,
+              apiKey: 'test-key',
+              api: 'openai-completions',
+              models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            },
+          },
+        },
+      }, null, 2));
+
+      const code = await runCommand(
+        makeArgs(['run', 'persist will fail', '-c', configPath, '--session', 'disk-check-1', '--json']),
+      );
+      expect(code).toBe(RUN_EXIT_CODES.ENGINE);
+      const lastLine = writes.join('').trimEnd().split('\n').pop() ?? '';
+      const summary = JSON.parse(lastLine) as { exitCode: number; errorKind?: string };
+      expect(summary.exitCode).toBe(RUN_EXIT_CODES.ENGINE);
+      expect(summary.errorKind).toBe('internal');
+    } finally {
+      spy.mockRestore();
+      chmodSync(sessionsDir, 0o700); // 还原权限，保证 tempDir 可清理
+      await mock.close();
+    }
+  }, 60_000);
+
   test('unknown agent id exits with SETUP and lists available agents', async () => {
     const mock = await startSseMock('unused');
     try {
@@ -436,16 +486,17 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
 
       const args = makeArgs(['run', 'hi', '-c', configPath, '--json']);
       const code = await runCommand(args);
-      // 引擎对鉴权错的重试面可能把它变成 error 事件或异常——都属 MODEL 层失败
-      expect([RUN_EXIT_CODES.MODEL, RUN_EXIT_CODES.SETUP]).toContain(code);
-      if (code === RUN_EXIT_CODES.MODEL) {
-        // 失败终态同样有摘要行（评审 F8b）：独占一行、exitCode 真实；
-        // 无停止闸门就不带 stopReason（F6：不造第五种形状）
-        const lastLine = writes.join('').trimEnd().split('\n').pop() ?? '';
-        const summary = JSON.parse(lastLine) as { exitCode: number; stopReason?: string };
-        expect(summary.exitCode).toBe(RUN_EXIT_CODES.MODEL);
-        expect(summary.stopReason).toBeUndefined();
-      }
+      // 401 在 run 阶段必达 engine.error（模型层）：断言无条件（评审 F7：分支
+      // 跳过的断言等于没锁）
+      expect(code).toBe(RUN_EXIT_CODES.MODEL);
+      // 失败终态同样有摘要行（评审 F8b）：独占一行、exitCode 真实；
+      // 无停止闸门就不带 stopReason（F6：不造第五种形状）
+      const lastLine = writes.join('').trimEnd().split('\n').pop() ?? '';
+      const summary = JSON.parse(lastLine) as { exitCode: number; stopReason?: string; errorKind?: string };
+      expect(summary.exitCode).toBe(RUN_EXIT_CODES.MODEL);
+      expect(summary.stopReason).toBeUndefined();
+      // 错误分类随摘要带出：401 → 模型层 auth（与引擎事件同源）
+      expect(summary.errorKind).toBe('auth');
     } finally {
       spy.mockRestore();
       await mock.close();

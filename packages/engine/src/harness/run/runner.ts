@@ -13,6 +13,8 @@
 
 import type { Message, Step, SessionStatus } from '@octopi-agent/core/types.js';
 import { getTextContent } from '@octopi-agent/core/types.js';
+import { classifyError } from '@octopi-agent/core/loop/error-classifier.js';
+import type { AgentEventMap } from '../shared/events/agent-event-map.js';
 import type { ToolContextProvider } from '../agent/builder.js';
 import * as pluginToolPolicyAdapter from '../extension/plugin-ecosystem/tools/plugin-tool.js';
 import { tightenSessionRights } from '../governance/session-acl/rights.js';
@@ -430,7 +432,22 @@ export function adaptLoopEvent(
         const errorText = event.error instanceof Error ? event.error.message : String(event.error ?? 'Unknown error');
         // 收口要落失败凭证（runStopped 消息）；不在此留痕的话，重载会话后事故无影无踪
         state.errorMessage = errorText;
-        return { type: 'engine.error', timestamp: event.timestamp, agentId: meta.agentId, sessionId: meta.sessionId, data: { error: errorText } };
+        // 来源类别（errorOrigin 在 loop 两个 error 终态点标记）：'model' = LLM 调用
+        // 彻底失败；'host' = 宿主回调/引擎机械层。缺省按 'model'（旧行为把所有
+        // error 记模型层，保守不外翻——引擎侧发射点（ACL/收口 catch）显式标
+        // kind:'internal'）。
+        // 细分 reason 优先用事件带出的分类点结果（评审 F1：guidance 包装后重分类
+        // 会丢 name/status）；缺省才对 event.error 兜底分类（第三方 loop 兼容）。
+        const kind = event.errorOrigin === 'host' ? 'internal' : 'model';
+        const reason =
+          event.errorReason ?? (kind === 'model' ? classifyError(event.error).reason : undefined);
+        return {
+          type: 'engine.error',
+          timestamp: event.timestamp,
+          agentId: meta.agentId,
+          sessionId: meta.sessionId,
+          data: { error: errorText, kind, ...(reason ? { reason } : {}) },
+        };
       }
       return {
         type: 'engine.end',
@@ -1295,7 +1312,13 @@ export class SessionAwareRunner {
             timestamp: Date.now(),
             agentId: _agentId,
             sessionId,
-            data: { error: auth.reason ?? 'session ACL denied run' },
+            // 授权拒绝是引擎侧拒止（非模型层失败）：分类轴与退出码分流依据
+            // satisfies 让 data 形状过 event-map 校验（整事件 as never 绕过了它）
+            data: {
+              error: auth.reason ?? 'session ACL denied run',
+              kind: 'internal',
+              reason: 'denied',
+            } satisfies AgentEventMap['engine.error'],
           } as never;
           return;
         }
@@ -2871,7 +2894,8 @@ export class SessionAwareRunner {
             timestamp: Date.now(),
             agentId: _agentId,
             sessionId,
-            data: { error: observerErrorMsg },
+            // 收口 catch：引擎机械层失败（含持久化），非模型层
+            data: { error: observerErrorMsg, kind: 'internal' },
           });
 
           // 通知子系统：异常路径下保持生命周期可感知

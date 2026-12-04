@@ -111,7 +111,7 @@ Examples:
   octopi run -c ./my-config.json "fix the failing test in tests/a.test.ts"
   octopi run --file task.txt --json -q
 
-Exit codes for run: 0=completed 1=setup/config error 2=run failure (model/engine internals) 3=timeout 4=fatal 5=engine-stopped or missing terminal (security/budget/context/guard)
+Exit codes for run: 0=completed 1=setup/config error 2=model-layer failure (errorKind=auth/rate_limit/…) 3=timeout 4=fatal 5=engine-stopped or missing terminal (security/budget/context/guard) 6=engine-side failure/denied (internal/persistence/denied)
 `);
 }
 

@@ -188,7 +188,8 @@ export async function* agentLoop(
           Object.assign(currentContext, update.context);
         }
       } catch (error) {
-        yield { type: 'agent_end', reason: 'error', timestamp: Date.now(), error };
+        // beforeStep 是宿主回调：失败属引擎侧，不冒充模型层错误（来源标记）
+        yield { type: 'agent_end', reason: 'error', timestamp: Date.now(), error, errorOrigin: 'host' };
         return;
       }
     }
@@ -310,7 +311,17 @@ export async function* agentLoop(
         // action === 'abort'
       }
       // abort / 无 onError：yield 终态事件后干净退出（不抛）
-      yield { type: 'agent_end', reason: 'error', timestamp: Date.now(), error: llmError };
+      // 来源标记：LLM 调用彻底失败 = 模型层（与宿主回调失败区分）。
+      // errorReason 在此分类点带出（classified 来自包装前的 llmError）——事后
+      // 重分类会因 guidance 包装丢 name/status（评审 F1）
+      yield {
+        type: 'agent_end',
+        reason: 'error',
+        timestamp: Date.now(),
+        error: llmError,
+        errorOrigin: 'model',
+        errorReason: classified.reason,
+      };
       return;
     }
 

@@ -6,6 +6,59 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.13 (2026-12-04)
+
+### feat(engine): classify run failures by source boundary — model-layer vs engine-side
+
+The exit-code taxonomy had a hole (surfaced during eval forensics): a disk
+failure (`EACCES`/`ENOSPC` on `OCTOPI_HOME/sessions`) surfaced through the same
+`engine.error` channel as an LLM failure and exited `2` ("model failure") —
+telling CI/eval consumers "retry may help" for an engine-side breakage that
+retrying cannot fix.
+
+- **Classification axis = which boundary the error crossed**, decided
+  structurally at the emitter — never by text sniffing. The loop (the only
+  layer that knows) tags its two error terminals with `errorOrigin`:
+  `'model'` for a definitive LLM call failure, `'host'` for a `beforeStep`
+  host-callback failure. Runner-side emitters tag explicitly where they exist:
+  session-ACL denial (`reason: 'denied'`) and the telemetry close-out carry
+  `kind: 'internal'`. Note the CLI's error terminal is driven by **stream
+  escapes** (thrown) — the close-out `engine.error` is an observer-side event,
+  not a stream event — and escapes are classified internal by construction
+  (the loop never throws business errors).
+- **`engine.error` gains `kind: 'model' | 'internal'`** plus `reason` (fine
+  class). The fine class is produced **at the classification point**: the loop
+  classifies the raw error (`classifyError`, single-sourced with the
+  ErrorStrategy's classifier) and rides it out as `errorReason` on the terminal
+  event — before `withAbortGuidance` wrapping can strip `name`/status codes
+  (re-classifying the wrapper degrades `content_filter` and structured statuses
+  to `unknown`). `adaptLoopEvent` only re-classifies as a fallback for
+  third-party loops; engine-side fine values include `denied` (hook denials
+  carry it from the emitter that knows). Additive: the raw `error` payload is
+  untouched, so `withAbortGuidance` / extension-hook error unwrapping keep
+  working unchanged. Missing `kind` behaves as `'model'` (the pre-existing
+  behavior; never silently flips an old caller into the new code). Note:
+  `engine.error.reason` also feeds the observer timeline's generic `reason`
+  field (additive semantics on that telemetry surface).
+- **Exit codes split honestly**: `2` = model-layer failure (its original
+  meaning, retry may help), new **`6` = engine-side failure/denied** (internal,
+  persistence, authorization — blind retry is meaningless). The `--json`
+  summary gains `errorKind` (the fine class) on error terminals. On a mixed
+  failure the first error keeps the classification (terminal causal order) and
+  the second is printed to stderr — never swallowed.
+
+Tests: producer-level locks in `tests/loop-error-origin.test.ts` (both loop
+terminals driven end-to-end: structured `status: 429` survives to
+`errorReason: 'rate_limit'` — the pre-wrap classification regression — and a
+`beforeStep` throw tags `host`); source-boundary adapter mapping (model→auth /
+host→internal / absent→model / event `errorReason` precedence) in
+run-stop-visibility; e2e `EACCES` on a read-only `sessions/` dir → exit 6 +
+`errorKind: 'internal'` (gated to POSIX non-root per the file-mode helper
+conventions — `chmod` protection is meaningless on Windows/root); e2e 401 →
+exit 2 + `errorKind: 'auth'` (assertions unconditional).
+Docs: `arch/headless-run-cli.md` §2 table (rows 2/6 + classification rule),
+`octopi --help`, README + README.zh in lockstep.
+
 ## v0.137.12 (2026-12-04)
 
 ### fix(cli): headless `octopi run` persists session transcripts and exits 5 on engine-stopped runs

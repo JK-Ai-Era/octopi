@@ -91,12 +91,13 @@ octopi --version     # 已安装版本（也可: octopi version / -v）
 
 **无人值守 / CI**：`octopi run` 以完整 agent 机制执行一条提示词——与 gateway 同一配置桥
 （persona、工具、技能、记忆、会话持久化），不启 TUI、不启服务。提示词直接内联或用
-`--file` 给文件；进程退出码即契约（`0` 完成、`1` 配置错、`2` run 级失败——模型层或
-引擎内部错（原因见 stderr）、`3` 超时、`4` 致命错、`5` 引擎主动终止或缺失终态——
-安全熔断/预算/上下文/监督器），`--json` 会在每个终态（含失败）**独占一行**打摘要
-（sessionId、steps、toolCalls、durationMs、exitCode、`stopReason`——仅停止闸门触发
-时出现）。会话与其它 runtime 宿主一样落 `OCTOPI_HOME/sessions`（JSONL）；`--session`
-是单发身份不是续聊开关——撞已有 id 直接拒绝，绝不续聊。示例：
+`--file` 给文件；进程退出码即契约（`0` 完成、`1` 配置错、`2` 模型层失败、`3` 超时、
+`4` 致命错、`5` 引擎主动终止或缺失终态、`6` 引擎侧失败/拒止——内部错/持久化/授权），
+`--json` 会在每个终态（含失败）**独占一行**打摘要（sessionId、steps、toolCalls、
+durationMs、exitCode、`stopReason`——仅停止闸门触发时出现、`errorKind`——错误细分：
+模型层为 `auth`/`rate_limit` 等，引擎侧为 `internal`/`denied`）。会话与其它 runtime
+宿主一样落 `OCTOPI_HOME/sessions`（JSONL）；`--session` 是单发身份不是续聊开关——
+撞已有 id 直接拒绝，绝不续聊。示例：
 
 ```bash
 octopi run --file task.txt --json -q

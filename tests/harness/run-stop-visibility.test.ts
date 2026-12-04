@@ -306,6 +306,49 @@ describe('② 停止必须可见：桥接捕获原因', () => {
     expect(blockedThenDone.loopEndReason).not.toBe('should_stop');
   });
 
+  it('engine.error 来源分类：model 带 ErrorReason，host 归 internal', () => {
+    // LLM 彻底失败（loop errorOrigin='model'）→ kind model + reason（classifyError 单源）
+    const modelErr = adaptLoopEvent(
+      { type: 'agent_end', reason: 'error', timestamp: 2, error: new Error('OpenAI API error 401: bad key'), errorOrigin: 'model' },
+      meta,
+      newState(),
+    );
+    expect(modelErr?.data).toMatchObject({ kind: 'model', reason: 'auth' });
+
+    // 宿主回调失败（errorOrigin='host'）→ 引擎侧，不冒充模型层
+    const hostErr = adaptLoopEvent(
+      { type: 'agent_end', reason: 'error', timestamp: 2, error: new Error('beforeStep blew'), errorOrigin: 'host' },
+      meta,
+      newState(),
+    );
+    expect(hostErr?.data).toMatchObject({ kind: 'internal' });
+    expect(hostErr?.data).not.toHaveProperty('reason');
+
+    // 缺省（旧调用方）按 model：保守不外翻既有语义
+    const legacy = adaptLoopEvent(
+      { type: 'agent_end', reason: 'error', timestamp: 2, error: new Error('boom') },
+      meta,
+      newState(),
+    );
+    expect(legacy?.data).toMatchObject({ kind: 'model' });
+
+    // errorReason 以事件带出的**分类点**结果为准（评审 F1：事后重分类会丢 name/status）
+    const preclassified = adaptLoopEvent(
+      { type: 'agent_end', reason: 'error', timestamp: 2, error: new Error('plain boom'), errorOrigin: 'model', errorReason: 'content_filter' },
+      meta,
+      newState(),
+    );
+    expect(preclassified?.data).toMatchObject({ kind: 'model', reason: 'content_filter' });
+
+    // host 侧拒绝细分随事件带出（评审 F6：denied 只有发射点知道）
+    const denied = adaptLoopEvent(
+      { type: 'agent_end', reason: 'error', timestamp: 2, error: new Error('hook denied'), errorOrigin: 'host', errorReason: 'denied' },
+      meta,
+      newState(),
+    );
+    expect(denied?.data).toMatchObject({ kind: 'internal', reason: 'denied' });
+  });
+
   it('engine.end 载荷 P5 口径：stopReason 仅随 should_stop 带出', () => {
     // 熔断终态：should_stop → engine.end 带 stopReason（CLI/CI 据此出退出码 5）
     const stopped = newState();

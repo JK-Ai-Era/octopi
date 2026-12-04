@@ -392,7 +392,25 @@ export interface AgentLoopConfig extends ToolHooksConfig, StepHooksConfig {
  */
 export type AgentLoopEvent =
   | { type: 'agent_start'; timestamp: number }
-  | { type: 'agent_end'; reason: 'completed' | 'aborted' | 'error' | 'should_stop'; timestamp: number; error?: unknown }
+  | {
+      type: 'agent_end';
+      reason: 'completed' | 'aborted' | 'error' | 'should_stop';
+      timestamp: number;
+      error?: unknown;
+      /**
+       * error 的来源边界（仅 reason='error' 有意义）：loop 是唯一知道错误
+       * 跨过了哪条边界的地方——'model' = LLM 调用彻底失败（协议层）；
+       * 'host' = 宿主回调（beforeStep）失败（引擎机械层）。
+       * 缺省按 'model' 处理（向后兼容：旧行为把所有 error 记成模型层）。
+       */
+      errorOrigin?: 'model' | 'host';
+      /**
+       * 细分原因（可选）：**在分类点（包装发生前）**由 `classifyError` 得出并随事件带出
+       * ——guidance 包装会吞掉 name/status，事后重分类会把 content_filter/结构化
+       * 状态码降级成 unknown（评审 F1）。model 时为 ErrorReason；host 侧如 'denied'。
+       */
+      errorReason?: string;
+    }
   | { type: 'step_start'; timestamp: number }
   /**
    * 一轮 LLM 结束。
