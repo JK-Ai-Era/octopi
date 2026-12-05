@@ -6,6 +6,26 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.20 (2026-12-05)
+
+### fix(subsystems): subsystem tool face = the process-wide tool universe
+
+`tools.mode: full` resolved subsystem tools with a hardcoded
+`listForAgent('default')`, and `subset` looked names up in the global layer only
+(`getTool(name)`). Agent-mounted plugin tools were therefore invisible to
+subsystems unless the agent happened to be named `default`; `subset` silently
+skipped names it could not find and quietly degraded the subsystem.
+
+- `ToolBus.listAll()` (new): global registrations ∪ every per-agent mount — the
+  tool universe a process-wide consumer should see. **BREAKING (types):**
+  external `ToolBus` implementers must add `listAll()`.
+- `resolveTools`: `full` uses `listAll()`; `subset` resolves against the same
+  universe and **fails loudly** (`subsystem_tools_unresolved: …`) at first
+  trigger when a declared name is missing, instead of silently dropping it.
+- Subsystems serve every agent and deliberately do **not** follow one agent's
+  `tools.allow` (that policy governs the runner's LLM tool surface).
+  `docs/autonomous-subsystem.md` + `.zh.md` updated to the new semantics.
+
 ## v0.137.19 (2026-12-05)
 
 ### fix(security): empty `tools.allow` is fail-closed — no more "empty = unrestricted"

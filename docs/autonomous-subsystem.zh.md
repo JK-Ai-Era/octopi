@@ -227,8 +227,8 @@ tools:
 | 模式 | 语义 |
 |------|------|
 | `none` | 无工具（默认） |
-| `subset` | 从主 Agent 工具集中选子集（需 `names`） |
-| `full` | 继承主 Agent 全部工具 |
+| `subset` | 从进程工具全集（全局注册 ∪ 各 agent 挂载）中选子集（需 `names`；名单在总线上缺失时显式报错，不静默跳过） |
+| `full` | 进程工具全集（全局注册 ∪ 各 agent 挂载）。子系统服务所有 agent，**不**跟随单一 agent 的 `tools.allow` |
 | `custom` | 完全自定义工具集（需 `definitions`） |
 
 ### 7.2 通过代码注册

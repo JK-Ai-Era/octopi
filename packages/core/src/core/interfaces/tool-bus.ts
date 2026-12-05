@@ -62,6 +62,15 @@ export interface ToolBus {
   /** 列出 agent 可用的所有工具（合并全局 + agent 级） */
   listForAgent(agentId: string): RegisteredTool[];
 
+  /**
+   * 列出总线上全部工具（全局 ∪ 所有 agent 级挂载）
+   *
+   * 服务全进程的消费者（如自主子系统）不绑定单一 agent 视角。
+   * 同名冲突时 agent 级优先于全局；跨 agent 同名则取 agent 挂载顺序的后者
+   * （实现按 agent 首次挂载顺序遍历，非全局注册顺序）。
+   */
+  listAll(): RegisteredTool[];
+
   // ── 解析 ──
 
   /**

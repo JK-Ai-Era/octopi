@@ -705,18 +705,32 @@ export class SubsystemRuntime {
 
   /**
    * 解析子系统的工具集
+   *
+   * full/subset 取进程工具全集（全局 ∪ 所有 agent 级挂载）——子系统服务所有
+   * agent，不绑定单一 agent 的挂载面；也刻意不套主 agent 的 tools.allow（那是
+   * runner 的 LLM 工具面策略，子系统有独立职责）。
    */
   private resolveTools(spec: SubsystemSpec): Map<string, RegisteredTool> | undefined {
     switch (spec.tools.mode) {
       case 'none':
         return undefined;
       case 'full':
-        return new Map(this.deps.mainTools.listForAgent('default').map(t => [t.definition.name, t]));
+        return new Map(this.deps.mainTools.listAll().map(t => [t.definition.name, t]));
       case 'subset': {
+        const available = new Map(this.deps.mainTools.listAll().map(t => [t.definition.name, t]));
         const result = new Map<string, RegisteredTool>();
+        const missing: string[] = [];
         for (const name of spec.tools.names ?? []) {
-          const tool = this.deps.mainTools.getTool(name);
+          const tool = available.get(name);
           if (tool) result.set(name, tool);
+          else missing.push(name);
+        }
+        // fail-loud：缺工具静默跳过会让子系统悄悄少能力（且只在调用时暴露为
+        // "模型看不到工具"），宁可在首次执行时显式失败
+        if (missing.length > 0) {
+          throw new Error(
+            `subsystem_tools_unresolved: subsystem "${spec.id}" declares tool(s) not present on the tool bus: ${missing.join(', ')}`,
+          );
         }
         return result;
       }

@@ -33,6 +33,23 @@ describe('DefaultToolBus.register', () => {
   });
 });
 
+describe('DefaultToolBus.listAll — 进程工具全集（子系统等全进程消费者用）', () => {
+  it('merges global tools and per-agent mounts across agents', () => {
+    const bus = new DefaultToolBus();
+    bus.register(tool('glob_tool'));
+    bus.registerForAgent('Website-Coder', tool('mount_a'));
+    bus.registerForAgent('Ops', tool('mount_b'));
+
+    // 回归：full 曾硬编码 listForAgent('default')，非 default agent 的挂载全部丢
+    expect(
+      bus
+        .listAll()
+        .map((t) => t.definition.name)
+        .sort(),
+    ).toEqual(['glob_tool', 'mount_a', 'mount_b']);
+  });
+});
+
 describe('DefaultToolBus.resolve — denyCapabilities 漏斗（M8）', () => {
   it('denyCapabilities 作用于 resolve/execute（此前只认 allow/deny 名）', async () => {
     const bus = new DefaultToolBus();

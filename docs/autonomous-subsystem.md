@@ -226,8 +226,8 @@ tools:
 | Mode | Semantics |
 |------|------|
 | `none` | No tools (default) |
-| `subset` | Subset of the main Agent tool set (requires `names`) |
-| `full` | Inherit all main Agent tools |
+| `subset` | Subset of the process tool universe (global registrations ∪ all per-agent mounts; requires `names`; a name missing from the bus fails the run loudly instead of being skipped) |
+| `full` | The whole process tool universe (global registrations ∪ all per-agent mounts). Subsystems serve every agent and do **not** follow one agent's `tools.allow` |
 | `custom` | Fully custom tool set (requires `definitions`) |
 
 ### 7.2 Register in code

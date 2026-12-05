@@ -120,6 +120,24 @@ export class DefaultToolBus implements ToolBus {
     return Array.from(tools.values());
   }
 
+  listAll(): RegisteredTool[] {
+    const tools = new Map<string, RegisteredTool>();
+
+    // 先加全局
+    for (const [name, tool] of this.globalTools) {
+      tools.set(name, tool);
+    }
+
+    // 再叠加各 agent 级挂载（同名 agent 级优先，与 listForAgent 合并语义一致）
+    for (const agentMap of this.agentTools.values()) {
+      for (const [name, tool] of agentMap) {
+        tools.set(name, tool);
+      }
+    }
+
+    return Array.from(tools.values());
+  }
+
   // ── 解析 ──
 
   resolve(agentId: string, policy?: ToolPolicy): RegisteredTool[] {
