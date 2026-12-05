@@ -6,6 +6,33 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.21 (2026-12-05)
+
+### fix(security): `tools.allow/deny` is enforced at the Agent tool face — bare `agent.run()` included
+
+The policy funnel only lived in `SessionAwareRunner.filterToolsForSessionRights`.
+`Agent.run()` consumed the unfiltered tool list, so a config-created agent
+honoured `tools.allow/deny` on the runner but not on the bare library path
+(`build({ mode: 'core' })` + `agent.run()`, README's documented entry).
+
+- `isToolFacePermitted(name, source, policy?, rights?)` — new single source for
+  the tool-face gate (plugin-source default + name/capability funnel), shared by
+  the runner (with session-rights intersection), the Agent face and prompt
+  rendering. Runner semantics are unchanged (literal extraction).
+- `Agent` takes `toolPolicy`; `run()` filters the LLM tool face through the gate
+  whenever a policy is declared. No policy = mechanism layer: the mount face is
+  untouched and the execution gate remains the boundary for plugin tools.
+- The mount surface (`agent.context.tools`, `security.setRegisteredTools`) is
+  deliberately **not** filtered — locked contract: denial surfaces at the LLM
+  face and at execution, not by unmounting.
+- `RuntimeToolContextProvider` seeds `agentToolPolicy` so the execution gate sees
+  the same policy as the face (review M1: a policy-allowed plugin tool is now
+  actually executable on bare `agent.run()`, not just visible).
+- The default system prompt is generated after all tools register and renders
+  the filtered face (review m3): it no longer advertises tools the agent cannot
+  call.
+- Docs: `docs/plugin-system.md` + `.zh.md` describe the enforcement boundary.
+
 ## v0.137.20 (2026-12-05)
 
 ### fix(subsystems): subsystem tool face = the process-wide tool universe

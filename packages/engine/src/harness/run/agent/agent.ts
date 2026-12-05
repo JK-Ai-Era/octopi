@@ -25,6 +25,7 @@ import { withResolvedModel } from '../model/run-scope.js';
 import { withRunScope } from '../run-scope.js';
 import { clampThinkingLevel } from '../../shared/types/thinking-level.js';
 import { integrateAgentHooks, voteAgentToolCall, withAgentRunHooks } from '../../extension/plugin-ecosystem/hooks/run-integration.js';
+import { isToolFacePermitted } from '../../extension/plugin-ecosystem/tools/plugin-tool.js';
 import type { ExtensionHookPort } from '../../extension/plugin-ecosystem/hooks/types.js';
 import type { ResolvedModel } from '../model/types.js';
 import type { HarnessLoopEvent } from '../reliability/harness-events.js';
@@ -52,6 +53,15 @@ export interface AgentOptions {
   systemPrompt?: string;
   /** 初始工具列表 */
   tools?: AgentTool[];
+
+  /**
+   * 工具面准入策略（config 面 `tools.allow/deny`）。
+   *
+   * 在 `run()` 的工具面上生效（与执行裁决同口径，单源 `isToolFacePermitted`）：
+   * config 创建的 agent 无论走 Runner 还是裸 `agent.run()` 都受 allow/deny 约束。
+   * 未设置 = 机制层（挂载面即工具面；插件工具的授权闸在执行层，见 plugin-tool）。
+   */
+  toolPolicy?: import('@octopi-agent/core/types.js').ToolPolicy;
 
   /**
    * 可靠性装备。可稍后 `setHarness()`；`run()` 前必须已就绪。
@@ -111,10 +121,12 @@ export class Agent {
     usage?: import('@octopi-agent/core/types/step.js').TokenUsage,
     step?: Message[],
   ) => Promise<void>;
+  private _toolPolicy?: import('@octopi-agent/core/types.js').ToolPolicy;
   /** Client Tool 会话可见性；undefined = 全部可见 */
   private _toolVisibilityFilter?: (sessionId: string, toolName: string) => boolean;
 
   constructor(options: AgentOptions) {
+    this._toolPolicy = options.toolPolicy;
     this._context = {
       systemPrompt: options.systemPrompt ?? '',
       messages: [],
@@ -384,7 +396,20 @@ export class Agent {
         };
       })() : {}),
     };
-    const context = options?.context ?? this._context;
+    // 工具面准入（SEC-2 单源 isToolFacePermitted）：config 面 tools.allow/deny 在
+    // Agent 层即生效——裸 agent.run() 与 Runner 同口径；session ACL 仍由 Runner 在其上
+    // 求交。**仅在策略声明时过滤**：无 toolPolicy = 机制层（挂载面即 face，插件工具的
+    // 授权闸在执行层）。不改写宿主传入的 context（I1），仅换本 run 的工具面。
+    const rawContext = options?.context ?? this._context;
+    const context: AgentContext =
+      this._toolPolicy !== undefined && rawContext.tools && rawContext.tools.length > 0
+        ? {
+            ...rawContext,
+            tools: rawContext.tools.filter((t) =>
+              isToolFacePermitted(t.name, t.source, this._toolPolicy),
+            ),
+          }
+        : rawContext;
     const runScope: import('../run-scope.js').RunScope = {
       sessionId: options?.runScope?.sessionId ?? this._contextSessionId,
       agentId: options?.runScope?.agentId ?? harness.agentId ?? 'default',

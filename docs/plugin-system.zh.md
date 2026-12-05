@@ -408,7 +408,7 @@ blockList → allowList → entries[id].enabled → manifest.enabledByDefault �
 }
 ```
 
-`researcher` 可以看到并执行 `acme_search`；`writer` 不能。`tools.deny` 同时覆盖精确 allow 和 `allow: ["*"]`。`tools.allow` 为空或未配置时，在 agent 的 runner 工具面上**不暴露任何**工具（builtin 与插件一致）：allowlist 是 fail-closed 的，要放开全部请显式写 `"*"`，或列出精确工具名。只想排除少数工具时写 `"allow": ["*"], "deny": [...]`——单独的 deny 列表不等于“全部”。两个配置入口（`octopi serve` 与 `octopi run` / `buildFromConfig`）共用同一套策略归一化；直接使用 `AgentBuilder`（或在自建 runtime 上调用 `Agent.run()`）属于机制层，须自行落实 `agentToolPolicy`（`createAgent` 已显式处理，保留宿主注册的工具）。
+`researcher` 可以看到并执行 `acme_search`；`writer` 不能。`tools.deny` 同时覆盖精确 allow 和 `allow: ["*"]`。`tools.allow` 为空或未配置时，在 agent 的 runner 工具面上**不暴露任何**工具（builtin 与插件一致）：allowlist 是 fail-closed 的，要放开全部请显式写 `"*"`，或列出精确工具名。只想排除少数工具时写 `"allow": ["*"], "deny": [...]`——单独的 deny 列表不等于“全部”。两个配置入口（`octopi serve` 与 `octopi run` / `buildFromConfig`）共用同一套策略归一化，且策略在 Agent 工具面本身生效——配置创建的 agent 无论走 Runner 还是裸 `Agent.run()` 都受 `tools.allow/deny` 约束（Runner 额外与会话权利求交）。直接嵌入 `AgentBuilder` 且不设 `agentToolPolicy` 属于机制层——没有可执行的策略，工具面由宿主自管（`createAgent` 显式声明 `"*"`，保留宿主注册的工具）。策略生效时，插件来源工具比 builtin 更严格：永远不继承空 allow，必须显式列名或 `"*"` 才会出现在工具面上；无策略时它们保持挂载，执行闸在 RunScope 策略未放行时拒绝执行。
 
 宿主把贡献挂载到每个 Agent 的 ToolBus，并按 Agent 策略过滤发给 LLM 的工具定义。ToolBus 直接执行和插件 handler 执行也会检查当前策略，因此“模型不可见”不是唯一授权检查。插件 Tool 不能静默覆盖 builtin 或已注册的 Tool；同名冲突会报错。
 

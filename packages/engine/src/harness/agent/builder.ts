@@ -203,9 +203,13 @@ class RuntimeToolContextProvider implements ToolContextProvider {
   private agentId = '';
   private messages: import('@octopi-agent/core/types.js').Message[] = [];
   private cwd?: string;
+  /** 兜底工具策略（config 面 tools.allow/deny）：RunScope toolRuntime 未携带时补上，
+   *  否则 convertToAgentTool 执行闸拿到 undefined 策略会误拒已放行的插件工具（复审 M1） */
+  private agentToolPolicy?: import('@octopi-agent/core/types.js').ToolPolicy;
 
-  constructor(defaults?: { cwd?: string }) {
+  constructor(defaults?: { cwd?: string; agentToolPolicy?: import('@octopi-agent/core/types.js').ToolPolicy }) {
     this.cwd = defaults?.cwd?.trim() ? defaults.cwd : undefined;
+    this.agentToolPolicy = defaults?.agentToolPolicy;
   }
 
   setRuntime(sessionId: string, agentId: string, messages: import('@octopi-agent/core/types.js').Message[]): void {
@@ -231,6 +235,8 @@ class RuntimeToolContextProvider implements ToolContextProvider {
         cwd: scope.toolRuntime.cwd ?? this.cwd,
         fileEffects: scope.toolRuntime.fileEffects ?? unconfigured,
         memoryEffects: scope.toolRuntime.memoryEffects ?? unconfiguredMemory,
+        // 执行闸的策略真源：RunScope 未携带时回落 build 时的 config 策略（复审 M1）
+        agentToolPolicy: scope.toolRuntime.agentToolPolicy ?? this.agentToolPolicy,
       };
     }
     if (scope) {
@@ -242,6 +248,7 @@ class RuntimeToolContextProvider implements ToolContextProvider {
         cwd: this.cwd,
         fileEffects: unconfigured,
         memoryEffects: unconfiguredMemory,
+        agentToolPolicy: this.agentToolPolicy,
       };
     }
     return {
@@ -251,6 +258,7 @@ class RuntimeToolContextProvider implements ToolContextProvider {
       cwd: this.cwd,
       fileEffects: unconfigured,
       memoryEffects: unconfiguredMemory,
+      agentToolPolicy: this.agentToolPolicy,
     };
   }
 }
@@ -1581,7 +1589,7 @@ export class AgentBuilder {
     const constitutionCfg = this._constitutionConfig;
     // S4 失配标注数据源（单源）：索引渲染与增量渲染共用同一可用工具集
     const skillAvailableTools = (): string[] =>
-      this._toolBus.listForAgent(this._agentId ?? 'default').map((t) => t.definition.name);
+      this.effectiveToolRecords().map((t) => t.definition.name);
     const systemPromptAssembler = createDefaultSystemPromptAssembler({
       getSkillPromptText: skillManager
         ? async () => {
@@ -1988,9 +1996,6 @@ export class AgentBuilder {
       this._initialPersonaContent = await this._personaResolver();
       systemPrompt = this._initialPersonaContent;
     }
-    if (!systemPrompt && this._toolBus.listForAgent(this._agentId ?? 'default').length > 0) {
-      systemPrompt = this.buildDefaultSystemPrompt();
-    }
 
     // Skill：目录 discover（或外部注入的 manager）——双层：共享层先扫，agent 层同名赢
     const skillDirs = [this._skillSharedDirectory, this._skillDirectory].filter(
@@ -2024,6 +2029,7 @@ export class AgentBuilder {
     // 转换 RegisteredTool → AgentTool
     this._contextProvider = new RuntimeToolContextProvider({
       cwd: this._workspace?.trim() ? this._workspace : undefined,
+      agentToolPolicy: this._runnerConfig?.agentToolPolicy,
     });
     const busAgentId = this._agentId ?? 'default';
     for (const record of this._pluginToolRecords) {
@@ -2034,6 +2040,13 @@ export class AgentBuilder {
       `[AgentBuilder] agent tools (${agentTools.length}): ${agentTools.map((t) => t.name).join(', ')}`,
     );
 
+    // 默认 systemPrompt 在工具面定型后生成：MCP/插件工具在上方才注册完成，
+    // 且渲染走 effectiveToolRecords（策略过滤后的 LLM face）——prompt 不得宣称
+    // 调不到的工具（复审 m3）。
+    if (!systemPrompt && this.effectiveToolRecords().length > 0) {
+      systemPrompt = this.buildDefaultSystemPrompt();
+    }
+
     // 创建 Agent
     const agentOptions: AgentOptions = {
       modelCallIdleTimeoutMs: this._modelCallTimeouts?.idleTimeoutMs,
@@ -2041,6 +2054,8 @@ export class AgentBuilder {
       model: this._model,
       systemPrompt,
       tools: agentTools,
+      // config 面 tools.allow/deny 在 Agent 工具面生效（裸 agent.run() 同样受约束）
+      toolPolicy: this._runnerConfig?.agentToolPolicy,
       extensionHooks: this._runnerConfig?.extensionHooks,
       observer: loopObserver ?? (this._observer ? {
         onLLMStart: (p) => this._observer?.log('info', 'llm.start', p as unknown as Record<string, unknown>),
@@ -2244,6 +2259,7 @@ export class AgentBuilder {
       security.setToolCallRiskPolicy(riskPolicy);
     }
     if (security.setRegisteredTools) {
+      // 注册面 = 挂载面（存在性硬边界，不是授权面）；授权闸在 LLM face 与执行层
       security.setRegisteredTools(
         new Set(this._toolBus.listForAgent(this._agentId ?? 'default').map((t) => t.definition.name)),
       );
@@ -2348,10 +2364,23 @@ export class AgentBuilder {
   }
 
   /**
+   * LLM 可调用工具面（SEC-2 单源 isToolFacePermitted）：prompt 工具清单与 run()
+   * face 同口径。**仅在策略声明时过滤**——无 agentToolPolicy = 机制层，挂载面即
+   * face（插件工具的授权闸在执行层）。挂载面（context.tools / 注册面）不过滤：
+   * 它是身份与内省面，按挂载契约保留全量。
+   */
+  private effectiveToolRecords(): RegisteredTool[] {
+    const policy = this._runnerConfig?.agentToolPolicy;
+    const mounted = this._toolBus.listForAgent(this._agentId ?? 'default');
+    if (!policy) return mounted;
+    return mounted.filter((t) => pluginToolAdapter.isToolFacePermitted(t.definition.name, t.source, policy));
+  }
+
+  /**
    * 生成默认 systemPrompt，包含可用工具说明
    */
   private buildDefaultSystemPrompt(): string {
-    const toolList = this._toolBus.listForAgent(this._agentId ?? 'default')
+    const toolList = this.effectiveToolRecords()
       .map(t => `- ${t.definition.name}: ${t.definition.description}`)
       .join('\n');
 

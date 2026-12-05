@@ -108,8 +108,6 @@ import {
   InProcessSessionLock,
   type SessionLease,
 } from './concurrency/session-lease.js';
-import { isToolPermitted } from '../governance/session-acl/tool-rights.js';
-import { resolveToolCapabilities } from '../extension/execution-environment/tool-capabilities.js';
 
 /**
  * principal 归属补全（arch/multi-tenancy.md §4）：调用方 claim 优先；
@@ -3381,14 +3379,10 @@ export class SessionAwareRunner {
     sessionToolRights?: import('../governance/session-acl/types.js').ToolRights,
     agentToolPolicy?: import('@octopi-agent/core/types.js').ToolPolicy,
   ): import('@octopi-agent/core/loop/types.js').AgentTool[] {
-    return tools.filter((t) => {
-      if (!pluginToolPolicyAdapter.isPluginToolCallPermitted(t.name, t.source, agentToolPolicy)) return false;
-      if (!agentToolPolicy && !sessionToolRights) return true;
-      return isToolPermitted(t.name, resolveToolCapabilities(t.name), [
-        agentToolPolicy,
-        sessionToolRights,
-      ]);
-    });
+    // 单源判定 isToolFacePermitted（插件源别 + 名称/能力漏斗 + session rights）
+    return tools.filter((t) =>
+      pluginToolPolicyAdapter.isToolFacePermitted(t.name, t.source, agentToolPolicy, sessionToolRights),
+    );
   }
 
   /**
