@@ -6,6 +6,32 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.27 (2026-12-06)
+
+### fix(engine): register env-sourced credentials at vault open; scrub registry is process-lifetime (SEC-17)
+
+- `secretMode: 'env'` values now enter the redaction registry at
+  `CredentialStore.open` / `set` instead of only at first `resolve` — a future
+  tool that surfaces process env would otherwise echo them unscrubbed. (Known
+  context, verified case by case: the built-in shell tool spawns with a curated
+  PATH-only environment and privileged exec scrubs env; plugin tools run
+  in-process and could still surface env values, which is exactly what this
+  registration defends against. This is preventive registration, not a fix for
+  a demonstrated leak.)
+- The redaction registry drops its 24h TTL: entries live for the process
+  lifetime. The TTL's only effect was silently resuming leaks in long-running
+  processes (rotated-away and env-sourced values stopped being scrubbed after
+  24h). Registry growth now comes only from secret rotation (Set-deduplicated,
+  one or two entries per rotated value); matching cost is linear in that count
+  with the sort cached until the next registration.
+- `secretEnv` is trimmed on write so lookup, resolution and registration share
+  one naming convention (a whitespace-padded variable name previously resolved
+  to nothing while its trimmed value could still get registered).
+- `docs/KNOWN-ISSUES.md` (+zh) is trimmed to the outward-facing traps only;
+  internal boundaries live in the `secret-registry` module docs. This also
+  corrects the previous entry's inaccurate claim that shell commands can read
+  env-sourced secrets (shell child env is PATH-only by design).
+
 ## v0.137.26 (2026-12-06)
 
 ### fix(engine): redact credential echoes at the tool-result exit by value (SEC-17 batch 2)
@@ -20,8 +46,8 @@ is value-based and registry-bound, never heuristic:
   per process, shared by `reveal`/`resolve`) registers each resolved secret in
   `governance/credentials/secret-registry`; `resolve` additionally registers the
   composed request-header values (basic-auth's base64 form contains no plaintext
-  substring) and their prefix-stripped tokens. Registration is in-memory with a
-  24h TTL, never persisted.
+  substring) and their prefix-stripped tokens. Registration is in-memory, never
+  persisted.
 - The loop's tool-result exit scrubs registered values out of tool results,
   error texts and partial outputs before they reach observers, `tool_end`
   events, the transcript and every downstream serializer — one injected
@@ -31,14 +57,16 @@ is value-based and registry-bound, never heuristic:
   (longest-first, plus the URL-encoded variant), so unregistered values such as
   hashes and UUIDs are never touched by shape heuristics; an already-registered
   low-entropy value can still over-redact coincidental substrings.
-- Known boundaries are documented in `docs/KNOWN-ISSUES.md` (+zh): truncated,
-  custom-transformed or chunk-split echoes are not matched; secrets shorter
-  than 8 characters are never substring-redacted; non-plain containers are not
-  walked; material that never passes through credential resolution (user-pasted
-  secrets, env values read directly by shell, worker-side resolution such as
-  knowledge ingest) is outside the registry; hook observation points
-  (`onToolCallComplete` / `after_tool_call` params) see pre-scrub results
-  (covered by the existing OP-PLUGIN audit-desensitization item).
+- Known boundaries (full list in the `secret-registry` module docs):
+  truncated, custom-transformed or chunk-split echoes are not matched; secrets
+  shorter than 8 characters are never substring-redacted; non-plain containers
+  are not walked; secrets that never pass through credential resolution
+  (user-pasted text) are outside the registry; worker-side resolution (knowledge
+  ingest runs in the Writer Worker thread) does not register in the main
+  thread; hook observation points (`onToolCallComplete` / `after_tool_call`
+  params) see pre-scrub results (covered by the existing OP-PLUGIN
+  audit-desensitization item). The outward-facing traps are listed in
+  `docs/KNOWN-ISSUES.md` (+zh).
 - Tests cover registration (bearer + basic forms), result/error/partial-output
   scrubbing with zero plaintext in transcript/events/replay, the run-agent
   wiring and caller-scrub composition (drift guards), the sequential immediate

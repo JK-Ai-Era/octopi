@@ -14,16 +14,22 @@
  *   但**已登记**的低熵值（如单词口令）会把恰好含同子串的普通文本一并打码
  *   （过度打码方向安全，代价是可能污染内容）。
  *
- * 已知边界（勿把口径外推，见 docs/KNOWN-ISSUES.md 与 arch/security-open-issues.md）：
+ * 已知边界（勿把口径外推；对外可见陷阱见 docs/KNOWN-ISSUES.md，开放项见
+ * arch/security-open-issues.md）：
  * - 变形回显（截断、自定义编码、跨 chunk 切开）匹配不到完整值，不打码；
  * - 短值（< MIN_SECRET_LENGTH 字符）不做子串替换（满屏误伤的害处大于收益）；
  * - 登记值为 `[redacted]` 子串时放弃替换（防占位符被二次改形）；
  * - 非普通对象（Map/Set/class 实例/二进制）不遍历，其中的字符串不打码；
- * - 用户粘贴的密文、以及不经凭证解析的密文（如 `secretMode: 'env'` 被 shell
- *   直接读取）不在登记面；
- * - 登记表按进程/线程隔离：Worker 线程内解析的明文（如知识摄取）不进主线程名单。
+ * - 用户粘贴的密文不在登记面（不经凭证解析）；操作员放置的材料本身（env 变量、
+ *   `secretMode='file'` 的文件）的物理驻留是部署形态，不由本表管理生命周期——
+ *   env 源值已由凭证库启动/登记时预防性登记（store.registerEnvSourcedSecrets）；
+ *   内置 shell 工具的子进程环境已裁剪（仅 PATH，builtin.ts），此为已核实面，
+ *   勿外推为「进程环境不经任何通道外泄」（插件工具与进程内代码仍可见 env）；
+ * - 登记表按进程/线程隔离：Worker 线程内解析的明文（如知识摄取）不进主线程名单；
+ * - hook 观察面（onToolCallComplete / after_tool_call 参数）拿到打码前结果——
+ *   观察参数的脱敏归 OP-PLUGIN「审计参数脱敏」延期项，本表只管转录/事件出口。
  *
- * 生命周期：进程内存态 + TTL，绝不落盘。
+ * 生命周期：进程内存态（进程生命周期内持续打码），绝不落盘。
  */
 
 /** 打码占位符（与 browser/playwright B2′ 形态一致：命中即整段脱敏标记） */
@@ -37,12 +43,15 @@ export const REDACTED = '[redacted]';
 const MIN_SECRET_LENGTH = 8;
 
 /**
- * 登记存活期：凭证密文本身按「短命」契约使用（单次请求内），24h 上界只防
- * 注册表无限增长；过期值自动停止打码并清理。
+ * 登记表（无 TTL，进程生命周期）：密文值「进程活着就永远打码」才是安全语义——
+ * 轮换掉的旧值、长跑 gateway 里的 env 源值都必须持续打码，TTL 的唯一效果是让
+ * 泄漏在到期后悄然恢复。增长只来自轮换（每次轮换新增 1-2 条，Set 去重重复值），
+ * 无显式上界；匹配成本与登记值数量线性相关（排序结果缓存，仅登记时重建）。
  */
-const TTL_MS = 24 * 60 * 60 * 1000;
+const registry = new Set<string>();
 
-const registry = new Map<string, number>(); // 明文 → 过期时间戳
+/** 排序缓存（长值优先 + 排除占位符子串）；登记变更时失效重建 */
+let sortedSecrets: string[] | null = null;
 
 /**
  * 登记一个密文值（明文物化点调用）。
@@ -51,11 +60,9 @@ const registry = new Map<string, number>(); // 明文 → 过期时间戳
  */
 export function registerSecretValue(value: string): void {
   if (typeof value !== 'string' || value.length < MIN_SECRET_LENGTH) return;
-  const now = Date.now();
-  registry.set(value, now + TTL_MS);
-  for (const [k, expiresAt] of registry) {
-    if (expiresAt <= now) registry.delete(k);
-  }
+  if (registry.has(value)) return;
+  registry.add(value);
+  sortedSecrets = null;
 }
 
 /**
@@ -75,6 +82,7 @@ export function clearSecretRegistry(): void {
     throw new Error('clearSecretRegistry is test-only and must not run in production');
   }
   registry.clear();
+  sortedSecrets = null;
 }
 
 function scrub(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
@@ -87,7 +95,7 @@ function scrub(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
   }
   if (Array.isArray(value)) return value.map((v) => scrub(v, seen));
   // 只重建普通对象：Buffer/Uint8Array/Date/Map/Set/class 实例等不遍历不重建
-  //（二进制与特殊容器的边界见 docs/KNOWN-ISSUES.md）
+  //（二进制与特殊容器的边界见文件头注释）
   if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
@@ -106,20 +114,18 @@ function scrub(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
 
 function redactText(text: string): string {
   let out = text;
-  const now = Date.now();
-  // 长值优先：登记值互为前后缀时先替换长值，短值不得把长值残部留在明文里
-  const secrets = [...registry.entries()]
-    .filter(([secret, expiresAt]) => {
-      if (expiresAt <= now) {
-        registry.delete(secret);
-        return false;
-      }
-      // 占位符的子串（如口令恰为 "redacted"）无法安全替换：二次应用会把占位符
-      // 本身改形（[[redacted]]），显式放弃该值（已知边界，见 KNOWN-ISSUES）
-      return !REDACTED.includes(secret);
-    })
-    .sort((a, b) => b[0].length - a[0].length);
-  for (const [secret] of secrets) {
+  // 长值优先（缓存于登记变更时构建）：登记值互为前后缀时先替换长值，
+  // 短值不得把长值残部留在明文里
+  if (sortedSecrets === null) {
+    sortedSecrets = [...registry]
+      .filter((secret) => {
+        // 占位符的子串（如口令恰为 "redacted"）无法安全替换：二次应用会把占位符
+        // 本身改形（[[redacted]]），显式放弃该值（已知边界，见文件头注释）
+        return !REDACTED.includes(secret);
+      })
+      .sort((a, b) => b.length - a.length);
+  }
+  for (const secret of sortedSecrets) {
     if (out.includes(secret)) out = out.split(secret).join(REDACTED);
     // 常见编码变体：echo 以 URL 编码形态回显时同样命中
     const encoded = encodeURIComponent(secret);

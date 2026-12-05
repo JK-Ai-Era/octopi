@@ -66,7 +66,10 @@ export class CredentialStore {
     hardenDir?: boolean;
   }): Promise<CredentialStore> {
     const db = await CredentialDatabase.create(options);
-    return new CredentialStore(db, { requireBindings: options?.requireBindings });
+    const store = new CredentialStore(db, { requireBindings: options?.requireBindings });
+    // env 源密文预防性登记（SEC-17）：启动即进打码名单，不等首次 resolve
+    store.registerEnvSourcedSecrets();
+    return store;
   }
 
   /**
@@ -170,7 +173,9 @@ export class CredentialStore {
         write.headerName ?? null,
         write.headerPrefix ?? null,
         mode,
-        write.secretEnv ?? null,
+        // 归一化存入：reveal/resolve 与登记扫描同一取值口径（含空格的变量名
+        // 写入时就该裁掉，否则查 env 永远 undefined、凭证静默失效）
+        write.secretEnv?.trim() ?? null,
         cipher,
         nonce,
         write.secretFile ?? null,
@@ -182,7 +187,34 @@ export class CredentialStore {
         write.expiresAt ?? existing?.expiresAt ?? null,
       );
 
+    // env 源密文登记同步（SEC-17）：新登记/轮换的 env 引用立即进打码名单
+    //（只登记本次写入行；open 时的全量扫描兜其余）
+    if (mode === 'env') {
+      this.registerEnvSecretValue(write.secretEnv);
+    }
+
     return rowToMeta(this.findByScope(write.name, scopeLevel, scopeKey)!);
+  }
+
+  /**
+   * env 源密文预防性登记（SEC-17）：`secretMode=env` 的值由操作员放在进程环境里，
+   * 不经 `revealSecret` 也可能出现在未来任何结果通道——凭证库启动 / 登记时即把
+   * 当前 env 值写进打码注册表（登记表本身见 secret-registry；幂等，重复登记无害）。
+   */
+  private registerEnvSourcedSecrets(): void {
+    const rows = this.db.raw
+      .prepare(`SELECT secret_env FROM credentials WHERE secret_mode = 'env' AND secret_env IS NOT NULL`)
+      .all() as Array<{ secret_env: string }>;
+    for (const row of rows) {
+      this.registerEnvSecretValue(row.secret_env);
+    }
+  }
+
+  /** 单个 env 变量名 → 当前值登记（缺失/空值跳过，不抛错） */
+  private registerEnvSecretValue(envName: string | null | undefined): void {
+    if (!envName) return;
+    const value = process.env[envName.trim()];
+    if (value) registerSecretValue(value);
   }
 
   /** 按域精确定位（唯一键 (name, scope_level, scope_key)） */  private findByScope(

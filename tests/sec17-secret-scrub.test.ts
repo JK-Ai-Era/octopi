@@ -11,7 +11,10 @@
  * - 边界：短值不进子串通道、URL 编码变体命中、高熵合法值零误伤
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { agentLoop } from '@octopi-agent/core/loop/agent-loop.js';
 import type { AgentContext, AgentLoopConfig, AgentLoopEvent, AgentTool } from '@octopi-agent/core/loop/types.js';
 import type { ModelProvider, LLMRequest, LLMResponse, LLMStreamChunk } from '@octopi-agent/core/interfaces/model-provider.js';
@@ -374,5 +377,74 @@ describe('SEC-17 方向 2′ 密文按值打码', () => {
     // 两个 scrub 同时生效：调用方标记在、引擎打码也在（若改成「调用方有
     // scrub 就不用引擎的」，[redacted] 消失即红）
     expect(dump).toContain('your key [redacted] is active |CALLER');
+  });
+
+  it('env 源凭证 set 写入时即进打码名单（无需 resolve）', async () => {
+    process.env.OCTOPI_TEST_SEC17_ENV = 'sec17-env-source-12345';
+    const dir = mkdtempSync(join(tmpdir(), 'octopi-sec17-env-'));
+    try {
+      const store = await CredentialStore.open({ dbPath: join(dir, 'cred.db') });
+      store.set({
+        name: 'sec17-envcred',
+        kind: 'bearer',
+        secretMode: 'env',
+        secretEnv: 'OCTOPI_TEST_SEC17_ENV',
+      });
+      // 从未调用 resolve/reveal：set 写入时已登记
+      expect(redactSecretValues('echo sec17-env-source-12345 here')).toBe('echo [redacted] here');
+    } finally {
+      delete process.env.OCTOPI_TEST_SEC17_ENV;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('env 源凭证 open 扫描即登记（重启形态，不等首次 resolve）', async () => {
+    process.env.OCTOPI_TEST_SEC17_ENV = 'sec17-env-source-12345';
+    const dir = mkdtempSync(join(tmpdir(), 'octopi-sec17-env-'));
+    try {
+      const dbPath = join(dir, 'cred.db');
+      const store = await CredentialStore.open({ dbPath });
+      store.set({
+        name: 'sec17-envcred',
+        kind: 'bearer',
+        secretMode: 'env',
+        secretEnv: 'OCTOPI_TEST_SEC17_ENV',
+      });
+      clearSecretRegistry();
+      await CredentialStore.open({ dbPath });
+      expect(redactSecretValues('echo sec17-env-source-12345 here')).toBe('echo [redacted] here');
+    } finally {
+      delete process.env.OCTOPI_TEST_SEC17_ENV;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('env 变量缺失时不登记、不抛错（负向）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'octopi-sec17-env-'));
+    try {
+      const store = await CredentialStore.open({ dbPath: join(dir, 'cred.db') });
+      store.set({
+        name: 'sec17-missing-env',
+        kind: 'bearer',
+        secretMode: 'env',
+        secretEnv: 'OCTOPI_TEST_SEC17_ABSENT',
+      });
+      // 无值可登记：普通文本不受影响（不抛错、不误打码）
+      expect(redactSecretValues('plain text stays intact')).toBe('plain text stays intact');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('登记值进程级生命周期：400 天后仍打码（无 TTL 静默失保）', () => {
+    vi.useFakeTimers();
+    try {
+      registerSecretValue(SECRET);
+      vi.setSystemTime(Date.now() + 400 * 24 * 60 * 60 * 1000);
+      // 若登记表带任何 TTL，这里会悄然恢复明文——语义守卫
+      expect(redactSecretValues(`echo ${SECRET} here`)).toBe('echo [redacted] here');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
