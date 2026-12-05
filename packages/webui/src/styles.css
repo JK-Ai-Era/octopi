@@ -2337,3 +2337,113 @@ button.ctx-band {
 .btn-danger:hover {
   filter: brightness(0.92);
 }
+
+/* ── 设置页卡片内容边距 ── */
+/* 与 .set-panel 的 20px 24px 对齐；组合 .panel 使用（外观/服务/浏览器/技能审查），
+   单独定义而不并入 .panel——.panel 还服务对话工具卡与 onboarding，改它会波及非设置面 */
+.settings-card {
+  padding: 20px 24px;
+}
+
+/* ── Skill review panel（skill-creator 审查面）：队列/登记行 ── */
+.skill-review-row {
+  display: grid;
+  grid-template-columns: 140px 84px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.skill-review-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.skill-review-section-head h4 {
+  flex: 1;
+  margin: 0;
+}
+.skill-review-row-history .skill-review-id::before {
+  content: '↳ ';
+  opacity: 0.6;
+}
+.skill-review-history-toggle {
+  width: 100%;
+  text-align: left;
+  padding-left: 150px;
+  font-size: var(--text-xs);
+}
+.skill-review-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.skill-review-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.skill-review-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--color-muted);
+}
+.skill-review-chip {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border);
+  color: var(--color-muted);
+  background: var(--color-surface-2);
+}
+.skill-review-chip-warn {
+  color: var(--color-warn);
+  background: var(--color-warn-bg);
+  border-color: var(--color-star);
+}
+.skill-review-badge {
+  justify-self: start;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.skill-review-badge-pending {
+  color: var(--color-warn);
+  background: var(--color-warn-bg);
+  border-color: var(--color-star);
+}
+.skill-review-badge-approved {
+  color: var(--color-ok);
+  background: var(--color-ok-bg);
+  border-color: var(--color-teal-soft);
+}
+.skill-review-badge-rejected {
+  color: var(--color-error);
+  background: var(--color-error-bg);
+  border-color: var(--color-error);
+}
+.skill-review-badge-neutral {
+  color: var(--color-muted);
+  background: var(--color-surface-3);
+  border-color: var(--color-border);
+}
+.skill-review-action {
+  justify-self: end;
+  white-space: nowrap;
+}

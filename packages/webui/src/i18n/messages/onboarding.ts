@@ -94,6 +94,7 @@ export const zh = {
 
   'settingsWorkspace.tabModels': '模型',
   'settingsWorkspace.tabAgents': 'Agents 配置',
+  'settingsWorkspace.tabSkills': '技能审查',
   'settingsWorkspace.tabAppearance': '外观',
   'settingsWorkspace.tabServices': '服务',
   'settingsWorkspace.tabBrowser': '浏览器',
@@ -281,6 +282,7 @@ export const en: Record<keyof typeof zh, string> = {
 
   'settingsWorkspace.tabModels': 'Models',
   'settingsWorkspace.tabAgents': 'Agents config',
+  'settingsWorkspace.tabSkills': 'Skill review',
   'settingsWorkspace.tabAppearance': 'Appearance',
   'settingsWorkspace.tabServices': 'Services',
   'settingsWorkspace.tabBrowser': 'Browser',

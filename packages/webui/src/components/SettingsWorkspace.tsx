@@ -15,7 +15,7 @@ import { SkillReviewPanel } from './SkillReviewPanel';
 import { useT } from '../i18n/react';
 import type { MessageKey } from '../i18n/core';
 
-export type SettingsTab = 'models' | 'agents' | 'appearance' | 'services' | 'browser' | 'about';
+export type SettingsTab = 'models' | 'agents' | 'skills' | 'appearance' | 'services' | 'browser' | 'about';
 
 export interface SettingsWorkspaceProps {
   /** 顶栏帮助按钮直达「关于」等入口指定的初始分组 */
@@ -29,6 +29,7 @@ export function SettingsWorkspace({ initialTab = 'models' }: SettingsWorkspacePr
   const tabs: Array<{ id: SettingsTab; label: MessageKey }> = [
     { id: 'models', label: 'settingsWorkspace.tabModels' },
     { id: 'agents', label: 'settingsWorkspace.tabAgents' },
+    { id: 'skills', label: 'settingsWorkspace.tabSkills' },
     { id: 'appearance', label: 'settingsWorkspace.tabAppearance' },
     { id: 'services', label: 'settingsWorkspace.tabServices' },
     { id: 'browser', label: 'settingsWorkspace.tabBrowser' },
@@ -49,14 +50,10 @@ export function SettingsWorkspace({ initialTab = 'models' }: SettingsWorkspacePr
           </button>
         ))}
       </nav>
-      <div style={{ flex: 1, overflow: 'auto' }}>
+      <div style={{ flex: 1, minWidth: 0, overflow: 'auto' }}>
         {tab === 'models' && <ModelSettingsPanel />}
-        {tab === 'agents' && (
-          <div style={{ display: 'grid', gap: 16 }}>
-            <AgentSettingsPanel />
-            <SkillReviewPanel />
-          </div>
-        )}
+        {tab === 'agents' && <AgentSettingsPanel />}
+        {tab === 'skills' && <SkillReviewPanel />}
         {tab === 'appearance' && <AppearanceSettingsPanel />}
         {tab === 'services' && (
           <div style={{ display: 'grid', gap: 16 }}>

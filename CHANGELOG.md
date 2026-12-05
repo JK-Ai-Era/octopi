@@ -6,6 +6,33 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.24 (2026-12-06)
+
+### feat(webui): rework the skill review face — own settings tab, queue triage, wrapping
+
+The skill review queue was crammed into the Agents tab as raw flex rows: long
+summaries wrapped unbounded, submission status showed as bare English tokens,
+and a long SKILL.md preview line widened the whole page.
+
+- Skill review moves out of the Agents tab into its own settings tab; the panel
+  keeps its per-agent selector and review/enable semantics unchanged.
+- Queue rows become a structured grid (skill id / status badge / single-line
+  clamped summary with tooltip / fixed action column). Submission and registry
+  statuses render as localized badges (pending / approved / rejected); unknown
+  statuses still render raw instead of being swallowed.
+- Queue triage: an "All / Pending only" filter, and per-skill folding — each
+  group shows only its newest submission (`createdAt` desc, stable on ties) with
+  an explicit "N earlier" expander; historical revisions stay previewable and
+  adjudicable against their own submission id.
+- Settings pages get one content padding (`.settings-card`, 20px/24px aligned
+  with `.set-panel`): Appearance / Service / Browser and the skill review page
+  no longer hug the card edges. `.panel` itself is untouched (it also serves
+  chat tool cards and onboarding).
+- Long unbroken content in the preview (SKILL.md frontmatter URLs, file paths,
+  finding messages) wraps (`pre-wrap` + `overflow-wrap: anywhere`), and the
+  settings scroll container takes `min-width: 0` so no future long line can
+  widen the whole page again.
+
 ## v0.137.23 (2026-12-05)
 
 ### fix(config): stop defaulting the `skills` allowlist on agent creation

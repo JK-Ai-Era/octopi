@@ -62,7 +62,7 @@ export function ServiceSettingsPanel(): JSX.Element {
   };
 
   return (
-    <div className="panel" style={{ display: 'grid', gap: 12 }}>
+    <div className="panel settings-card" style={{ display: 'grid', gap: 12 }}>
       <h3 style={{ margin: 0 }}>{t('serviceSettings.title')}</h3>
       <p className="small muted" style={{ margin: 0 }}>
         {t('serviceSettings.hint')}

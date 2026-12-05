@@ -8,7 +8,7 @@ import { useT } from '../i18n/react';
 export function AppearanceSettingsPanel(): JSX.Element {
   const t = useT();
   return (
-    <div className="panel" style={{ display: 'grid', gap: 12 }}>
+    <div className="panel settings-card" style={{ display: 'grid', gap: 12 }}>
       <h3 style={{ margin: 0 }}>{t('appearanceSettingsPanel.title')}</h3>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         <span className="small muted">{t('appearanceSettingsPanel.theme')}</span>
