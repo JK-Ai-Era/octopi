@@ -105,8 +105,15 @@ export function createHttpRequestTool(options?: HttpRequestToolOptions): Registe
     handler: async (args, context) => {
       const url = args.url as string;
       const method = ((args.method as string) ?? 'GET').toUpperCase();
-      const headers = (args.headers as Record<string, string>) ?? {};
       const credentialName = args.credential as string | undefined;
+
+      // 工作副本（浅拷贝）：凭证注入只进副本，绝不回写 args。修复前 args 与转录对象
+      // （toolCall.arguments）同引用，回写会让密文落进会话存储/工具事件并随历史回放
+      // 进模型上下文（SEC-17）；loop 层转录隔离后 handler 拿到的是副本，直接调用
+      // handler 的路径（ToolBus / 测试）仍依赖本浅拷贝兜底。
+      const headers: Record<string, string> = {
+        ...((args.headers as Record<string, string> | undefined) ?? {}),
+      };
 
       // jail network deny（workspace/untrusted）时强制不放行私网
       const allowPrivateNetwork =

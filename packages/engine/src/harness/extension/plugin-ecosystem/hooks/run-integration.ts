@@ -95,7 +95,9 @@ export class AgentExtensionHookState {
       ...this.context(signal),
       runId: scope.runId,
       toolName: ctx.toolCall.name,
-      call: ctx.toolCall,
+      // call 是调用视图的深拷贝：转录本体（toolCall.arguments）不交给插件，
+      // 插件对 call.arguments 的改写进不了转录/事件/回放（SEC-17）
+      call: structuredClone(ctx.toolCall),
       params: original,
     });
     this.originalToolParams.set(ctx.toolCall, { ...original });
@@ -116,7 +118,8 @@ export class AgentExtensionHookState {
     await this.port.observe('after_tool_call', {
       ...this.context(),
       runId: scope.runId,
-      call: ctx.toolCall,
+      // call 同 before_tool_call：深拷贝调用视图，转录本体不交给插件（SEC-17）
+      call: structuredClone(ctx.toolCall),
       originalParams: this.originalToolParams.get(ctx.toolCall) ?? params,
       params,
       result: ctx.result as unknown as import('@octopi-agent/core/types.js').ToolResult,

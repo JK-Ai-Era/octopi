@@ -854,7 +854,28 @@ async function prepareToolCall(
   }
 
   // 参数变换在工具校验和安全准入之前；原始/最终值由 Harness 独立归因。
-  let args: unknown = toolCall.arguments;
+  // 转录隔离（SEC-17）：toolCall.arguments 是转录对象（会话存储 toolCalls[].arguments、
+  // 工具事件、历史回放的权威来源），参数管线自入口起拿到的就是深拷贝工作副本——
+  // before_tool_call 变换、tool.prepareArguments、校验/安全准入、handler（含插件
+  // 工具）全程共享该副本，args 通道任何改写都进不了转录。历史上 http_request 凭证
+  // 注入把密文写回 args.headers，逐字落盘并回放给模型。
+  // structuredClone 输入是模型 JSON 解析产物（call-model），恒可克隆；防线对 provider
+  // 直供的富对象 fail-loud 拒绝该调用，不静默改型/丢字段。
+  let args: unknown;
+  try {
+    args = structuredClone(toolCall.arguments);
+  } catch (error) {
+    // prepareToolCall 的调用方不捕获抛错：收成单工具错误结果，不中断整批。
+    return {
+      kind: 'immediate',
+      result: {
+        toolCallId: toolCall.id,
+        name: toolCall.name,
+        content: `Error preparing tool arguments: arguments must be structured-cloneable: ${error instanceof Error ? error.message : String(error)}`,
+        isError: true,
+      },
+    };
+  }
   if (prepareToolArguments) {
     try {
       args = await prepareToolArguments({ toolCall, args, context }, signal);

@@ -6,6 +6,43 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.25 (2026-12-06)
+
+### fix(engine): keep credential injection out of the transcript (SEC-17)
+
+`http_request` credential injection used to write resolved auth headers in
+place into `args.headers`, and `args` aliases `toolCall.arguments` — the
+transcript object that feeds session storage (`toolCalls[].arguments`), tool
+events (`tool.exec.*` args) and every replayed model request. A GTM session
+left the dev.to API key verbatim in 150+ persisted spots and the model copied
+it onward once. Two layers close the channel:
+
+- `http_request` merges resolved credential headers into a working copy of
+  `args.headers`; `args` is never mutated. Explicit-header override semantics
+  ("credential as base, explicit headers win", case-insensitive) are unchanged.
+- The loop now hands the whole tool-argument pipeline a `structuredClone`d
+  working copy of `toolCall.arguments` at pipeline entry (before `before_tool_call`
+  transforms / `prepareArguments` / validation / the handler), so no handler or
+  plugin tool can reach the transcript object through its arguments again; the
+  plugin hook `call` view is a deep copy for the same reason. Guard/validation
+  consumers share that one working copy with the handler. A provider-supplied
+  argument object that is not structured-cloneable fails loud as a single
+  tool-call error instead of executing with it.
+- Observable change for embedders: `prepareToolArguments` / `beforeToolCall` /
+  `afterToolCall` callbacks and plugin `before_tool_call` / `after_tool_call`
+  hooks now receive working copies — in-place mutation of arguments no longer
+  lands in the transcript. The sanctioned transform path (returning a value) is
+  unchanged.
+- Tests: injection keeps `args` secret-free with override semantics intact
+  (SEC-3 suite) and a mutating handler leaves `toolCall.arguments`, the message
+  transcript and replayed model requests untouched
+  (`tests/loop-args-isolation.test.ts`, incl. batch continuation on an
+  unclonable argument).
+
+Scope note: this closes the credential-injection channel only. Value-based
+result redaction (echo channel) and cleanup of already-persisted plaintext are
+batch 2, still under discussion in `arch/security-open-issues.md` (SEC-17).
+
 ## v0.137.24 (2026-12-06)
 
 ### feat(webui): rework the skill review face — own settings tab, queue triage, wrapping

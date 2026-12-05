@@ -457,3 +457,76 @@ describe('SEC-3 review regressions', () => {
     });
   });
 });
+
+describe('SEC-17 credential 注入不回写 args（密文不进转录）', () => {
+  const envKey = 'OCTOPI_TEST_SEC3_TOKEN';
+
+  it('注入只进工作副本：args（转录对象）零密文', async () => {
+    process.env[envKey] = 'sec17-secret-value';
+    const store = await CredentialStore.open();
+    store.set({ name: 'sec17-cred', kind: 'bearer', secretMode: 'env', secretEnv: envKey });
+    store.bind({ kind: 'tool', id: 'http_request' }, 'sec17-cred');
+
+    let auth: string | undefined;
+    const server = http.createServer((req, res) => {
+      auth = req.headers.authorization;
+      res.end('ok');
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const tool = createHttpRequestTool({
+      credentials: store,
+      network: { allowPrivateNetwork: true },
+    });
+    // 模型带显式头才会走到注入写入点（历史泄漏即此形态）
+    const args = {
+      url: `${base}/x`,
+      method: 'GET',
+      credential: 'sec17-cred',
+      headers: { accept: 'application/json' },
+    };
+    const result = (await tool.handler(args, ctx())) as { status: number };
+
+    // 注入生效：出站请求带上凭证
+    expect(result.status).toBe(200);
+    expect(auth).toBe('Bearer sec17-secret-value');
+    // 转录零密文：args（= toolCall.arguments 同引用）不被改写
+    expect(args.headers).toEqual({ accept: 'application/json' });
+    expect(JSON.stringify(args)).not.toContain('sec17-secret-value');
+  });
+
+  it('显式头覆盖语义不变（凭证作底、显式优先，且不回写 args）', async () => {
+    process.env[envKey] = 'sec17-secret-value';
+    const store = await CredentialStore.open();
+    store.set({ name: 'sec17-override', kind: 'bearer', secretMode: 'env', secretEnv: envKey });
+    store.bind({ kind: 'tool', id: 'http_request' }, 'sec17-override');
+
+    let auth: string | undefined;
+    const server = http.createServer((req, res) => {
+      auth = req.headers.authorization;
+      res.end('ok');
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const tool = createHttpRequestTool({
+      credentials: store,
+      network: { allowPrivateNetwork: true },
+    });
+    const args = {
+      url: `${base}/x`,
+      method: 'GET',
+      credential: 'sec17-override',
+      headers: { Authorization: 'Bearer model-typed' },
+    };
+    const result = (await tool.handler(args, ctx())) as { status: number };
+
+    expect(result.status).toBe(200);
+    // 显式头优先：凭证不得覆盖模型自带的 Authorization
+    expect(auth).toBe('Bearer model-typed');
+    expect(args.headers).toEqual({ Authorization: 'Bearer model-typed' });
+  });
+});
