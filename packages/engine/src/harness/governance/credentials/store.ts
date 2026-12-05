@@ -217,7 +217,8 @@ export class CredentialStore {
     if (value) registerSecretValue(value);
   }
 
-  /** 按域精确定位（唯一键 (name, scope_level, scope_key)） */  private findByScope(
+  /** 按域精确定位（唯一键 (name, scope_level, scope_key)） */
+  private findByScope(
     name: string,
     scopeLevel: string,
     scopeKey: string,

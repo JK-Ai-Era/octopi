@@ -10,11 +10,14 @@
 - **Tool output rated high/critical is blocked with no confirm path**: the output scan has no pre-confirmation semantics — a run can be stopped by its tool output even after the call itself was approved.
 - **No distributed Session Lease yet** (implementation landing next): until it ships, never point multiple gateway processes at one `OCTOPI_HOME` — the in-process lock is not a cross-process guard.
 
+## Secrets / credential redaction
+
+- **Secret-echo redaction is value-based and registry-bound**: secrets materialized through credential resolution are replaced with `[redacted]` at the tool-result exit (URL-encoded variants included). Traps: secrets typed/pasted into a conversation (never resolved through a credential) are not redacted; truncated or custom-transformed echoes are not matched; secrets shorter than 8 characters are never substring-redacted; an already-registered low-entropy value over-redacts any ordinary text that happens to contain the same substring, and registered values keep scrubbing for the process lifetime (a rotated-away value stops only on restart); an env-mode credential's `secret_env` must point at an actual secret — pointing it at an ordinary variable (e.g. `HOME`) blanket-redacts that value everywhere in tool results.
+
 ## Knowledge external-source outbound
 
 - **Source URLs with embedded credentials are capability-bearing**: treat skill-level `sources[]` as untrusted input.
 - **`credential_bindings` is allow-by-default when empty** (compatibility): set `credentials.requireBindings: true` (or run `effectPolicy.mode=untrusted`) for fail-closed credential gating.
-- **Secret-echo redaction is value-based and registry-bound**: secrets materialized through credential resolution are replaced with `[redacted]` at the tool-result exit (URL-encoded variants included). Traps: secrets typed/pasted into a conversation (never resolved through a credential) are not redacted; truncated or custom-transformed echoes are not matched; secrets shorter than 8 characters are never substring-redacted; an already-registered low-entropy value over-redacts any ordinary text that happens to contain the same substring, and registered values keep scrubbing for the process lifetime (a rotated-away value stops only on restart); an env-mode credential's `secret_env` must point at an actual secret — pointing it at an ordinary variable (e.g. `HOME`) blanket-redacts that value everywhere in tool results.
 - **No true IP pinning**: network-guard re-validates addresses at connect/lookup only; extreme threat models need custom pinning (inject `lookup` / `filterAddresses`).
 - **Outbound SSRF protection covers `http_request` / Knowledge only**: shell `curl` / `wget` have no outbound gate unless the L4 jail sets `network: deny`.
 - **No built-in OAuth flow or refresh**: an `oauth2_client` credential is sent as bearer only when already exchanged to an access token — you own token renewal; expiry surfaces as a 401 on the next call.

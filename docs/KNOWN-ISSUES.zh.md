@@ -9,11 +9,14 @@
 - **工具输出评为 high/critical 直接拦、无确认路径**：输出扫描没有事前确认语义——即使调用本身已获批准，run 仍可能被工具输出打断。
 - **暂无分布式 Session Lease**（实现即将落地）：在它发布前，不要让多个网关进程指向同一个 `OCTOPI_HOME`——进程内锁不跨进程。
 
+## 密文与凭证打码
+
+- **密文回显打码是按值登记制**：经凭证解析物化的明文在工具结果出口替换为 `[redacted]`（含 URL 编码变体）。陷阱：在对话里手打/粘贴的密文（不经凭证解析）不会被打码；截断/自定义变形的回显匹配不到；短于 8 字符的值不做子串替换；已登记的低熵值会把恰好含同子串的普通文本一并打码，且登记值按进程生命周期持续打码（轮换掉的旧值要到进程重启才停止）；env 模式凭证的 `secret_env` 必须指向真正的密文变量——误指普通变量（如 `HOME`）会让该值在所有工具结果里被全量打码。
+
 ## Knowledge 外源出站
 
 - **内嵌凭证的源 URL 即能力**：skill 级 `sources[]` 应按不可信输入对待。
 - **`credential_bindings` 为空时默认放行**（兼容语义）：需要 fail-closed 请设 `credentials.requireBindings: true`（或以 `effectPolicy.mode=untrusted` 运行）。
-- **密文回显打码是按值登记制**：经凭证解析物化的明文在工具结果出口替换为 `[redacted]`（含 URL 编码变体）。陷阱：在对话里手打/粘贴的密文（不经凭证解析）不会被打码；截断/自定义变形的回显匹配不到；短于 8 字符的值不做子串替换；已登记的低熵值会把恰好含同子串的普通文本一并打码，且登记值按进程生命周期持续打码（轮换掉的旧值要到进程重启才停止）；env 模式凭证的 `secret_env` 必须指向真正的密文变量——误指普通变量（如 `HOME`）会让该值在所有工具结果里被全量打码。
 - **没有真·IP 钉扎**：network-guard 只在 connect/lookup 时再校验地址；极高威胁模型需自备钉扎（注入 `lookup` / `filterAddresses`）。
 - **出站 SSRF 防护只覆盖 `http_request` / Knowledge**：shell 里的 `curl` / `wget` 无出站门，除非 L4 jail 设 `network: deny`。
 - **无内建 OAuth 流程与续期**：`oauth2_client` 仅在已换取 access token 后按 bearer 发送——续期自理，token 过期即下次调用 401。

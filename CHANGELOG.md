@@ -6,6 +6,16 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.28 (2026-12-06)
+
+### docs: give the secret-redaction traps their own KNOWN-ISSUES section
+
+The secret-redaction trap list sat under "Knowledge external-source outbound"
+next to the `credential_bindings` bullet, which misfiled a cross-cutting
+tool-result concern as a knowledge-outbound issue. It now lives in its own
+"Secrets / credential redaction" section (+zh). Also fixes a comment/layout
+slip in `credentials/store.ts` (`findByScope`).
+
 ## v0.137.27 (2026-12-06)
 
 ### fix(engine): register env-sourced credentials at vault open; scrub registry is process-lifetime (SEC-17)
