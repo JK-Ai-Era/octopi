@@ -6,6 +6,24 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.22 (2026-12-05)
+
+### refactor(config): drop the dead `contextEngine` key from agent definitions
+
+**BREAKING (config):** registry agent definitions carrying `contextEngine` are
+now rejected (`"contextEngine" is host-governed and not allowed in agent
+definition`). Delete the key if you have one: it has been accepted and silently
+ignored since v0.7.1 and never had a single consumer. The only effective surface
+is the global `config.contextEngine`. No migration is offered on purpose — the
+key never did anything, so no working definition can depend on it.
+
+- `AgentDefinition.contextEngine?: string` removed from the type (it never
+  matched the real `ContextEngineConfig` object shape, was never mapped by
+  `resolveAgentDefinition`, and no code ever read it).
+- Registry definition whitelist is now `name/description/model/persona/tools/
+  skills`; the whitelist previously blessed the dead key by copying the type
+  surface without checking for consumers.
+
 ## v0.137.21 (2026-12-05)
 
 ### fix(security): `tools.allow/deny` is enforced at the Agent tool face — bare `agent.run()` included

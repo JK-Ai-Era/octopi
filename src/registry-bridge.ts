@@ -24,8 +24,11 @@ import { agentHomeDir, agentWorkspaceDir } from '@octopi-agent/engine/paths.js';
 import { normalizeConfigRaw, resolveAgentDefinition } from './config.js';
 import { ensureAgentDirs, getOctopiHome } from './init.js';
 
-/** definition JSON 允许的键（白名单；扩展须按期评审后加，勿改回黑名单） */
-const ALLOWED_DEFINITION_KEYS = new Set(['name', 'description', 'model', 'persona', 'tools', 'skills', 'contextEngine']);
+/** definition JSON 允许的键（白名单；扩展须按期评审后加，勿改回黑名单）。
+ * 2026-12-05 删除 `contextEngine`：该键自 v0.7.1 起就没有任何消费方（AgentDefinition
+ * 死字段，配置映射从不读取），白名单曾照类型面误放行——per-agent contextEngine 不受
+ * 支持，唯一生效面是全局 `config.contextEngine`。 */
+const ALLOWED_DEFINITION_KEYS = new Set(['name', 'description', 'model', 'persona', 'tools', 'skills']);
 
 export interface RegistryAgentBridgeOptions {
   /** 当前平台 raw 配置（provider / 模型档解析上下文）；每次物化现取（热更可见） */

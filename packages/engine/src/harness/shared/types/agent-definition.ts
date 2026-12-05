@@ -54,7 +54,6 @@ export interface AgentDefinition {
   skillReviewPolicy?: 'human' | 'llm-gated' | 'auto';
   /** 技能审查委托目标（reviewer agent id；llm-gated 前置，缺省退化 human） */
   skillReviewAgent?: string;
-  contextEngine?: string;
   channelBindings?: Record<string, string>;
   /**
    * Session ACL 天花板（L1 · E6）。

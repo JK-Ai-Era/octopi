@@ -141,6 +141,13 @@ describe('registry-bridge', () => {
     }
   });
 
+  it('contextEngine 不是 definition 键（死字段删除：从未接线，唯一生效面是全局 config.contextEngine）', async () => {
+    const rec = record({
+      definition: JSON.stringify({ ...JSON.parse(VALID_ENTRY), contextEngine: { type: 'default' } }),
+    });
+    await expect(bridge().materialize(rec)).rejects.toThrow(/"contextEngine" is host-governed and not allowed/);
+  });
+
   it('非法 JSON / 非对象 definition fail-loud', async () => {
     await expect(bridge().materialize(record({ definition: '{oops' }))).rejects.toThrow(/valid JSON/);
     await expect(bridge().materialize(record({ definition: '[]' }))).rejects.toThrow(/JSON object/);
