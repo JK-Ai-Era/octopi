@@ -288,6 +288,11 @@ export interface ToolHooksConfig {
    * 经 `AgentTool.execute` 的 `onUpdate` 参数转发给工具；回调异常不中断工具。
    */
   onToolUpdate?: (params: { toolCall: ToolCall; partial: Partial<LoopToolResult> }) => void;
+  /**
+   * 结果出口打码（SEC-17）：工具结果 / 错误文案 / 部分输出进入转录前的值级脱敏。
+   * 纯函数、幂等；由 Harness 注入（密文登记表在 Harness 侧，Loop 保持无策略）。
+   */
+  scrubToolResult?: <T>(value: T) => T;
   /** 工具执行模式：parallel（默认）或 sequential */
   toolExecution?: 'parallel' | 'sequential';
 }

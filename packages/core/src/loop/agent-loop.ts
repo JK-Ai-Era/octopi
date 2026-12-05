@@ -88,6 +88,7 @@ export async function* agentLoop(
     afterToolCall,
     onToolCallComplete,
     onToolUpdate,
+    scrubToolResult,
     shouldStopAfterStep,
     onStepComplete,
     beforeStep,
@@ -496,7 +497,7 @@ export async function* agentLoop(
             durationMs: 0,
           };
         } else {
-          result = await executeOneTool(tc, currentContext, prepareToolArguments, beforeToolCall, afterToolCall, onToolCallComplete, observer, signal, onToolUpdate);
+          result = await executeOneTool(tc, currentContext, prepareToolArguments, beforeToolCall, afterToolCall, onToolCallComplete, observer, signal, onToolUpdate, scrubToolResult);
         }
         toolResults.push(result);
         yield { type: 'tool_end', toolCall: tc, result, timestamp: Date.now() };
@@ -534,7 +535,7 @@ export async function* agentLoop(
               p.toolCall.id,
               p.args,
               signal,
-              makeToolUpdateForwarder(onToolUpdate, p.toolCall),
+              makeToolUpdateForwarder(onToolUpdate, p.toolCall, scrubToolResult),
             );
             return { id: p.toolCall.id, result: { ...result, durationMs: Date.now() - startTime } };
           } catch (error) {
@@ -597,6 +598,12 @@ export async function* agentLoop(
               isError: true,
             };
           }
+        }
+
+        // 结果出口打码（SEC-17）：观察面/事件/转录拿到的必须是打码后的结果；
+        // 覆盖执行结果、执行错误文案与 afterToolCall 改写后的内容。纯函数契约，不捕获。
+        if (scrubToolResult) {
+          result = scrubToolResult(result);
         }
 
         completed.set(id, result);
@@ -720,11 +727,13 @@ export async function* agentLoop(
 function makeToolUpdateForwarder(
   onToolUpdate: AgentLoopConfig['onToolUpdate'],
   toolCall: ToolCall,
+  scrubToolResult?: AgentLoopConfig['scrubToolResult'],
 ): ((partial: Partial<LoopToolResult>) => void) | undefined {
   if (!onToolUpdate) return undefined;
   return (partial) => {
     try {
-      onToolUpdate({ toolCall, partial });
+      // 部分输出同样进 tool_update 事件/时间线：打码后转发（SEC-17）
+      onToolUpdate({ toolCall, partial: scrubToolResult ? scrubToolResult(partial) : partial });
     } catch { /* 展示通道回调异常不中断工具执行 */ }
   };
 }
@@ -742,10 +751,15 @@ async function executeOneTool(
   observer: AgentLoopConfig['observer'],
   signal?: AbortSignal,
   onToolUpdate?: AgentLoopConfig['onToolUpdate'],
+  scrubToolResult?: AgentLoopConfig['scrubToolResult'],
 ): Promise<LoopToolResult> {
   // Prepare
   const prepared = await prepareToolCall(toolCall, context, prepareToolArguments, beforeToolCall, signal);
-  if (prepared.kind === 'immediate') return prepared.result;
+  if (prepared.kind === 'immediate') {
+    // 出口打码（SEC-17）：immediate 结果（校验/准入失败、beforeToolCall.block
+    // 文案）同样进 tool_end/转录，不得因早退绕过——与并行路径的收割出口对称。
+    return scrubToolResult ? scrubToolResult(prepared.result) : prepared.result;
+  }
 
   // Execute
   try { observer?.onToolStart?.({ toolCall }); } catch { /* observer 异常不中断工具执行 */ }
@@ -757,7 +771,7 @@ async function executeOneTool(
       toolCall.id,
       prepared.args,
       signal,
-      makeToolUpdateForwarder(onToolUpdate, toolCall),
+      makeToolUpdateForwarder(onToolUpdate, toolCall, scrubToolResult),
     );
     result = { ...executed, durationMs: Date.now() - startTime };
   } catch (error) {
@@ -800,6 +814,12 @@ async function executeOneTool(
         isError: true,
       };
     }
+  }
+
+  // 结果出口打码（SEC-17）：观察面/事件/转录拿到的必须是打码后的结果；
+  // 覆盖执行结果、执行错误文案与 afterToolCall 改写后的内容。纯函数契约，不捕获。
+  if (scrubToolResult) {
+    result = scrubToolResult(result);
   }
 
   // observer 在 afterToolCall 之后触发，确保 trace/metrics 拿到脱敏后结果

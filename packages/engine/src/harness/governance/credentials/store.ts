@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { CredentialDatabase, resolveCredentialPaths } from './db.js';
 import { decryptSecret, encryptSecret } from './crypto.js';
+import { registerSecretValue } from './secret-registry.js';
 import {
   defaultCredentialHeaders,
   type CredentialConsumerRef,
@@ -329,15 +330,23 @@ export class CredentialStore {
     const secret = await this.revealSecret(name, consumer, options, meta, row);
     if (!secret) return null;
 
+    const headers = defaultCredentialHeaders({
+      kind: meta.kind,
+      username: meta.username,
+      headerName: meta.headerName,
+      headerPrefix: meta.headerPrefix,
+      secret,
+    });
+    // 组装出的请求头值同样进打码名单（SEC-17 方向 2′）：basic 的 base64 形态
+    // 里没有明文子串，回显命中靠登记头值本身及其去前缀部分
+    for (const value of Object.values(headers)) {
+      registerSecretValue(value);
+      const space = value.indexOf(' ');
+      if (space > 0) registerSecretValue(value.slice(space + 1));
+    }
     return {
       name: meta.name,
-      headers: defaultCredentialHeaders({
-        kind: meta.kind,
-        username: meta.username,
-        headerName: meta.headerName,
-        headerPrefix: meta.headerPrefix,
-        secret,
-      }),
+      headers,
     };
   }
 
@@ -406,6 +415,10 @@ export class CredentialStore {
     }
 
     if (!secret) return null;
+
+    // 明文物化单一落点：登记进打码注册表（SEC-17 方向 2′）——此后凡结果出口
+    // 命中该值一律 [redacted]，覆盖 reveal/resolve 全部消费方
+    registerSecretValue(secret);
 
     this.db.raw
       .prepare(`UPDATE credentials SET last_used_at = ? WHERE id = ?`)

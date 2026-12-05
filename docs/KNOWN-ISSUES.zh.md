@@ -1,7 +1,7 @@
 # 已知问题
 
 > **语言说明**：英文版见 [KNOWN-ISSUES.md](./KNOWN-ISSUES.md)。本文为中文对译，变更须双语同步。
-> 最后更新：2026-11-19。本文件只列**使用者/集成开发者实际会踩到的确定问题与陷阱**；工作原理归 `docs/`，变更史归 `CHANGELOG`。
+> 最后更新：2026-12-06。本文件只列**使用者/集成开发者实际会踩到的确定问题与陷阱**；工作原理归 `docs/`，变更史归 `CHANGELOG`。
 
 ## Session / ACL
 
@@ -13,6 +13,7 @@
 
 - **内嵌凭证的源 URL 即能力**：skill 级 `sources[]` 应按不可信输入对待。
 - **`credential_bindings` 为空时默认放行**（兼容语义）：需要 fail-closed 请设 `credentials.requireBindings: true`（或以 `effectPolicy.mode=untrusted` 运行）。
+- **密文回显打码是按值登记制，有边界**：经凭证解析物化的明文在工具结果出口替换为 `[redacted]`（含 URL 编码变体）。匹配边界——截断/自定义变形/跨 chunk 切开的回显匹配不到；短于 8 字符的值不做子串替换；**已登记**的低熵值（如单词口令）会把恰好含同子串的普通文本一并打码（轮换掉的旧值在其 24h TTL 内也持续打码）；为 `[redacted]` 占位符子串的登记值跳过替换；非普通对象（Map/Set/class 实例/二进制）不遍历。覆盖边界——不经凭证解析的密文（用户粘贴、`secretMode: 'env'` 被 shell 直接读取）不在登记面，Worker 线程内解析的明文（知识摄取在 Writer Worker）同样不在（登记表按进程隔离）；hook 观察点（`onToolCallComplete` / `after_tool_call` 参数）看到打码前结果。
 - **没有真·IP 钉扎**：network-guard 只在 connect/lookup 时再校验地址；极高威胁模型需自备钉扎（注入 `lookup` / `filterAddresses`）。
 - **出站 SSRF 防护只覆盖 `http_request` / Knowledge**：shell 里的 `curl` / `wget` 无出站门，除非 L4 jail 设 `network: deny`。
 - **无内建 OAuth 流程与续期**：`oauth2_client` 仅在已换取 access token 后按 bearer 发送——续期自理，token 过期即下次调用 401。

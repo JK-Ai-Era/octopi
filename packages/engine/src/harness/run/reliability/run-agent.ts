@@ -49,6 +49,7 @@ import type { ReliabilityHarness as CoreReliabilityHarness } from '@octopi-agent
 import { RunMetricsCollector } from './run-metrics-collector.js';
 import { BudgetPolicyEngine } from '../budget/budget.js';
 import { UsageLedger, contextPressureTokens } from '../../governance/accounting/usage-ledger.js';
+import { redactSecretValues } from '../../governance/credentials/secret-registry.js';
 import type { UsageLedgerSnapshot } from '../../governance/accounting/usage-ledger.js';
 import { nominalTotalTokens } from '@octopi-agent/core/types/step.js';
 import { getRunScope } from '../run-scope.js';
@@ -579,6 +580,13 @@ export async function* runAgentWithReliability(
   const originalBeforeToolCall = config.beforeToolCall;
   const wrappedConfig: AgentLoopConfig = {
     ...config,
+
+    // 结果出口密文打码（SEC-17 方向 2′）：凭证解析（revealSecret）登记的明文
+    // 在工具结果出口一律 [redacted]——覆盖转录/事件/会话存储/llm dump 全部
+    // 下游（打码真源：governance/credentials/secret-registry）。调用方自带
+    // scrub 先行（各自语义），引擎按值打码兜底不被绕过。
+    scrubToolResult: (value) =>
+      redactSecretValues(config.scrubToolResult ? config.scrubToolResult(value) : value),
 
     // 内容过滤拒答守卫：把「200 内联罐头拒答」转成 content_filter 模型错误，
     // 复用 onError/重试链路（阈值型误杀原样重试常过；耗尽走诚实收口）

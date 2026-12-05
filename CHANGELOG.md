@@ -6,6 +6,48 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.26 (2026-12-06)
+
+### fix(engine): redact credential echoes at the tool-result exit by value (SEC-17 batch 2)
+
+The remaining SEC-17 leak channel was the echo channel: a server (or page, or
+file) can send a resolved secret back inside a tool result, where it would
+reach the model context, session storage and llm-request dumps. Key-name
+redaction cannot close it — an echo has no known field names — so the redaction
+is value-based and registry-bound, never heuristic:
+
+- `CredentialStore.revealSecret` (the single plaintext-materialization point
+  per process, shared by `reveal`/`resolve`) registers each resolved secret in
+  `governance/credentials/secret-registry`; `resolve` additionally registers the
+  composed request-header values (basic-auth's base64 form contains no plaintext
+  substring) and their prefix-stripped tokens. Registration is in-memory with a
+  24h TTL, never persisted.
+- The loop's tool-result exit scrubs registered values out of tool results,
+  error texts and partial outputs before they reach observers, `tool_end`
+  events, the transcript and every downstream serializer — one injected
+  `scrubToolResult` hook (`AgentLoopConfig`), wired once in `run-agent`, applied
+  symmetrically on both execution paths including immediate (validation /
+  admission-failure) results and `afterToolCall` rewrites. Matching is literal
+  (longest-first, plus the URL-encoded variant), so unregistered values such as
+  hashes and UUIDs are never touched by shape heuristics; an already-registered
+  low-entropy value can still over-redact coincidental substrings.
+- Known boundaries are documented in `docs/KNOWN-ISSUES.md` (+zh): truncated,
+  custom-transformed or chunk-split echoes are not matched; secrets shorter
+  than 8 characters are never substring-redacted; non-plain containers are not
+  walked; material that never passes through credential resolution (user-pasted
+  secrets, env values read directly by shell, worker-side resolution such as
+  knowledge ingest) is outside the registry; hook observation points
+  (`onToolCallComplete` / `after_tool_call` params) see pre-scrub results
+  (covered by the existing OP-PLUGIN audit-desensitization item).
+- Tests cover registration (bearer + basic forms), result/error/partial-output
+  scrubbing with zero plaintext in transcript/events/replay, the run-agent
+  wiring and caller-scrub composition (drift guards), the sequential immediate
+  path and `afterToolCall` rewrites, and the boundaries (short values,
+  URL-encoded variants, zero shape-heuristic hits).
+
+Existing persisted plaintext (sessions/events/dumps) is batch 3 and still under
+discussion; credential rotation is recommended independently of it.
+
 ## v0.137.25 (2026-12-06)
 
 ### fix(engine): keep credential injection out of the transcript (SEC-17)

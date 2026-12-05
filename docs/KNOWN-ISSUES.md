@@ -2,7 +2,7 @@
 
 **Language note:** Chinese translation lives in [`KNOWN-ISSUES.zh.md`](./KNOWN-ISSUES.zh.md).
 
-> Last updated: 2026-11-19. This file lists only **confirmed known problems and traps that users / integrating developers can actually hit**. How things work belongs in `docs/`; what changed lives in `CHANGELOG`.
+> Last updated: 2026-12-06. This file lists only **confirmed known problems and traps that users / integrating developers can actually hit**. How things work belongs in `docs/`; what changed lives in `CHANGELOG`.
 
 ## Session / ACL
 
@@ -14,6 +14,7 @@
 
 - **Source URLs with embedded credentials are capability-bearing**: treat skill-level `sources[]` as untrusted input.
 - **`credential_bindings` is allow-by-default when empty** (compatibility): set `credentials.requireBindings: true` (or run `effectPolicy.mode=untrusted`) for fail-closed credential gating.
+- **Secret-echo redaction is value-based and registry-bound**: secrets materialized through credential resolution are replaced with `[redacted]` at the tool-result exit (URL-encoded variants included). Matching boundaries — truncated, custom-transformed or chunk-split echoes are not matched; secrets shorter than 8 characters are never substring-redacted; an **already-registered** low-entropy value (e.g. a word-like password) over-redacts any ordinary text that happens to contain the same substring (and a rotated-away value keeps scrubbing until its 24h TTL lapses); values that are substrings of the `[redacted]` placeholder are skipped; non-plain containers (Map/Set/class instances/binary) are not walked. Coverage boundaries — material that never passes through credential resolution (user-pasted secrets, `secretMode: 'env'` values read directly by shell commands) is outside the registry, as are secrets resolved inside worker threads (knowledge ingest runs in the Writer Worker — the registry is per-process); hook observation points (`onToolCallComplete` / `after_tool_call` params) see pre-scrub results.
 - **No true IP pinning**: network-guard re-validates addresses at connect/lookup only; extreme threat models need custom pinning (inject `lookup` / `filterAddresses`).
 - **Outbound SSRF protection covers `http_request` / Knowledge only**: shell `curl` / `wget` have no outbound gate unless the L4 jail sets `network: deny`.
 - **No built-in OAuth flow or refresh**: an `oauth2_client` credential is sent as bearer only when already exchanged to an access token — you own token renewal; expiry surfaces as a 401 on the next call.
