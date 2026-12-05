@@ -73,7 +73,7 @@ interface WizardState {
   agentsMd: string;
   /** 类型模板 persona 补充件（创建时物化四件套） */
   personaFiles: RenderedAgentRoleDto['personaFiles'];
-  /** 类型模板技能套装（创建时物化 SKILL.md + 落 definition.skills） */
+  /** 类型模板技能套装（创建时物化 SKILL.md；缺省不落 skills 允许清单——目录内全部启用） */
   skills: RenderedAgentRoleDto['skills'];
   effectMode: EffectMode;
   model: string;
@@ -308,7 +308,7 @@ export function AgentSettingsPanel() {
         tools: { allow: ['*'] },
       };
       if (wizard.traits.length > 0) agent.traits = wizard.traits;
-      if (wizard.skills.length > 0) agent.skills = wizard.skills.map((s) => s.id);
+      // skills 允许清单缺省不写：目录内技能全部启用（要收窄再显式配置 agents[].skills）
       const result = await client.createConfigAgent({
         agent,
         agentsMd: wizard.agentsMd,

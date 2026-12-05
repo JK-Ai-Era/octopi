@@ -6,6 +6,25 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.23 (2026-12-05)
+
+### fix(config): stop defaulting the `skills` allowlist on agent creation
+
+Creating an agent (WebUI wizard and `octopi agent new` CLI wizard) copied the
+role preset's skill-bundle ids into `agents[].skills` / the registry definition,
+silently turning a preset bundle into an allowlist. Any skill later dropped into
+the agent's skills directory then never reached the index until the allowlist
+was hand-edited — a manual copy looked broken.
+
+- New agents no longer get a `skills` key by default: discovery enables every
+  skill in the directory (shared layer + per-agent override). The allowlist
+  remains a first-class explicit narrowing knob (`agents[].skills`).
+- Preset skill bundles are still materialized to `skills/<id>/SKILL.md` at
+  creation; only the config/definition allowlist default is dropped (both the
+  WebUI create payload and the registry `definition` JSON).
+- `octopi init`'s default agent already omitted the key; unchanged. Existing
+  agent configs are untouched.
+
 ## v0.137.22 (2026-12-05)
 
 ### refactor(config): drop the dead `contextEngine` key from agent definitions

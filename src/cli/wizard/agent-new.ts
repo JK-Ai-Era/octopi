@@ -104,7 +104,7 @@ export async function runCreateAgentWizard(opts: CreateAgentOptions): Promise<Cr
           description: preset.descriptions?.[lang] ?? preset.description,
           // model = 档位名字符串（schema: string | ModelConfig）；档位解析吃 raw 配置 models.level
           model: rendered.recommendedModelLevel ?? 'standard',
-          ...(rendered.skills.length > 0 ? { skills: rendered.skills.map((s) => s.id) } : {}),
+          // skills 允许清单缺省不写：目录内技能全部启用（要收窄再显式配置）
         }),
       });
     } catch (err) {

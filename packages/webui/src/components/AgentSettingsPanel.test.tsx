@@ -79,7 +79,7 @@ function stubFetch(): void {
         return respond({
           agentsMd: '# rendered',
           personaFiles: [],
-          skills: [],
+          skills: [{ id: 'tone-match', name: 'Tone Match', description: 'keep voice' }],
           recommendedEffectMode: 'workspace',
           recommendedModelLevel: 'standard',
           recommendedTraits: [],
@@ -318,5 +318,30 @@ describe('AgentSettingsPanel — 工具 allow', () => {
     fireEvent.click(screen.getByText('创建并生效'));
     await waitFor(() => expect(creates.length).toBe(1));
     expect(creates[0]!.agent.tools).toEqual({ allow: ['*'] });
+  });
+
+  it('向导创建不落 skills 允许清单（2026-12-05 拍板：缺省=目录内全部启用）', async () => {
+    rolePresets = [
+      {
+        id: 'coder',
+        label: 'Coder',
+        description: 'code',
+        template: 't',
+        recommendedEffectMode: 'workspace',
+      },
+    ];
+    render(<AgentSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('+ 新建 agent')).toBeTruthy());
+    fireEvent.click(screen.getByText('+ 新建 agent'));
+    await waitFor(() => expect(screen.getByText('Coder')).toBeTruthy());
+    fireEvent.click(screen.getByText('Coder'));
+    fireEvent.change(screen.getByPlaceholderText('helper'), { target: { value: 'newbie' } });
+    fireEvent.change(screen.getByPlaceholderText('大哥'), { target: { value: 'Boss' } });
+    fireEvent.click(screen.getByText('④ 生成 AGENTS.md 初稿'));
+    await waitFor(() => expect(screen.getByText('创建并生效')).toBeTruthy());
+    fireEvent.click(screen.getByText('创建并生效'));
+    await waitFor(() => expect(creates.length).toBe(1));
+    // 技能套装照常物化落盘，但配置条目不写 skills 允许清单（清单只是显式收窄旋钮）
+    expect('skills' in creates[0]!.agent).toBe(false);
   });
 });
