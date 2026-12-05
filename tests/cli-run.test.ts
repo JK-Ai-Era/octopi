@@ -217,7 +217,7 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
       writeFileSync(join(tempDir, 'marker.txt'), 'x');
       const configPath = join(tempDir, 'octopi.json');
       writeFileSync(configPath, JSON.stringify({
-        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        agents: [{ id: 'runner', model: 'mock/test-model', tools: { allow: ['*'] } }],
         models: {
           providers: {
             mock: {
@@ -251,6 +251,50 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
         .join('\n');
       expect(toolText).toContain('marker.txt');
       expect(toolText).not.toContain('not found');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  }, 60_000);
+
+  test('default tools (no tools key) is fail-closed: first request exposes no tools', async () => {
+    // 决策（2026-12-05）：空/缺省 allow = 不允许任何工具，headless 与 gateway 同规。
+    // 修复前 config-bridge 在 tools 缺省时根本不会设置 agentToolPolicy，runner 短路放行。
+    let firstReqBody = '';
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        if (!firstReqBody) firstReqBody = body;
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' } }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const configPath = join(tempDir, 'octopi.json');
+      writeFileSync(configPath, JSON.stringify({
+        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        models: {
+          providers: {
+            mock: {
+              baseUrl: `http://127.0.0.1:${port}/v1`,
+              apiKey: 'test-key',
+              api: 'openai-completions',
+              models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            },
+          },
+        },
+      }, null, 2));
+
+      const code = await runCommand(makeArgs(['run', 'no tools', '-c', configPath, '--json']));
+      expect(code).toBe(RUN_EXIT_CODES.OK);
+      const firstReq = JSON.parse(firstReqBody) as {
+        tools?: Array<{ function?: { name?: string } }>;
+      };
+      expect((firstReq.tools ?? []).map((t) => t.function?.name)).toEqual([]);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }

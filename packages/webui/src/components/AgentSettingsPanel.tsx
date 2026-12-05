@@ -152,10 +152,18 @@ export function AgentSettingsPanel() {
   /** 新增工作目录的输入（随「保存配置」落盘） */
   const [newWorkdir, setNewWorkdir] = useState('');
   /** 载入快照（#6/#7 dirty 跟踪：未改动的字段不发，防全局固化/对象降级） */
-  const [initial, setInitial] = useState<{ effectMode: string; model: string; transactionRoots: string[] }>({
+  const [initial, setInitial] = useState<{
+    effectMode: string;
+    model: string;
+    transactionRoots: string[];
+    toolsAllow: string[];
+    toolsDeny: string[];
+  }>({
     effectMode: '',
     model: '',
     transactionRoots: [],
+    toolsAllow: [],
+    toolsDeny: [],
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -211,7 +219,9 @@ export function AgentSettingsPanel() {
     const effectMode =
       agent.effectModeSource === 'agent' ? ((agent.effectMode as EffectMode) ?? 'workspace') : '';
     const transactionRoots = [...agent.transactionRoots];
-    setInitial({ effectMode, model: modelStr, transactionRoots });
+    const toolsAllow = [...agent.tools.allow];
+    const toolsDeny = [...agent.tools.deny];
+    setInitial({ effectMode, model: modelStr, transactionRoots, toolsAllow, toolsDeny });
     setForm({
       name: agent.persona.name,
       description: agent.persona.description,
@@ -293,6 +303,9 @@ export function AgentSettingsPanel() {
         // persona 省略：AGENTS.md 是身份真源（inline persona 带 systemPrompt 会断 resolver）
         model: wizard.model.trim(),
         effectPolicy: { mode: wizard.effectMode },
+        // 空 allow 是 fail-closed（不允许任何工具）：向导显式写 `*`，把「全部工具」
+        // 变成看得见、可编辑的授权，而不是依赖「留空 = 不限」的隐式语义。
+        tools: { allow: ['*'] },
       };
       if (wizard.traits.length > 0) agent.traits = wizard.traits;
       if (wizard.skills.length > 0) agent.skills = wizard.skills.map((s) => s.id);
@@ -344,15 +357,26 @@ export function AgentSettingsPanel() {
   const saveAgent = async () => {
     if (!selected || selected === '__new__') return;
     const rootsDirty = !sameStringArray(form.transactionRoots, initial.transactionRoots);
+    const toolsAllow = splitList(form.allow);
+    const toolsDeny = splitList(form.deny);
+    const allowDirty = !sameStringArray(toolsAllow, initial.toolsAllow);
+    const denyDirty = !sameStringArray(toolsDeny, initial.toolsDeny);
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       // 只发编辑字段（服务端字段级合并，未展示字段不丢）。
       // persona 不发：AGENTS.md 是身份真源（inline persona 会断 resolver）。
-      const patch: Record<string, unknown> = {
-        tools: { allow: splitList(form.allow), deny: splitList(form.deny) },
-      };
+      const patch: Record<string, unknown> = {};
+      // 工具 dirty：未改动不发——否则「打开设置→保存」会把未配置固化成空列表，
+      // 而空 allow 是 fail-closed（全禁），等于静默收走全部工具面。
+      // 只发改动的子键：服务端 tools 是二级浅合并，未提及子键（如 denyCapabilities）不丢。
+      if (allowDirty || denyDirty) {
+        patch.tools = {
+          ...(allowDirty ? { allow: toolsAllow } : {}),
+          ...(denyDirty ? { deny: toolsDeny } : {}),
+        };
+      }
       // 逐键兜底（2026-11-26 拍板）：mode 不写 = 跟随全局，写工作目录不再牵动安全组
       // （无需固化/确认）。#6 dirty：未改动不发。
       if (form.effectMode !== initial.effectMode || rootsDirty) {
@@ -381,6 +405,8 @@ export function AgentSettingsPanel() {
         effectMode: form.effectMode,
         model: form.model.trim() || initial.model,
         transactionRoots: [...form.transactionRoots],
+        toolsAllow,
+        toolsDeny,
       });
       setNotice(t('agentSettings.saved'));
       await reload();

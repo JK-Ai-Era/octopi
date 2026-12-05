@@ -182,6 +182,19 @@ describe('createAgent', () => {
     expect(agent).toBeDefined();
     expect(runner).toBeDefined();
   });
+
+  it('显式注册的工具不被 wire 的 fail-closed 缺省收走', async () => {
+    // createAgent 的契约：host 通过 config.tools / MCP 显式给出工具面。
+    // wire 的缺省是 deny-all，因此这里必须显式授予（否则静默失去全部工具）。
+    const spy = vi.spyOn(AgentBuilder.prototype, 'runnerConfig');
+    try {
+      await createAgent({ model: createMockModelProvider() });
+      const cfg = spy.mock.calls.at(-1)?.[0] as { agentToolPolicy?: unknown };
+      expect(cfg?.agentToolPolicy).toEqual({ allow: ['*'] });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe('SessionAwareRunner — 异常退出 session 一致性', () => {

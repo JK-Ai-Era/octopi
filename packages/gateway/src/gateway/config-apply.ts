@@ -851,9 +851,9 @@ export class ConfigApplyService {
    * 更新 agent（L1）：**预构造 → 写盘（字段级合并）→ 注册 + 立即重建**
    *
    * 合并语义（UI 只发编辑字段，未展示字段如 home/skills/delegation 不丢）：
-   * - `effectPolicy` **二级合并**（只改发来的旋钮，高级旋钮保留）
+   * - `effectPolicy` / `tools` **二级浅合并**（只改发来的子键，`tools.denyCapabilities` 等保留）
    * - 字段值 `null` = **删除该键**（如 `effectPolicy: null` 恢复继承全局）
-   * - 其余顶层字段整体替换（persona/tools 等对象由调用方发全量）
+   * - 其余顶层字段整体替换（persona 等对象由调用方发全量）
    *
    * @param agentId - agent id
    * @param agentEntry - agents[] 条目变更字段（id 不可变）

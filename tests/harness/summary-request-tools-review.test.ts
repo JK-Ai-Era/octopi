@@ -124,6 +124,18 @@ describe('manual 工具面与 run 同漏斗（评审 MAJ-3）', () => {
     const tools = await runner.resolveSessionLlmTools('s-policy', 'a1');
     expect(tools.map((t) => t.function.name)).toEqual(['file_read']);
   });
+
+  it('agentToolPolicy allow:[] = 全禁（空 allow 是 fail-closed，不是“不限”）', async () => {
+    const store = new InMemorySessionStore();
+    await store.save('s-empty-allow', session('s-empty-allow'));
+    const runner = new SessionAwareRunner(agentWithTools(['file_read', 'shell']), {} as never, store, {
+      // WebUI/配置未填 allow 的形态：空列表必须收到零工具
+      agentToolPolicy: { allow: [], deny: [] },
+    } as never);
+
+    const tools = await runner.resolveSessionLlmTools('s-empty-allow', 'a1');
+    expect(tools).toEqual([]);
+  });
 });
 
 describe('摘要输出诚实性（评审 MAJ-2 / MIN-3）', () => {

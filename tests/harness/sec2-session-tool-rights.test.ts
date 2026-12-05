@@ -54,11 +54,13 @@ function full(): EffectiveSessionRights {
 }
 
 describe('ToolRights algebra (SEC-2)', () => {
-  it('normalize treats empty input allow as unrestricted and dedupes', () => {
+  it('normalize keeps empty input allow deny-all and dedupes', () => {
     const r = normalizeToolRights({ allow: [], deny: ['shell', 'shell'], denyCapabilities: ['egress', 'egress'] });
-    expect(r.allow).toBeUndefined();
+    expect(r.allow).toEqual([]);
     expect(r.deny).toEqual(['shell']);
     expect(r.denyCapabilities).toEqual(['egress']);
+    // 省略 allow 才是“不按名称限制”
+    expect(normalizeToolRights({ deny: ['shell'] }).allow).toBeUndefined();
   });
 
   it('intersect disjoint allowlists yields deny-all (not unrestricted)', () => {

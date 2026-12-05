@@ -406,6 +406,7 @@
             "type": "object",
             "properties": {
               "allow": {
+                "description": "Tool name allowlist (fail-closed): empty or omitted = no tools; \"*\" = all; deny always wins",
                 "type": "array",
                 "items": {
                   "type": "string",

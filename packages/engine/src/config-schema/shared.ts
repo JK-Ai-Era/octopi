@@ -27,7 +27,7 @@ export const NetworkHostSchema = z.union([
 
 /** Session 权利字段（ACL E6；agent.maxSessionRights / 角色 defaults） */
 export const ToolRightsSchema = z.object({
-  /** 工具名白名单；缺省/空 = 不限（仍受 deny 约束） */
+  /** 工具名白名单：省略 = 不按名称限制（仍受 deny 约束）；`[]` = 全部禁止 */
   allow: z.array(z.string().min(1)).optional(),
   /** 工具名黑名单（优先于 allow） */
   deny: z.array(z.string().min(1)).optional(),
@@ -52,7 +52,18 @@ export const InlinePersonaSchema = z.object({
 });
 
 export const ToolPolicySchema = z.object({
-  allow: z.array(z.string().min(1)).optional(),
+  /**
+   * 工具名白名单（fail-closed）：`[]` 或缺省 = 不允许任何工具；`['*']` = 全部；
+   * 其余 = 仅列出的工具。deny 始终优先——只想排除少数工具时写
+   * `allow: ['*']` + `deny: [...]`。
+   */
+  allow: z
+    .array(z.string().min(1))
+    .optional()
+    .describe(
+      'Tool name allowlist (fail-closed): empty or omitted = no tools; "*" = all; deny always wins',
+    ),
+  /** 工具名黑名单（优先于 allow） */
   deny: z.array(z.string().min(1)).optional(),
   /** 能力标签黑名单（agents[].tools.denyCapabilities；与 session toolRights.denyCapabilities 同漏斗） */
   denyCapabilities: z.array(z.string().min(1)).optional(),

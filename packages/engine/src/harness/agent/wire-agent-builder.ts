@@ -301,16 +301,26 @@ export async function wireAgentBuilder(
   }
 
   // ── Runner：标准字段 + 宿主附加 ──
+  // SEC-2/E6 单一来源：agent 工具面 fail-closed —— 缺省/空 allow 不暴露任何工具。
+  // gateway（run-assembly）与 config-bridge（buildFromConfig / octopi run）都经过这里；
+  // 在此归一化才能保证同一份配置在两条装配路径上语义一致，而不是各补各的默认。
+  // 展开 spec.tools 保留 ToolPolicy 的其余字段（如 requireConfirmation），只强制 allow。
+  const agentToolPolicy: import('@octopi-agent/core/types.js').ToolPolicy = {
+    ...(spec.tools ?? {}),
+    allow: spec.tools?.allow ?? [],
+  };
   const runnerConfig: Partial<SessionAwareRunnerConfig> = {
     ...(spec.sessionIdleExpiryMs && spec.sessionIdleExpiryMs > 0
       ? { idleExpiryMs: spec.sessionIdleExpiryMs }
       : {}),
-    ...(spec.tools ? { agentToolPolicy: spec.tools } : {}),
     ...(spec.maxSessionRights !== undefined
       ? { agentMaxSessionRights: spec.maxSessionRights }
       : {}),
     ...(spec.extraRunnerConfig ?? {}),
   };
+  // 策略的唯一来源是 spec.tools（归一化后）：钉在宿主附加项之后，extraRunnerConfig
+  // 不得把它覆盖回「未设置策略」而重新打开 fail-open。其余字段仍按宿主覆盖语义。
+  runnerConfig.agentToolPolicy = agentToolPolicy;
   if (Object.keys(runnerConfig).length > 0) {
     builder.runnerConfig(runnerConfig);
   }

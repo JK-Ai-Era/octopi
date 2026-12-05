@@ -6,6 +6,72 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.19 (2026-12-05)
+
+### fix(security): empty `tools.allow` is fail-closed — no more "empty = unrestricted"
+
+The WebUI label, the schema comment, and `docs/plugin-system` all promised
+"empty allow = unrestricted", but the two product assembly paths disagreed:
+
+- Gateway (`serve` / WebUI): `resolveAgentDefinition` materialized a missing
+  `tools` as `{allow: [], deny: []}`, and the filter funnel
+  (`runner.filterToolsForSessionRights` → `isToolPermitted`) read that as
+  deny-all.
+- Headless (`octopi run`, `buildFromConfig` / `buildFromConfigFile`): the same
+  missing `tools` left `agentToolPolicy` **unset**, and the runner's
+  `if (!agentToolPolicy && !sessionToolRights) return true` short-circuited —
+  every builtin, MCP, client and delegation tool stayed visible.
+
+Decision (2026-12-05): an empty or omitted `tools.allow` grants **no** tool on
+the agent's runner tool surface, for builtin and plugin sources alike. Granting
+everything must be explicit (`"*"`), so the authorization is visible in config
+and reviewable.
+
+- `wireAgentBuilder` now normalizes `agentToolPolicy` at the one boundary both
+  product paths share: missing `tools`, `tools: {}`, and `allow: []` all become
+  `allow: []` (deny-all). The policy is pinned after `extraRunnerConfig`, so a
+  host extra cannot silently reopen the old fail-open default. Direct
+  `AgentBuilder` use (and `Agent.run()` on a hand-built runtime) remains the
+  mechanism layer and still requires the host to supply/honour `agentToolPolicy`.
+- `createAgent` — the simplest embedding entry — explicitly passes
+  `tools: { allow: ["*"] }`, because the tools a host registers there are the
+  tool surface it asked for. Without this the new fail-closed default would have
+  silently removed every tool it registered (regression caught in review).
+- `normalizeToolRights` (session-ACL layer) no longer collapses `allow: []` to
+  unrestricted; the "input-side ergonomics" exception is gone (it was dead code
+  waiting to fail open).
+- WebUI: label now says "empty = no tools; * = all"; the new-agent wizard writes
+  `tools: { allow: ["*"] }` explicitly instead of relying on an implicit default.
+- WebUI: saving an unchanged agent no longer sends `tools` at all. Previously
+  every save materialized `{allow: [], deny: []}`, freezing the display default
+  into config instead of leaving the field untouched.
+- Docs (EN+ZH), the JSON Schema description, and the internal arch map now
+  state the same fail-closed rule.
+
+Upgrade note: a config that never set `tools`, that set only `tools.deny`
+without an `allow`, or that used `tools: {}` now has **no** tools on every entry
+point (gateway already behaved this way for the first case; headless changes
+here). `tools: { "allow": [] }` also means no tools. Add
+`"tools": { "allow": ["*"] }` (or an explicit list) to restore the old surface;
+to exclude a few tools, combine `"allow": ["*"]` with `"deny": [...]` — a deny
+list alone is not an implicit "all".
+
+### fix(config): keep `agents[].tools.denyCapabilities` through the definition mapping
+
+`resolveAgentDefinition` copied only `allow`/`deny`, so a config-declared
+capability blacklist was dropped before it reached `agentToolPolicy` — the value
+parsed, validated, and then silently never applied. The mapping now forwards the
+field, with a regression test locking the config → `AgentDefinition` hop (the
+earlier coverage only exercised hand-built policies, not this hop).
+
+### fix(config): keep `agents[].tools.denyCapabilities` through the definition mapping
+
+`resolveAgentDefinition` copied only `allow`/`deny`, so a config-declared
+capability blacklist was dropped before it reached `agentToolPolicy` — the value
+parsed, validated, and then silently never applied. The mapping now forwards the
+field, with a regression test locking the config → `AgentDefinition` hop (the
+earlier coverage only exercised hand-built policies, not this hop).
+
 ## v0.137.18 (2026-12-05)
 
 ### fix(security): SEC-18 — interpreter heredocs were parsed as shell commands and bypassed the gate

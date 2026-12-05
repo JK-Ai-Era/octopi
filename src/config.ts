@@ -259,7 +259,17 @@ export function resolveAgentDefinition(
     persona: typeof ac.persona === 'object'
       ? { name: ac.persona.name ?? ac.id, description: ac.persona.description ?? '', systemPrompt: ac.persona.systemPrompt }
       : { name: ac.id, description: '', systemPrompt: '' },
-    tools: ac.tools ? { allow: ac.tools.allow ?? [], deny: ac.tools.deny ?? [] } : { allow: [], deny: [] },
+    // tools 缺省 = 不允许任何工具（fail-closed；向导会显式写 `*`）。
+    // denyCapabilities 必须透传：漏抄即安全收紧项静默丢失（配置里写了但不生效）。
+    tools: ac.tools
+      ? {
+          allow: ac.tools.allow ?? [],
+          deny: ac.tools.deny ?? [],
+          ...(ac.tools.denyCapabilities !== undefined
+            ? { denyCapabilities: ac.tools.denyCapabilities }
+            : {}),
+        }
+      : { allow: [], deny: [] },
     model: resolveModelConfig(ac.model, config.flatModels, config.defaults, config.levelMap),
     skillDirectory: ac.skillDirectory,
     skills: ac.skills,

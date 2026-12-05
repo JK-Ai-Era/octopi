@@ -2421,6 +2421,10 @@ export async function createAgent(config: CreateAgentConfig): Promise<{ agent: A
     persona: config.persona,
     providers: new Map([['default', config.model]]),
     budgetConfig: config.budget,
+    // 最简嵌入入口：宿主显式注册的工具（config.tools / MCP）就是它要的完整工具面。
+    // 不传策略会被 wire 的 fail-closed 缺省收走；需要收窄请直接用 AgentBuilder +
+    // agentToolPolicy（或 config 面 tools.allow）。
+    tools: { allow: ['*'] },
   });
 
   return builder.build();

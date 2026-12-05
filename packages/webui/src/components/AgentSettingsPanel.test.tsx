@@ -38,10 +38,15 @@ let agentsView: {
 };
 /** PUT /config/agents/:id 的请求体（断言「写入了什么」） */
 let puts: Array<{ id: string; agent: Record<string, unknown> }> = [];
+/** POST /config/agents 的新建请求体（断言向导默认工具授权） */
+let creates: Array<{ agent: Record<string, unknown> }> = [];
+/** 角色模板列表（向导用例按需覆盖） */
+let rolePresets: Array<Record<string, unknown>> = [];
 
 /** 桩掉 fetch：/config/agents 视图来自 agentsView，PUT 记录请求体 */
 function stubFetch(): void {
   puts = [];
+  creates = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
@@ -58,7 +63,29 @@ function stubFetch(): void {
         puts.push({ id, agent: body.agent });
         return respond({ hash: 'h2', applied: 'next-run', affectedAgents: [id], backupPath: '/backup' });
       }
-      if (pathname.endsWith('/config/presets/agent-roles')) return respond([]);
+      if (method === 'POST' && pathname.endsWith('/config/agents')) {
+        const body = init?.body
+          ? (JSON.parse(init.body) as { agent: Record<string, unknown> })
+          : { agent: {} };
+        creates.push({ agent: body.agent });
+        return respond({
+          hash: 'h3',
+          applied: 'next-run',
+          affectedAgents: [String(body.agent.id ?? '')],
+          backupPath: '/backup',
+        });
+      }
+      if (method === 'POST' && pathname.endsWith('/config/presets/agent-roles/render')) {
+        return respond({
+          agentsMd: '# rendered',
+          personaFiles: [],
+          skills: [],
+          recommendedEffectMode: 'workspace',
+          recommendedModelLevel: 'standard',
+          recommendedTraits: [],
+        });
+      }
+      if (pathname.endsWith('/config/presets/agent-roles')) return respond(rolePresets);
       if (pathname.endsWith('/persona/files')) return respond([]);
       if (pathname.endsWith('/persona')) return respond({ content: '# persona', hash: 'ph' });
       if (pathname.endsWith('/config/agents')) return respond(agentsView);
@@ -97,6 +124,7 @@ beforeEach(() => {
       },
     ],
   };
+  rolePresets = [];
   stubFetch();
 });
 
@@ -218,5 +246,77 @@ describe('AgentSettingsPanel — 工作目录', () => {
     await waitFor(() => expect(puts.length).toBe(1));
     expect(puts[0]!.agent.effectPolicy).toEqual({ mode: null, transactionRoots: null });
     expect(vi.mocked(window.confirm)).not.toHaveBeenCalled();
+  });
+});
+
+describe('AgentSettingsPanel — 工具 allow', () => {
+  /** 工具 allow 输入框（label 包裹 input，按文案定位） */
+  function allowInput(): HTMLInputElement {
+    const label = screen.getByText(/工具 allow/).closest('label')!;
+    return label.querySelector('input')!;
+  }
+
+  it('未改动保存不携带 tools（空 allow 不得被固化成全禁）', async () => {
+    render(<AgentSettingsPanel />);
+    await selectAgent('a1');
+    fireEvent.click(screen.getByText('保存配置'));
+    await waitFor(() => expect(puts.length).toBe(1));
+    expect('tools' in puts[0]!.agent).toBe(false);
+  });
+
+  it('只改 allow 时只发 tools.allow（deny/其余子键不动）', async () => {
+    render(<AgentSettingsPanel />);
+    await selectAgent('a1');
+    fireEvent.change(allowInput(), { target: { value: 'file_read, shell' } });
+    fireEvent.click(screen.getByText('保存配置'));
+    await waitFor(() => expect(puts.length).toBe(1));
+    expect(puts[0]!.agent.tools).toEqual({ allow: ['file_read', 'shell'] });
+  });
+
+  it('清空 allow = 显式发 []（用户主动全禁，与「未改动不发」区分）', async () => {
+    agentsView.agents[0]!.tools = { allow: ['file_read'], deny: [] };
+    render(<AgentSettingsPanel />);
+    await selectAgent('a1');
+    fireEvent.change(allowInput(), { target: { value: '' } });
+    fireEvent.click(screen.getByText('保存配置'));
+    await waitFor(() => expect(puts.length).toBe(1));
+    expect(puts[0]!.agent.tools).toEqual({ allow: [] });
+  });
+
+  it('只改 deny 时只发 tools.deny（不把展示用的空 allow 固化）', async () => {
+    agentsView.agents[0]!.tools = { allow: [], deny: ['shell'] };
+    render(<AgentSettingsPanel />);
+    await selectAgent('a1');
+    const denyLabel = screen.getByText('工具 deny（逗号分隔）').closest('label')!;
+    fireEvent.change(denyLabel.querySelector('input')!, {
+      target: { value: 'shell, http_request' },
+    });
+    fireEvent.click(screen.getByText('保存配置'));
+    await waitFor(() => expect(puts.length).toBe(1));
+    expect(puts[0]!.agent.tools).toEqual({ deny: ['shell', 'http_request'] });
+  });
+
+  it('向导创建显式授予 *（不留空 allow）', async () => {
+    rolePresets = [
+      {
+        id: 'coder',
+        label: 'Coder',
+        description: 'code',
+        template: 't',
+        recommendedEffectMode: 'workspace',
+      },
+    ];
+    render(<AgentSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('+ 新建 agent')).toBeTruthy());
+    fireEvent.click(screen.getByText('+ 新建 agent'));
+    await waitFor(() => expect(screen.getByText('Coder')).toBeTruthy());
+    fireEvent.click(screen.getByText('Coder'));
+    fireEvent.change(screen.getByPlaceholderText('helper'), { target: { value: 'newbie' } });
+    fireEvent.change(screen.getByPlaceholderText('大哥'), { target: { value: 'Boss' } });
+    fireEvent.click(screen.getByText('④ 生成 AGENTS.md 初稿'));
+    await waitFor(() => expect(screen.getByText('创建并生效')).toBeTruthy());
+    fireEvent.click(screen.getByText('创建并生效'));
+    await waitFor(() => expect(creates.length).toBe(1));
+    expect(creates[0]!.agent.tools).toEqual({ allow: ['*'] });
   });
 });

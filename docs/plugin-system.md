@@ -16,7 +16,7 @@ This document describes the v1 contract: manifest-first loading (P1), the per-Ag
 | Dependency, identity, and contribution validation | Implemented |
 | Staged registration and atomic effective-registry publication | Implemented |
 | Tool / Command / Service / Provider / Channel contribution registration | Implemented; declared and registered sets must match |
-| Tool mounting, per-Agent allow/deny, execution, and source attribution | Implemented; empty `tools.allow` does not expose a plugin Tool |
+| Tool mounting, per-Agent allow/deny, execution, and source attribution | Implemented; an empty `tools.allow` exposes no Tool (fail-closed, builtin and plugin alike) |
 | Command metadata, caller admission, and Host `sessionOps` authorization | Implemented; Plugin SessionOps require matching manifest declarations |
 | Hook execution semantics | Implemented for the 22 hook names: typed Observe / Collect / Transform / Vote / Override composition, dual-phase Tool and Iteration hooks, cooperative timeout, per-call audit |
 | Run / Tool / Iteration / Message / Compact / Session-archive / Gateway triggers | Implemented on real production paths |
@@ -587,7 +587,7 @@ Loading a plugin and exposing its Tools are separate decisions. A plugin Tool is
 }
 ```
 
-`researcher` can see and execute `acme_search`; `writer` cannot. `tools.deny` wins over both an exact allow and `allow: ["*"]`. The existing builtin Tool behavior is unchanged: an empty allow list still permits builtin Tools unless denied.
+`researcher` can see and execute `acme_search`; `writer` cannot. `tools.deny` wins over both an exact allow and `allow: ["*"]`. An empty or omitted `tools.allow` exposes **no** tool on the agent's runner tool surface (builtin and plugin alike): the allowlist is fail-closed, so grant everything with `"*"` or list exact names. To allow everything **except** a few tools, write `"allow": ["*"], "deny": [...]` — a deny list alone is not an implicit "all". Both config entry points (`octopi serve` and `octopi run` / `buildFromConfig`) share the same policy normalization; embedding `AgentBuilder` directly (or calling `Agent.run()` on a hand-built runtime) is the mechanism layer and must honour `agentToolPolicy` itself (`createAgent` does so explicitly, keeping the tools the host registers).
 
 The host mounts contributions into each Agent's ToolBus and filters the LLM tool definitions using the Agent's policy. Direct ToolBus execution and Plugin Tool handlers also check the active policy, so hiding a Tool is not the only authorization check. A Plugin Tool cannot silently shadow a builtin or another registered Tool; a name conflict is an error.
 

@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   resolveModelConfig,
+  resolveAgentDefinition,
   flattenModels,
 } from '../src/config.js';
 import type { ModelsConfig, NormalizedModelInfo } from '../src/config.js';
@@ -251,5 +252,32 @@ describe('InMemorySessionStore sessionId first-class', () => {
 
     expect(listA).toHaveLength(3);
     expect(listB).toHaveLength(2);
+  });
+});
+
+// ── resolveAgentDefinition：tools 映射 ──
+
+describe('resolveAgentDefinition tools', () => {
+  const cfg = { flatModels: [], defaults: {}, levelMap: undefined } as never;
+  const base = { id: 'a1', model: { provider: 'p', model: 'm' } };
+
+  it('tools 缺省 = 空 allow（fail-closed，不放行任何工具）', () => {
+    const def = resolveAgentDefinition(base as never, cfg);
+    expect(def.tools).toEqual({ allow: [], deny: [] });
+  });
+
+  it('denyCapabilities 必须在映射层保留（漏抄 = 能力黑名单配了不生效）', () => {
+    const def = resolveAgentDefinition(
+      {
+        ...base,
+        tools: { allow: ['file_read'], deny: ['shell'], denyCapabilities: ['egress'] },
+      } as never,
+      cfg,
+    );
+    expect(def.tools).toEqual({
+      allow: ['file_read'],
+      deny: ['shell'],
+      denyCapabilities: ['egress'],
+    });
   });
 });

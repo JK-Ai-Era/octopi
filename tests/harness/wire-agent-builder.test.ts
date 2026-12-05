@@ -69,6 +69,38 @@ describe('wireAgentBuilder', () => {
     expect(engine.info.id).toBe('default');
   });
 
+  it('normalizes agentToolPolicy: missing tools → deny-all (gateway and config-bridge share this)', async () => {
+    const primary = mockProvider('p');
+    const spyRunner = vi.spyOn(AgentBuilder.prototype, 'runnerConfig');
+    const builder = new AgentBuilder();
+    await wireAgentBuilder(builder, {
+      model: primary,
+      agentId: 'a',
+      providers: new Map([['p', primary]]),
+    });
+    const cfg = spyRunner.mock.calls.at(-1)?.[0] as { agentToolPolicy?: unknown };
+    // 缺省 tools 必须落成显式空 allow（fail-closed），不能是“未设置策略”
+    expect(cfg.agentToolPolicy).toEqual({ allow: [] });
+  });
+
+  it('passes allow/deny/denyCapabilities through unchanged', async () => {
+    const primary = mockProvider('p');
+    const spyRunner = vi.spyOn(AgentBuilder.prototype, 'runnerConfig');
+    const builder = new AgentBuilder();
+    await wireAgentBuilder(builder, {
+      model: primary,
+      agentId: 'a',
+      providers: new Map([['p', primary]]),
+      tools: { allow: ['file_read'], deny: ['shell'], denyCapabilities: ['egress'] },
+    });
+    const cfg = spyRunner.mock.calls.at(-1)?.[0] as { agentToolPolicy?: unknown };
+    expect(cfg.agentToolPolicy).toEqual({
+      allow: ['file_read'],
+      deny: ['shell'],
+      denyCapabilities: ['egress'],
+    });
+  });
+
   it('does not auto-wire summarize to summary/mini (session-model cache domain)', async () => {
     const primary = mockProvider('xiaomi-coding');
     const providers = new Map<string, ModelProvider>([['xiaomi-coding', primary]]);

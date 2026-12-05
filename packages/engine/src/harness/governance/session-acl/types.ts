@@ -45,7 +45,7 @@ export interface EffectiveSessionRights {
   writeMemory: boolean;
   canManageTasks: boolean;
   canHandoff: boolean;
-  /** Resolved tool surface (never undefined; empty = unrestricted) */
+  /** Resolved tool surface (never undefined; omitted `allow` = unrestricted, `allow: []` = deny-all) */
   toolRights: ToolRights;
 }
 

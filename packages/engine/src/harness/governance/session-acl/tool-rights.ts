@@ -9,9 +9,9 @@
  * - `[]` (empty array) = deny-all names (result of disjoint allow intersection)
  * - non-empty = allowlist; `'*'` matches any name
  *
- * User config ergonomics: `normalizeToolRights` maps input `allow: []` to
- * `undefined` (same as ToolPolicy empty-allow = allow-all). Intersection
- * results must NOT re-collapse `[]` away — that would fail open.
+ * `normalizeToolRights` follows the same rule for user/config input:
+ * `allow: []` stays deny-all. Never re-collapse `[]` to `undefined` — that
+ * would fail open.
  */
 
 import type { ToolRights } from './types.js';
@@ -45,17 +45,19 @@ function dedupe(list?: string[]): string[] {
 }
 
 /**
- * Normalize a user/config ToolRights bag.
- * Empty input `allow` is treated as unrestricted (ToolPolicy ergonomics).
- * Do NOT use this on intersection results (empty there means deny-all).
+ * Normalize a user/config ToolRights bag (session ACL layer).
+ * `allow: []` stays deny-all (fail-closed); omitted `allow` = names unrestricted.
+ *
+ * Do not use this to normalize `agents[].tools`: that policy is assembled by
+ * `wireAgentBuilder` (product assembly), which defaults the whole policy to
+ * `{ allow: [] }` when absent.
  *
  * @param input - raw rights (possibly undefined)
  * @returns normalized rights
  */
 export function normalizeToolRights(input?: ToolRights): NormalizedToolRights {
-  const allow = dedupe(input?.allow);
   return {
-    allow: allow.length > 0 ? allow : undefined,
+    allow: input?.allow === undefined ? undefined : dedupe(input.allow),
     deny: dedupe(input?.deny),
     denyCapabilities: dedupe(input?.denyCapabilities),
   };

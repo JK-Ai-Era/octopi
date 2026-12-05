@@ -13,7 +13,6 @@ import type {
 import { BUILTIN_SESSION_ROLES, L0_SESSION_RIGHTS_FLOOR } from './seed-roles.js';
 import {
   intersectToolRights,
-  normalizeToolRights,
   toolRightsExceeds,
 } from './tool-rights.js';
 
@@ -108,7 +107,7 @@ export class SessionRoleCatalog {
    * @param config - sessionAcl config; omitted → builtin only
    */
   constructor(config?: SessionAclConfig) {
-    // Preserve deny-all `allow: []`; empty config allow stays unrestricted.
+    // Preserve deny-all `allow: []`; an omitted config allow stays unrestricted.
     const copyFull = (r: EffectiveSessionRights): EffectiveSessionRights => ({
       ...r,
       toolRights: intersectToolRights(undefined, r.toolRights),

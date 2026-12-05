@@ -16,7 +16,7 @@ Octopi 插件是**受信任、在宿主进程内运行的扩展**。插件通过
 | 依赖、身份与贡献声明一致性校验 | 已实现 |
 | 暂存注册与有效注册表原子发布 | 已实现 |
 | Tool / Command / Service / Provider / Channel 贡献注册 | 已实现；声明集合与实际注册集合必须一致 |
-| Tool 挂载、per-Agent allow/deny、执行与来源归因 | 已实现；`tools.allow` 为空不会暴露插件 Tool |
+| Tool 挂载、per-Agent allow/deny、执行与来源归因 | 已实现；`tools.allow` 为空不暴露任何 Tool（fail-closed，builtin 与插件一致） |
 | Command 元数据、调用方准入与 Host `sessionOps` 授权 | 已实现；插件 SessionOp 必须与 manifest 声明一致 |
 | Hook 执行语义 | 22 个 Hook 名已实现：类型化 Observe / Collect / Transform / Vote / Override 组合、Tool 与 Iteration 双阶段、协作式超时、逐调用审计 |
 | Run / Tool / Iteration / Message / Compact / Session 归档 / Gateway 触发点 | 已接入真实生产路径 |
@@ -408,7 +408,7 @@ blockList → allowList → entries[id].enabled → manifest.enabledByDefault �
 }
 ```
 
-`researcher` 可以看到并执行 `acme_search`；`writer` 不能。`tools.deny` 同时覆盖精确 allow 和 `allow: ["*"]`。builtin Tool 的既有行为不变：空 allow 仍允许未 deny 的 builtin Tool。
+`researcher` 可以看到并执行 `acme_search`；`writer` 不能。`tools.deny` 同时覆盖精确 allow 和 `allow: ["*"]`。`tools.allow` 为空或未配置时，在 agent 的 runner 工具面上**不暴露任何**工具（builtin 与插件一致）：allowlist 是 fail-closed 的，要放开全部请显式写 `"*"`，或列出精确工具名。只想排除少数工具时写 `"allow": ["*"], "deny": [...]`——单独的 deny 列表不等于“全部”。两个配置入口（`octopi serve` 与 `octopi run` / `buildFromConfig`）共用同一套策略归一化；直接使用 `AgentBuilder`（或在自建 runtime 上调用 `Agent.run()`）属于机制层，须自行落实 `agentToolPolicy`（`createAgent` 已显式处理，保留宿主注册的工具）。
 
 宿主把贡献挂载到每个 Agent 的 ToolBus，并按 Agent 策略过滤发给 LLM 的工具定义。ToolBus 直接执行和插件 handler 执行也会检查当前策略，因此“模型不可见”不是唯一授权检查。插件 Tool 不能静默覆盖 builtin 或已注册的 Tool；同名冲突会报错。
 
