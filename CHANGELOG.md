@@ -6,6 +6,25 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.137.29 (2026-12-07)
+
+### docs: drop the Embeddable qualifier across the repo
+
+Category-word decision (2026-12): the only category word is **Agent Engine /
+Agent 引擎**. The "Embeddable / 可嵌入" qualifier is retired — while the bare
+category word is still unclaimed, a qualifier only self-segments the product
+and gives up the word position. Swept `README.md`/`README.zh.md`,
+`docs/north-star.md`/`.zh.md`, `AGENTS.md`, the `@octopi-agent/engine` README
+and package description, the `src/index.ts` and `packages/engine/src/index.ts`
+headers, and the core README heading (可嵌入门禁 → 依赖门禁). Historical
+changelog entries are not retro-edited, and the knowledge subsystem's
+technical `embeddable` (vectorizable) flag is not a category word.
+
+Also lands two small memory-doc corrections from the same working batch: the
+`Steward.govern` cadence is documented as daily (matches
+`memory-steward/govern/config.yaml` → `interval: 86400000`; the old "1h" was
+wrong), and the README memory paragraph drops the "zero memories" aside.
+
 ## v0.137.28 (2026-12-06)
 
 ### docs: give the secret-redaction traps their own KNOWN-ISSUES section

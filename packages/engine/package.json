@@ -1,7 +1,7 @@
 {
   "name": "@octopi-agent/engine",
-  "version": "0.137.28",
-  "description": "Octopi Engine — Harness product domains, library integrations, and embeddable Agent.run()",
+  "version": "0.137.29",
+  "description": "Octopi Engine — Harness product domains, library integrations, and Agent.run() runtime",
   "type": "module",
   "license": "Apache-2.0",
   "main": "./dist/index.js",
@@ -84,7 +84,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "@octopi-agent/core": "0.137.28",
+    "@octopi-agent/core": "0.137.29",
     "@resvg/resvg-js": "^2.6.2",
     "ajv": "^8.20.0",
     "js-yaml": "^4.3.2",

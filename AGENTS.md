@@ -7,7 +7,7 @@ This file governs AI coding agent behavior in the `octopi` repository. **Read th
 ## Project Overview
 
 - **Project name**: `octopi`
-- **One-line summary**: An embeddable agent engine for building AI-powered applications.
+- **One-line summary**: An agent engine for building AI-powered applications.
 - **Core stack**: TypeScript / Node.js / Vitest
 - **Package manager**: `npm`
 - **Runtime Directory**: `~/.octopi/`

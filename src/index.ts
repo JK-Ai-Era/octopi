@@ -1,5 +1,5 @@
 /**
- * Octopi — 可嵌入的 Agent 底座框架
+ * Octopi — Agent 引擎
  *
  * 根入口为兼容 re-export（arch/npm-package-split.md §10.3）：
  * 业务能力在 `@octopi-agent/engine`；本文件只保留 gateway / init / testing / config IO。

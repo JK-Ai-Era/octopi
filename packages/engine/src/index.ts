@@ -1,5 +1,5 @@
 /**
- * @octopi-agent/engine — Harness 10 域 + Integration 库能力（可嵌入 Agent.run()）
+ * @octopi-agent/engine — Harness 10 域 + Integration 库能力（Agent.run() 运行时）
  *
  * 不含 gateway / cli / 预构建 WebUI（见 arch/npm-package-split.md §3.3）。
  */

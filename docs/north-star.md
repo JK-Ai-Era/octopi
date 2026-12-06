@@ -2,7 +2,7 @@
 
 > **Architecture Constitution**  
 > **Status**: Core ideas and long-term invariants. Above any single delivery cycle; implementations may iterate in layers, but **must not violate the invariants**. Revisions must explicitly edit this document and go through the change log.  
-> **Product positioning**: Octopi = an **embeddable Agent engine** (runtime + continuity + governance substrate), not a chat wrapper.  
+> **Product positioning**: Octopi = an **Agent engine** (runtime + continuity + governance substrate), not a chat wrapper.  
 > **Language note**: This English edition is the **working authority**. The Chinese translation is [`north-star.zh.md`](./north-star.zh.md). Keep both in sync on every constitutional revision.
 
 ---
@@ -17,7 +17,7 @@ This document fixes the **mid- to long-term ontology, invariants, and reserved s
 
 ## 1. Ontology
 
-The ontology of an embeddable Agent engine is not “a chat loop”. It is the following concepts. Each concept has an **exclusive definition**; double-booking (two words, one meaning) and grab-bags (one word, many homes) are constitutional defects and must be split when found.
+The ontology of an Agent engine is not “a chat loop”. It is the following concepts. Each concept has an **exclusive definition**; double-booking (two words, one meaning) and grab-bags (one word, many homes) are constitutional defects and must be split when found.
 
 ### 1.0 Concept table
 

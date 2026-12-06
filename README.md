@@ -1,6 +1,6 @@
 # Octopi 🐙
 
-**The Embeddable Agent Engine**
+**The Agent Engine**
 
 > An agent is not a class — it's a complete runtime.
 > Runtime, continuity, and governance — in one constitution.
@@ -35,7 +35,7 @@ between a resource limit and a behavioral anomaly.
 
 ## What is Octopi
 
-Octopi is an **embeddable agent engine** — a component you build AI-powered
+Octopi is an **agent engine** — a component you build AI-powered
 products on, not a standalone app, not a chat wrapper, not an orchestration DSL.
 
 - **You keep the boundary.** The Host supplies the `Principal`, maps
@@ -389,8 +389,8 @@ door*. Six gates (G1–G6) enforce shape, provenance, anti-patterns, retrieval
 anchors, conflict/capacity, and safety. Confidence is priced by origin: a
 `user_directive` enters at **0.9**, the model's own inference at **0.4** — and
 an inference without a quotable source lands in **shadow**: searchable, but
-**never injected** into context. Zero memories is a legal state; this system
-would rather know nothing than know garbage.
+**never injected** into context. This memory system
+would rather remember nothing than store garbage.
 
 **Cognition — a graph that refuses superstition.** Concepts are nodes; edges must
 carry a license. A `causes` edge requires **two independent memories** of

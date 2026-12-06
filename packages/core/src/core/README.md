@@ -34,7 +34,7 @@ Domain / 产品契约主体在 **harness 领域**。
 | **ContextEngine** | 窗口装配；经 `convertToLlm` 接入 | **harness/context/types.ts** |
 | **ContextLayer / ContextAssembler** | system prompt 七层内容装配 | **harness/context/layer-types.ts** |
 
-## 可嵌入门禁（I/O 准则）
+## 依赖门禁（I/O 准则）
 
 **合同可谈 I/O，内核不做 I/O，更不内置生产 I/O。**
 

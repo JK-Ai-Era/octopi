@@ -85,7 +85,7 @@ Division of labor with **`session_search`**: Memory = distilled propositions; Se
 
 ## 5. Governance (`Steward.govern`)
 
-On a schedule (default 1h) it “tidies the shelves” of the memory store and **does not create new propositions**:
+On a schedule (default daily) it “tidies the shelves” of the memory store and **does not create new propositions**:
 
 1. **Continuous decay** — lower `decayFactor` on per-type idle curves (method goes stale faster; norm is more stable)
 2. **Soft delete** — junk re-check, shadow expiry, long-unused, capacity overflow, near-duplicate merge (`winnerId` auditable)

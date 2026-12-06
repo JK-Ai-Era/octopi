@@ -1,6 +1,6 @@
 # @octopi-agent/engine
 
-Octopi **Engine** — Harness 10 product domains + library integrations (providers, storage, MCP, observability, web-search) + built-in subsystems. Embeddable `Agent.run()` runtime.
+Octopi **Engine** — Harness 10 product domains + library integrations (providers, storage, MCP, observability, web-search) + built-in subsystems. The `Agent.run()` runtime.
 
 ```sh
 npm i @octopi-agent/engine
