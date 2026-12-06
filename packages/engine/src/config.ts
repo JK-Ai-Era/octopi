@@ -1045,11 +1045,11 @@ export interface HarnessConfig {
     };
     /** 检索相关性地板与混合排序（自动注入宁缺毋滥） */
     retrieval?: {
-      /** 向量路径最低余弦相似度（默认 0.35） */
+      /** 向量路径最低余弦相似度（显式固定地板；缺省 = 校准地板，fallback 0.35） */
       minSimilarity?: number;
       /** 混合排序相似度权重（默认 0.65） */
       similarityWeight?: number;
-      /** 关键词路径最低命中分（默认 2） */
+      /** 关键词路径最低命中分（默认 3） */
       minKeywordScore?: number;
       /** 锚点精确命中旁路（标识符硬匹配地板下再准入） */
       anchorBypass?: {
@@ -1059,6 +1059,21 @@ export interface HarnessConfig {
         limit?: number;
         /** 锚点命中排序加成（默认 0.05） */
         rankBoost?: number;
+      };
+      /** 召回地板校准（无关题库对活语料取最佳分位数；显式 minSimilarity 永远优先） */
+      calibration?: {
+        /** 默认 true */
+        enabled?: boolean;
+        /** 无关查询最佳分的分位（默认 0.95） */
+        quantile?: number;
+        /** 触发校准的最小活语料条数（默认 20） */
+        minCorpusSize?: number;
+        /** 校准有效期天数（默认 14） */
+        maxAgeDays?: number;
+        /** 语料变化触发重算的倍率，双向（默认 1.5） */
+        sizeChangeRatio?: number;
+        /** 无关题库：内置（默认）或部署侧自定义列表（≥30 条） */
+        querySet?: 'bundled' | string[];
       };
     };
     gates?: {

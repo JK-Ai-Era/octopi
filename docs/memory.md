@@ -77,7 +77,9 @@ The **primary channel** is guided by the product constitution (system preamble):
 
 Division of labor with **`session_search`**: Memory = distilled propositions; Session = originals and process.
 
-**Relevance floor (better empty than noisy)**: the vector path filters by cosine similarity (default `minSimilarity=0.35`), ranked as `similarityWeight·sim + (1-w)·(importance×confidence×decay)`; the keyword path requires hit score ≥ `minKeywordScore` (default 3; CJK sliding-window bigrams get half weight). No hits returns empty; when embedding succeeds but fails the floor, keyword fallback is **not** used. Config under `memory.retrieval`.
+**Relevance floor (better empty than noisy)**: the vector path filters by cosine similarity, ranked as `similarityWeight·sim + (1-w)·(importance×confidence×decay)`; the keyword path requires hit score ≥ `minKeywordScore` (default 3; CJK sliding-window bigrams get half weight). No hits returns empty; when embedding succeeds but fails the floor, keyword fallback is **not** used. Config under `memory.retrieval`.
+
+The floor itself is **calibrated per deployment**, not a fixed constant (a cosine that means "noise" differs by embedding model and corpus): an offline irrelevant-question set (bundled cross-domain trivia, ~150 questions; replaceable via `calibration.querySet`, ≥30 questions) is scored against the live corpus and the P95 of its best scores becomes the floor. Recomputation is triggered by model change, corpus growth (≥1.5×), or age (14d) — corpus/age recomputes cost zero embedding calls (question embeddings are cached per vector-space signature), while a model change re-embeds the question set once. An explicit `minSimilarity` (config or query) always wins over the calibrated value — calibration only fills the "nobody configured it" gap, so the config sample deliberately omits `minSimilarity` (set it only to pin the floor manually). Config under `memory.retrieval.calibration`.
 
 **Anchor exact-hit bypass** (identifier recall; vector path only): when the query exactly hits an entry's `anchors` (path / version string / uppercase error code such as `EPIPE` — whole-token match for Latin, whitespace-insensitive substring for CJK), that entry is re-admitted even below the floor — capped at `anchorBypass.limit` (default 2) per query and ranked after vector hits; anchor hits that pass the floor get a small rank boost (`limit: 0` disables re-admission but keeps the boost). This is a retrieval bypass, **not** keyword backfill; generic short anchors (`git`, `拍板`) never bypass. It governs recall independently of `minSimilarity` (that knob is the cosine floor only). Config under `memory.retrieval.anchorBypass`.
 
@@ -124,10 +126,10 @@ Soft-delete only, recoverable, dry-runnable. Governance signals do not pollute t
     },
     "confidence": { "injectMinScore": 0.55 },
     "retrieval": {
-      "minSimilarity": 0.35,
       "similarityWeight": 0.65,
       "minKeywordScore": 3,
-      "anchorBypass": { "enabled": true, "limit": 2, "rankBoost": 0.05 }
+      "anchorBypass": { "enabled": true, "limit": 2, "rankBoost": 0.05 },
+      "calibration": { "enabled": true, "quantile": 0.95, "minCorpusSize": 20, "maxAgeDays": 14, "sizeChangeRatio": 1.5 }
     },
     "gates": { "maxLength": { "fact": 400, "method": 500, "norm": 300 } }
   }
@@ -141,7 +143,7 @@ Soft-delete only, recoverable, dry-runnable. Governance signals do not pollute t
 | `decay.typeParams` | Decay idle / step / floor per fact/method/norm |
 | `health.*` | Inventory levels / shadow backlog probe thresholds (governance dual pulse) |
 | `confidence` / `gates` | Injection score floor, structural lengths |
-| `retrieval.*` | Retrieval relevance floor and hybrid ranking (auto-injection better empty than noisy); `anchorBypass` = identifier hard-match re-admission below the floor |
+| `retrieval.*` | Retrieval relevance floor and hybrid ranking (auto-injection better empty than noisy); `anchorBypass` = identifier hard-match re-admission below the floor; `calibration` = per-deployment floor measurement |
 
 ---
 

@@ -6,6 +6,55 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.1 (2026-12-07)
+
+### feat(memory): calibrate the recall relevance floor per deployment (OP-RECALL-1 P2)
+
+The floor stops being a magic constant (`0.35`) and becomes a measured property
+of the deployment (embedding model × corpus): a bundled irrelevant-question set
+(~150 cross-domain trivia, EN/zh; replaceable via
+`memory.retrieval.calibration.querySet`) is scored against the live corpus
+(soft-deleted/shadow excluded, current vector-space signature) and the **P95 of
+its per-question best scores** becomes the floor — noise that models like
+`bge-small-en-v1.5` produce at 0.38–0.48 gets gated at the right height instead
+of slipping through a constant that was tuned for someone else's geometry.
+
+- **Resolution chain has one point**: explicit `query.minSimilarity` > explicit
+  config `minSimilarity` > calibrated floor > `0.35` fallback. Explicit values
+  are never overridden (including wrong ones).
+- **Cost structure**: question embeddings are cached per vector-space signature
+  (`recall_calibration_queries`), so corpus-growth recomputes are pure local dot
+  products — zero embedding API calls; only a model change re-embeds the set.
+  Records live in `recall_floor_calibration` (floor/p99/mean/quantile/corpus
+  size) keyed by (signature, question-set version).
+- **Triggers**: signature change, question-set change, calibration quantile
+  change, corpus size ratio ≥ 1.5 (both directions), age ≥ 14d — lazy
+  fire-and-forget on retrieve (retrieval never blocks on calibration, and a
+  stale measured floor keeps being used rather than regressing to the constant);
+  failures back off 10 min so an embedding outage can't re-hammer the question
+  set per retrieve. Batch entry `computeRecallFloor()` is ready for the P3
+  steward task.
+- **Guards**: floor clamped [0.05, 0.95]; <30 samples or <20 live entries write
+  no record (fallback stays; already-written floors survive corpus shrink —
+  conservative direction). Calibration scans `memories.embedding` — the
+  recallable population — not the possibly-sparse vec index, in keyset batches
+  that yield the event loop; malformed/dimension-mismatched rows are skipped
+  rather than failing the whole run.
+
+Null-side only by design: it controls false positives; identifier recall is
+P1's anchor bypass and explicit `memory_search` stays floor-free (known give-up:
+paraphrase-class weak matches below the floor are unchanged vs before).
+Config: `memory.retrieval.calibration.{enabled,quantile,minCorpusSize,
+maxAgeDays,sizeChangeRatio,querySet}` — and the canonical template
+(`octopi.example.json`) now **omits `minSimilarity`** on purpose: setting that
+key pins the cosine floor verbatim and silently disables calibration.
+Verified: 18 new tests (quantile / staleness / resolution chain / signature
+isolation / in-flight merge / embed failure / lazy trigger + bge-like null-band
+integration with deterministic probes), `tests/memory` 374 green, full suite
+green, lint/build green.
+
+---
+
 ## v0.138.0 (2026-12-07)
 
 ### feat(memory): anchor exact-hit bypass for identifier recall (OP-RECALL-1 P1)

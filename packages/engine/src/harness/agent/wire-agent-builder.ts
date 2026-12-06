@@ -585,6 +585,7 @@ async function wireContextStores(
       anchorBypassEnabled: input.memoryConfig?.retrieval?.anchorBypass?.enabled,
       anchorBypassLimit: input.memoryConfig?.retrieval?.anchorBypass?.limit,
       anchorRankBoost: input.memoryConfig?.retrieval?.anchorBypass?.rankBoost,
+      calibration: input.memoryConfig?.retrieval?.calibration,
     });
     builder.memoryStore(memoryStore);
 

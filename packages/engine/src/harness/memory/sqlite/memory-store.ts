@@ -43,6 +43,18 @@ import {
   matchedAnchors,
 } from '../anchor-match.js';
 import {
+  CALIBRATION_RETRY_BACKOFF_MS,
+  DEFAULT_CALIBRATION_MAX_AGE_DAYS,
+  DEFAULT_CALIBRATION_MIN_CORPUS,
+  DEFAULT_CALIBRATION_QUANTILE,
+  DEFAULT_CALIBRATION_SIZE_RATIO,
+  computeFloorFromScores,
+  isCalibrationStale,
+  resolveMinSimilarity,
+  resolveQuerySet,
+  type RecallFloorCalibration,
+} from '../recall-calibration.js';
+import {
   DEFAULT_MIN_KEYWORD_SCORE,
   DEFAULT_MIN_SIMILARITY,
   DEFAULT_SIMILARITY_WEIGHT,
@@ -50,6 +62,7 @@ import {
   qualityScore,
   resolveRetrievalKnobs,
 } from '../retrieval-rank.js';
+import { cosineSimilarity } from './vector-search.js';
 
 /**
  * 向量重建批次参数。
@@ -80,6 +93,27 @@ export interface SqliteMemoryStoreOptions {
   anchorBypassLimit?: number;
   /** 锚点命中排序加成（加在排序用相似度上，封顶 1；默认 0.05） */
   anchorRankBoost?: number;
+  /**
+   * 召回地板校准（无关题库对活语料取最佳分位数；OP-RECALL-1 P2）。
+   * 显式 minSimilarity（query 或本 store 的 `minSimilarity` 选项）永远优先，
+   * 校准只填「没人配置」的空。
+   */
+  calibration?: {
+    /** 默认 true */
+    enabled?: boolean;
+    /** 无关查询最佳分的分位（默认 0.95） */
+    quantile?: number;
+    /** 触发校准的最小活语料（默认 20） */
+    minCorpusSize?: number;
+    /** 校准有效期（默认 14 天） */
+    maxAgeDays?: number;
+    /** 语料变化触发重算的倍率（默认 1.5，双向） */
+    sizeChangeRatio?: number;
+    /** 无关题库：内置或部署侧自定义列表（默认 bundled） */
+    querySet?: 'bundled' | string[];
+  };
+  /** 构造后/检索时惰性推进校准（默认 true；测试可关） */
+  autoCalibration?: boolean;
   /**
    * 构造时是否自动开始推进向量重建（默认 true）。
    *
@@ -124,6 +158,21 @@ export class SqliteMemoryStore implements MemoryStore {
   private readonly anchorBypassEnabled: boolean;
   private readonly anchorBypassLimit: number;
   private readonly anchorRankBoost: number;
+  /** 显式 minSimilarity（配置原值；undefined = 没人配置，走校准/默认） */
+  private readonly explicitMinSimilarity: number | undefined;
+  private readonly calibrationEnabled: boolean;
+  private readonly calibrationQuantile: number;
+  private readonly calibrationMinCorpus: number;
+  private readonly calibrationMaxAgeDays: number;
+  private readonly calibrationSizeRatio: number;
+  private readonly autoCalibration: boolean;
+  private readonly calibrationVersion: string;
+  private readonly calibrationQueries: readonly string[];
+  /** 当前签名的校准地板（构造时载入/重算后刷新；null = 未校准） */
+  private calibratedFloorValue: number | null = null;
+  private calibrationInFlight: Promise<RecallFloorCalibration | null> | null = null;
+  /** 惰性触发的上次尝试时刻（失败退避用） */
+  private calibrationLastAttemptAt = 0;
   private vecReady = false;
   private embeddingBackfillScheduled = false;
   /** 回填是否在途（防止检索与后台批次并发重算同一批行） */
@@ -142,10 +191,23 @@ export class SqliteMemoryStore implements MemoryStore {
     this.anchorBypassEnabled = options?.anchorBypassEnabled ?? true;
     this.anchorBypassLimit = Math.max(0, options?.anchorBypassLimit ?? DEFAULT_ANCHOR_BYPASS_LIMIT);
     this.anchorRankBoost = Math.min(1, Math.max(0, options?.anchorRankBoost ?? DEFAULT_ANCHOR_RANK_BOOST));
+    this.explicitMinSimilarity = options?.minSimilarity;
+    const cal = options?.calibration;
+    this.calibrationEnabled = cal?.enabled ?? true;
+    this.calibrationQuantile = cal?.quantile ?? DEFAULT_CALIBRATION_QUANTILE;
+    this.calibrationMinCorpus = Math.max(1, cal?.minCorpusSize ?? DEFAULT_CALIBRATION_MIN_CORPUS);
+    this.calibrationMaxAgeDays = Math.max(0.01, cal?.maxAgeDays ?? DEFAULT_CALIBRATION_MAX_AGE_DAYS);
+    this.calibrationSizeRatio = Math.max(1 + 1e-9, cal?.sizeChangeRatio ?? DEFAULT_CALIBRATION_SIZE_RATIO);
+    this.autoCalibration = options?.autoCalibration ?? true;
+    const resolvedSet = resolveQuerySet(cal?.querySet);
+    this.calibrationVersion = resolvedSet.version;
+    this.calibrationQueries = resolvedSet.queries;
     this.embeddingSignature =
       options?.embeddingSignature !== undefined
         ? options.embeddingSignature
         : (this.embedding?.signature ?? null);
+    // 校准地板按签名取域——必须在签名字段落定后载入
+    this.calibratedFloorValue = this.loadCalibrationFloor();
 
     if (this.embedding && this.vectorEngine !== 'js') {
       const dims = this.embedding.dimensions;
@@ -263,15 +325,23 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   async retrieve(query: MemoryQuery): Promise<MemoryEntry[]> {
-    const knobs = resolveRetrievalKnobs(
+    // 地板解析链（唯一解析点）：显式 query > 显式配置 > 校准值 > 默认常量
+    const effectiveMinSimilarity = resolveMinSimilarity(
       query.minSimilarity,
+      this.explicitMinSimilarity,
+      this.calibratedFloorValue ?? undefined,
+      DEFAULT_MIN_SIMILARITY,
+    );
+    const knobs = resolveRetrievalKnobs(
+      effectiveMinSimilarity,
       query.minKeywordScore,
-      this.defaultMinSimilarity,
+      undefined,
       this.defaultMinKeywordScore,
     );
     const q: MemoryQuery = { ...query, minSimilarity: knobs.minSimilarity, minKeywordScore: knobs.minKeywordScore };
     if (this.embedding && q.text?.trim()) {
       await this.maybeBackfillEmbeddings();
+      this.maybeScheduleCalibration();
       // embedding 路径：仅在 embed 硬失败时降级关键词；过不了相关性地板则宁缺返回空
       try {
         if (this.vecReady && this.vectorEngine !== 'js') {
@@ -821,6 +891,252 @@ export class SqliteMemoryStore implements MemoryStore {
   async get(id: string): Promise<MemoryEntry | null> {
     const row = this.db.raw.prepare('SELECT * FROM memories WHERE id = ?').get(id) as any;
     return row ? this.rowToEntry(row) : null;
+  }
+
+  // ── 召回地板校准（OP-RECALL-1 P2；规格 arch/recall-relevance-gate.md §3.1）──
+
+  /** 当前生效的校准地板（未校准/关闭/无 embedding 时 null） */
+  get calibratedRecallFloor(): number | null {
+    return this.calibratedFloorValue;
+  }
+
+  /** 读取当前签名的校准地板 */
+  private loadCalibrationFloor(): number | null {
+    const record = this.loadCalibrationRecord();
+    return record && record.sampleCount > 0 ? record.floor : null;
+  }
+
+  private loadCalibrationRecord(): RecallFloorCalibration | null {
+    if (!this.calibrationEnabled) return null;
+    try {
+      const row = this.db.raw
+        .prepare(
+          'SELECT * FROM recall_floor_calibration WHERE signature = ? AND query_set_version = ?',
+        )
+        .get(this.embeddingSignature ?? '', this.calibrationVersion) as any;
+      if (!row) return null;
+      return {
+        signature: row.signature,
+        querySetVersion: row.query_set_version,
+        corpusSize: row.corpus_size,
+        quantile: row.quantile,
+        floor: row.floor,
+        p99: row.p99,
+        mean: row.mean,
+        sampleCount: row.sample_count,
+        computedAt: row.computed_at,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 校准陈旧判定（换签名 / 换题库 / 换分位 / 语料变化 ≥ 倍率 / 超有效期）。
+   *
+   * 无记录时短路径返回（不付 COUNT 成本）；辅助检查不得抛错打断检索。
+   *
+   * @returns 是否陈旧与触发原因；校准关闭或无 embedding 时不陈旧
+   */
+  calibrationStaleStatus(): { stale: boolean; reason?: 'missing' | 'signature' | 'query_set' | 'quantile' | 'size' | 'age' } {
+    if (!this.embedding || !this.calibrationEnabled) return { stale: false };
+    try {
+      const record = this.loadCalibrationRecord();
+      if (!record) return { stale: true, reason: 'missing' };
+      return isCalibrationStale(record, {
+        signature: this.embeddingSignature ?? '',
+        querySetVersion: this.calibrationVersion,
+        quantile: this.calibrationQuantile,
+        corpusSize: this.liveCalibrationCorpusSize(),
+        now: Date.now(),
+        maxAgeDays: this.calibrationMaxAgeDays,
+        sizeChangeRatio: this.calibrationSizeRatio,
+      });
+    } catch {
+      // 校准是辅助面：任何异常按「不陈旧」处理，不得打断检索
+      return { stale: false };
+    }
+  }
+
+  /** 活语料规模（校准总体：未软删、非 shadow、当前签名、有向量） */
+  private liveCalibrationCorpusSize(): number {
+    const sql = `SELECT COUNT(*) AS n FROM memories WHERE deleted = 0 AND (status IS NULL OR status != 'shadow') AND embedding IS NOT NULL AND embedding != ''${this.signatureFilterSql()}`;
+    const row = this.db.raw
+      .prepare(sql)
+      .get(...(this.signatureFilterParams() as never[])) as { n?: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  /**
+   * 校准语料扫描：分批 keyset 推进（每批让出事件循环），对每条查询向量维护
+   * running max——不整库载入内存、不长期占住事件循环。
+   *
+   * 语料总体 = 活条目（未软删、非 shadow、当前签名）的向量；**不走 vec 索引**
+   * （vec 表可能稀疏，KNN 求 max 会漏行低估噪声带）。维度不符/空向量跳过——
+   * 单条坏行不得让整次校准失败。
+   */
+  private async scanCalibrationMaxima(
+    queryVecs: number[][],
+  ): Promise<{ maxima: number[]; corpusSize: number }> {
+    const expectedDim = queryVecs[0]?.length ?? this.embedding?.dimensions ?? 0;
+    const maxima = new Array(queryVecs.length).fill(-Infinity);
+    const pred = `deleted = 0 AND (status IS NULL OR status != 'shadow') AND embedding IS NOT NULL AND embedding != ''${this.signatureFilterSql()}`;
+    const sigParams = this.signatureFilterParams() as never[];
+    const BATCH = 500;
+    let lastId = '';
+    let corpusSize = 0;
+    for (;;) {
+      const rows = this.db.raw
+        .prepare(`SELECT id, embedding FROM memories WHERE id > ? AND ${pred} ORDER BY id LIMIT ?`)
+        .all(lastId, ...(sigParams as never[]), BATCH) as Array<{ id: string; embedding: string }>;
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        lastId = row.id;
+        const vec = parseEmbedding(row.embedding);
+        if (!vec || (expectedDim > 0 && vec.length !== expectedDim)) continue;
+        corpusSize++;
+        for (let i = 0; i < queryVecs.length; i++) {
+          const s = cosineSimilarity(queryVecs[i], vec);
+          if (s > maxima[i]) maxima[i] = s;
+        }
+      }
+      if (rows.length < BATCH) break;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return { maxima, corpusSize };
+  }
+
+  /**
+   * 计算并持久化校准地板（steward 批任务与惰性触发共用；在途请求合并）。
+   *
+   * 统计口径：无关题库逐条求「对活语料的最大余弦」，取分位为地板（null 侧控 FP；
+   * 正例召回由锚点旁路 + 显式搜索承担）。题库嵌入按签名缓存——语料增长触发的
+   * 重算是纯本地点积，零嵌入 API 调用。
+   *
+   * @returns 校准记录；无 embedding / 校准关闭 / 语料不足 / 样本不足时 null（不写记录）
+   */
+  computeRecallFloor(): Promise<RecallFloorCalibration | null> {
+    if (this.calibrationInFlight) return this.calibrationInFlight;
+    this.calibrationInFlight = this.doComputeRecallFloor().finally(() => {
+      this.calibrationInFlight = null;
+    });
+    return this.calibrationInFlight;
+  }
+
+  private async doComputeRecallFloor(): Promise<RecallFloorCalibration | null> {
+    if (!this.embedding || !this.calibrationEnabled) return null;
+    if (this.liveCalibrationCorpusSize() < this.calibrationMinCorpus) return null;
+    const queryVecs = await this.calibrationQueryEmbeddings();
+    const { maxima, corpusSize } = await this.scanCalibrationMaxima(queryVecs);
+    if (corpusSize < this.calibrationMinCorpus) return null;
+    const stats = computeFloorFromScores(
+      maxima.filter((m) => Number.isFinite(m)),
+      this.calibrationQuantile,
+    );
+    if (!stats) return null;
+    const record: RecallFloorCalibration = {
+      signature: this.embeddingSignature ?? '',
+      querySetVersion: this.calibrationVersion,
+      corpusSize,
+      quantile: this.calibrationQuantile,
+      computedAt: Date.now(),
+      ...stats,
+    };
+    this.db.raw
+      .prepare(
+        `INSERT OR REPLACE INTO recall_floor_calibration
+         (signature, query_set_version, corpus_size, quantile, floor, p99, mean, sample_count, computed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.signature,
+        record.querySetVersion,
+        record.corpusSize,
+        record.quantile,
+        record.floor,
+        record.p99,
+        record.mean,
+        record.sampleCount,
+        record.computedAt,
+      );
+    this.calibratedFloorValue = record.floor;
+    return record;
+  }
+
+  /** 题库嵌入（按签名缓存；单条失败跳过该样本，不静默丢批） */
+  private async calibrationQueryEmbeddings(): Promise<number[][]> {
+    const sig = this.embeddingSignature ?? '';
+    const cached = new Map<number, number[]>();
+    const rows = this.db.raw
+      .prepare(
+        'SELECT idx, embedding FROM recall_calibration_queries WHERE signature = ? AND query_set_version = ?',
+      )
+      .all(sig, this.calibrationVersion) as Array<{ idx: number; embedding: string }>;
+    for (const row of rows) {
+      const vec = parseEmbedding(row.embedding);
+      if (vec) cached.set(row.idx, vec);
+    }
+    const missing: number[] = [];
+    for (let i = 0; i < this.calibrationQueries.length; i++) {
+      if (!cached.has(i)) missing.push(i);
+    }
+    if (missing.length > 0) {
+      const CHUNK = 32;
+      const insert = this.db.raw.prepare(
+        'INSERT OR REPLACE INTO recall_calibration_queries (signature, query_set_version, idx, embedding) VALUES (?, ?, ?, ?)',
+      );
+      for (let i = 0; i < missing.length; i += CHUNK) {
+        const idxs = missing.slice(i, i + CHUNK);
+        let vectors: number[][] = [];
+        try {
+          vectors = await this.embedding!.embedBatch(idxs.map((idx) => this.calibrationQueries[idx]));
+        } catch {
+          // 批量硬失败：本批样本全缺，分数样本相应变少（不足下限则不写记录）
+          vectors = [];
+        }
+        for (let j = 0; j < idxs.length; j++) {
+          const vec = vectors[j];
+          // 空槽（单条失败）与维度异常都不作样本：宁缺，不写假数据
+          if (!vec || vec.length === 0) continue;
+          if (this.embedding!.dimensions > 0 && vec.length !== this.embedding!.dimensions) continue;
+          cached.set(idxs[j], vec);
+          insert.run(sig, this.calibrationVersion, idxs[j], serializeEmbedding(vec));
+        }
+      }
+    }
+    return [...cached.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+  }
+
+  /**
+   * 惰性推进校准：陈旧即 fire-and-forget 重算；检索永不阻塞在校准上。
+   *
+   * - 失败退避（{@link CALIBRATION_RETRY_BACKOFF_MS}）：embedding 故障期不得
+   *   每检索重打全量题库；
+   * - 跨实例刷新：另一实例（gateway/CLI 共库）写入的新记录在这里被采用；
+   * - 辅助面异常不打断检索。
+   */
+  private maybeScheduleCalibration(): void {
+    if (!this.autoCalibration || !this.embedding || !this.calibrationEnabled) return;
+    try {
+      const record = this.loadCalibrationRecord();
+      if (record && record.sampleCount > 0 && record.floor !== this.calibratedFloorValue) {
+        this.calibratedFloorValue = record.floor;
+      }
+      const status = this.calibrationStaleStatus();
+      if (!status.stale) return;
+      const now = Date.now();
+      if (now - this.calibrationLastAttemptAt < CALIBRATION_RETRY_BACKOFF_MS) return;
+      this.calibrationLastAttemptAt = now;
+      void this.computeRecallFloor().catch((err) => {
+        // fail-loud 一次（退避限制音量）：校准失败会让地板停在现有值，运维侧必须可见
+        console.warn(
+          `[memory] recall floor calibration failed (retry in ${CALIBRATION_RETRY_BACKOFF_MS / 60_000}min):`,
+          err,
+        );
+      });
+    } catch {
+      // 辅助面异常不打断检索
+    }
   }
 
   async update(id: string, patch: Partial<MemoryEntry>): Promise<void> {

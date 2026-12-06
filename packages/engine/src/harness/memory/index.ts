@@ -235,6 +235,25 @@ export {
   normalizeAnchorText,
 } from './anchor-match.js';
 
+// ── 召回地板校准 ──
+export {
+  BUNDLED_IRRELEVANT_QUERIES,
+  BUNDLED_QUERY_SET_VERSION,
+  CALIBRATED_FLOOR_MAX,
+  CALIBRATED_FLOOR_MIN,
+  DEFAULT_CALIBRATION_MAX_AGE_DAYS,
+  DEFAULT_CALIBRATION_MIN_CORPUS,
+  DEFAULT_CALIBRATION_QUANTILE,
+  DEFAULT_CALIBRATION_SIZE_RATIO,
+  MIN_CALIBRATION_SAMPLES,
+  computeFloorFromScores,
+  isCalibrationStale,
+  quantile,
+  resolveMinSimilarity,
+  resolveQuerySet,
+} from './recall-calibration.js';
+export type { FloorStats, RecallFloorCalibration, StaleReason } from './recall-calibration.js';
+
 // ── 写入去重 ──
 export { findDuplicate, normalizedProposition, charTrigramSimilarity } from './similarity.js';
 export type { FindDuplicateOptions, DuplicateHit } from './similarity.js';

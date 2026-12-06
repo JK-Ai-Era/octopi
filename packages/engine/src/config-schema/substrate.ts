@@ -224,11 +224,11 @@ export const MemoryConfigSchema = z.object({
   /** 检索相关性地板与混合排序（自动注入宁缺毋滥） */
   retrieval: z
     .object({
-      /** 向量路径最低余弦相似度（默认 0.35）；低于则丢弃 */
+      /** 向量路径最低余弦相似度（显式固定地板；缺省 = 校准地板，fallback 0.35） */
       minSimilarity: z.number().min(0).max(1).optional(),
       /** 混合排序中相似度权重（默认 0.65），其余为 importance×confidence×decay */
       similarityWeight: z.number().min(0).max(1).optional(),
-      /** 关键词路径最低命中分（默认 2） */
+      /** 关键词路径最低命中分（默认 3） */
       minKeywordScore: z.number().min(0).optional(),
       /** 锚点精确命中旁路（标识符硬匹配在地板下再准入；检索旁路非关键词回填） */
       anchorBypass: z
@@ -239,6 +239,25 @@ export const MemoryConfigSchema = z.object({
           limit: z.number().int().nonnegative().optional(),
           /** 锚点命中排序加成，封顶 1（默认 0.05） */
           rankBoost: z.number().min(0).max(1).optional(),
+        })
+        .optional(),
+      /** 召回地板校准（无关题库对活语料取最佳分位数；显式 minSimilarity 永远优先） */
+      calibration: z
+        .object({
+          /** 默认 true */
+          enabled: z.boolean().optional(),
+          /** 无关查询最佳分的分位（默认 0.95） */
+          quantile: z.number().min(0.5).max(0.999).optional(),
+          /** 触发校准的最小活语料条数（默认 20） */
+          minCorpusSize: z.number().int().positive().optional(),
+          /** 校准有效期天数（默认 14） */
+          maxAgeDays: z.number().positive().optional(),
+          /** 语料变化触发重算的倍率，双向（默认 1.5；必须 > 1，=1 会恒陈旧） */
+          sizeChangeRatio: z.number().gt(1).optional(),
+          /** 无关题库：内置（默认）或部署侧自定义列表（≥30 条） */
+          querySet: z
+            .union([z.literal('bundled'), z.array(z.string()).min(30)])
+            .optional(),
         })
         .optional(),
     })

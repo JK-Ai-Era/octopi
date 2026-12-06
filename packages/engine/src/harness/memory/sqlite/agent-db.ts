@@ -363,6 +363,30 @@ export class AgentDatabase {
       CREATE INDEX IF NOT EXISTS idx_birth_candidates_key ON concept_birth_candidates(name_key);
       CREATE INDEX IF NOT EXISTS idx_birth_candidates_expires ON concept_birth_candidates(expires_at);
 
+      -- ── 召回地板校准（OP-RECALL-1 P2；写者 = SqliteMemoryStore 校准任务）──
+      -- floor = 无关题库对活语料「最佳分」的分位数；按向量空间签名分域
+      CREATE TABLE IF NOT EXISTS recall_floor_calibration (
+        signature         TEXT NOT NULL,
+        query_set_version TEXT NOT NULL,
+        corpus_size       INTEGER NOT NULL,
+        quantile          REAL NOT NULL,
+        floor             REAL NOT NULL,
+        p99               REAL NOT NULL,
+        mean              REAL NOT NULL,
+        sample_count      INTEGER NOT NULL,
+        computed_at       INTEGER NOT NULL,
+        PRIMARY KEY (signature, query_set_version)
+      );
+
+      -- ── 校准题库查询嵌入缓存（换签名才重嵌；语料增长重算零 API 成本）──
+      CREATE TABLE IF NOT EXISTS recall_calibration_queries (
+        signature         TEXT NOT NULL,
+        query_set_version TEXT NOT NULL,
+        idx               INTEGER NOT NULL,
+        embedding         TEXT NOT NULL,
+        PRIMARY KEY (signature, query_set_version, idx)
+      );
+
       -- ── Wisdom 表（maxim）──旧 content 形态在 migrateWisdomSchema 一次性拆除
       CREATE TABLE IF NOT EXISTS wisdom (
         id                    TEXT PRIMARY KEY,

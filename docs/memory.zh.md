@@ -77,7 +77,9 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
 
 与 **`session_search`** 分工：Memory = 蒸馏命题；Session = 原文与过程。
 
-**相关性地板（宁缺毋滥）**：向量路径按余弦相似度过滤（默认 `minSimilarity=0.35`），排序为 `similarityWeight·sim + (1-w)·(importance×confidence×decay)`；关键词路径要求命中分 ≥ `minKeywordScore`（默认 3；CJK 滑窗二元组权重减半）。无命中返回空；embedding 成功但不过地板时**不**用关键词回填。配置见 `memory.retrieval`。
+**相关性地板（宁缺毋滥）**：向量路径按余弦相似度过滤，排序为 `similarityWeight·sim + (1-w)·(importance×confidence×decay)`；关键词路径要求命中分 ≥ `minKeywordScore`（默认 3；CJK 滑窗二元组权重减半）。无命中返回空；embedding 成功但不过地板时**不**用关键词回填。配置见 `memory.retrieval`。
+
+地板本身按**部署校准**，不是固定常量（「多少算噪声」随 embedding 模型与语料而变）：离线无关题库（内置跨域常识 ~150 题，可经 `calibration.querySet` 替换，≥30 条）对活语料逐条取最佳分，其 **P95 即地板**。模型变化、语料增长（≥1.5×）或超期（14 天）触发重算——语料/超期重算**零嵌入 API 成本**（题库查询嵌入按向量空间签名缓存），换模型则题库重嵌一次。显式 `minSimilarity`（配置或 query）永远压过校准值——校准只填「没人配置」的空，所以配置示例**有意不写** `minSimilarity`（仅在要手动钉死地板时才设）。配置见 `memory.retrieval.calibration`。
 
 **锚点精确命中旁路**（标识符召回；仅向量路径）：查询精确命中条目 `anchors`（路径/版本串/全大写错误码如 `EPIPE`——拉丁走整 token 匹配、CJK 走忽略空白的子串匹配）时，该条目即使低于地板也再准入——每查询上限 `anchorBypass.limit`（默认 2），排在向量命中之后；过地板的锚点命中获得小幅排序加成（`limit: 0` 只关再准入，不影响加成）。这是检索旁路，**不是**关键词回填；泛词短锚（`git`、「拍板」）不旁路。旁路独立于 `minSimilarity`（后者只是余弦地板）。配置见 `memory.retrieval.anchorBypass`。
 
@@ -124,10 +126,10 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
     },
     "confidence": { "injectMinScore": 0.55 },
     "retrieval": {
-      "minSimilarity": 0.35,
       "similarityWeight": 0.65,
       "minKeywordScore": 3,
-      "anchorBypass": { "enabled": true, "limit": 2, "rankBoost": 0.05 }
+      "anchorBypass": { "enabled": true, "limit": 2, "rankBoost": 0.05 },
+      "calibration": { "enabled": true, "quantile": 0.95, "minCorpusSize": 20, "maxAgeDays": 14, "sizeChangeRatio": 1.5 }
     },
     "gates": { "maxLength": { "fact": 400, "method": 500, "norm": 300 } }
   }
@@ -141,7 +143,7 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
 | `decay.typeParams` | 按 fact/method/norm 的衰减 idle / 步进 / 下限 |
 | `health.*` | 库存水位 / shadow 积压探测阈值（触发治理双脉搏） |
 | `confidence` / `gates` | 注入分数地板、结构长度 |
-| `retrieval.*` | 检索相关性地板与混合排序（自动注入宁缺毋滥）；`anchorBypass` = 标识符硬匹配地板下再准入 |
+| `retrieval.*` | 检索相关性地板与混合排序（自动注入宁缺毋滥）；`anchorBypass` = 标识符硬匹配地板下再准入；`calibration` = 按部署测量地板 |
 
 ---
 
