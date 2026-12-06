@@ -224,6 +224,17 @@ export {
   resolveRetrievalKnobs,
 } from './retrieval-rank.js';
 
+// ── 锚点精确命中旁路 ──
+export {
+  DEFAULT_ANCHOR_BYPASS_LIMIT,
+  DEFAULT_ANCHOR_RANK_BOOST,
+  anchorHit,
+  anchorQueryTokens,
+  isSpecificAnchor,
+  matchedAnchors,
+  normalizeAnchorText,
+} from './anchor-match.js';
+
 // ── 写入去重 ──
 export { findDuplicate, normalizedProposition, charTrigramSimilarity } from './similarity.js';
 export type { FindDuplicateOptions, DuplicateHit } from './similarity.js';

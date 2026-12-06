@@ -1051,6 +1051,15 @@ export interface HarnessConfig {
       similarityWeight?: number;
       /** 关键词路径最低命中分（默认 2） */
       minKeywordScore?: number;
+      /** 锚点精确命中旁路（标识符硬匹配地板下再准入） */
+      anchorBypass?: {
+        /** 默认 true */
+        enabled?: boolean;
+        /** 每查询再准入上限（默认 2） */
+        limit?: number;
+        /** 锚点命中排序加成（默认 0.05） */
+        rankBoost?: number;
+      };
     };
     gates?: {
       maxLength?: Partial<Record<'fact' | 'method' | 'norm', number>>;

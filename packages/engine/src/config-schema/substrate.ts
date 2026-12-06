@@ -230,6 +230,17 @@ export const MemoryConfigSchema = z.object({
       similarityWeight: z.number().min(0).max(1).optional(),
       /** 关键词路径最低命中分（默认 2） */
       minKeywordScore: z.number().min(0).optional(),
+      /** 锚点精确命中旁路（标识符硬匹配在地板下再准入；检索旁路非关键词回填） */
+      anchorBypass: z
+        .object({
+          /** 默认 true */
+          enabled: z.boolean().optional(),
+          /** 每查询再准入上限（默认 2） */
+          limit: z.number().int().nonnegative().optional(),
+          /** 锚点命中排序加成，封顶 1（默认 0.05） */
+          rankBoost: z.number().min(0).max(1).optional(),
+        })
+        .optional(),
     })
     .optional(),
   gates: z

@@ -38,6 +38,11 @@ import {
 } from './sqlite-vec.js';
 import type { VectorEngineChoice } from '../../../config.js';
 import {
+  DEFAULT_ANCHOR_BYPASS_LIMIT,
+  DEFAULT_ANCHOR_RANK_BOOST,
+  matchedAnchors,
+} from '../anchor-match.js';
+import {
   DEFAULT_MIN_KEYWORD_SCORE,
   DEFAULT_MIN_SIMILARITY,
   DEFAULT_SIMILARITY_WEIGHT,
@@ -69,6 +74,12 @@ export interface SqliteMemoryStoreOptions {
   similarityWeight?: number;
   /** 关键词路径默认最低命中分 */
   minKeywordScore?: number;
+  /** 锚点精确命中旁路（标识符硬匹配在地板下再准入；默认开） */
+  anchorBypassEnabled?: boolean;
+  /** 锚点旁路每查询再准入上限（默认 2） */
+  anchorBypassLimit?: number;
+  /** 锚点命中排序加成（加在排序用相似度上，封顶 1；默认 0.05） */
+  anchorRankBoost?: number;
   /**
    * 构造时是否自动开始推进向量重建（默认 true）。
    *
@@ -110,6 +121,9 @@ export class SqliteMemoryStore implements MemoryStore {
   private readonly defaultMinSimilarity: number;
   private readonly similarityWeight: number;
   private readonly defaultMinKeywordScore: number;
+  private readonly anchorBypassEnabled: boolean;
+  private readonly anchorBypassLimit: number;
+  private readonly anchorRankBoost: number;
   private vecReady = false;
   private embeddingBackfillScheduled = false;
   /** 回填是否在途（防止检索与后台批次并发重算同一批行） */
@@ -125,6 +139,9 @@ export class SqliteMemoryStore implements MemoryStore {
     this.defaultMinSimilarity = options?.minSimilarity ?? DEFAULT_MIN_SIMILARITY;
     this.similarityWeight = options?.similarityWeight ?? DEFAULT_SIMILARITY_WEIGHT;
     this.defaultMinKeywordScore = options?.minKeywordScore ?? DEFAULT_MIN_KEYWORD_SCORE;
+    this.anchorBypassEnabled = options?.anchorBypassEnabled ?? true;
+    this.anchorBypassLimit = Math.max(0, options?.anchorBypassLimit ?? DEFAULT_ANCHOR_BYPASS_LIMIT);
+    this.anchorRankBoost = Math.min(1, Math.max(0, options?.anchorRankBoost ?? DEFAULT_ANCHOR_RANK_BOOST));
     this.embeddingSignature =
       options?.embeddingSignature !== undefined
         ? options.embeddingSignature
@@ -324,7 +341,6 @@ export class SqliteMemoryStore implements MemoryStore {
       `${vis.sql}${this.signatureFilterSql()}`,
       [...vis.params, ...this.signatureFilterParams()],
     );
-    if (hits.length === 0) return [];
 
     const scored: Array<{ e: MemoryEntry; similarity: number }> = [];
     for (const hit of hits) {
@@ -338,13 +354,19 @@ export class SqliteMemoryStore implements MemoryStore {
       scored.push({ e: entry, similarity });
       if (scored.length >= (query.limit ?? 10) * 2) break;
     }
-    if (scored.length === 0) return [];
-    return this.sortLimitScored(scored, query);
+    if (scored.length === 0) {
+      // 无过地板命中：兜底交还 hybrid（vec 表可能稀疏——upsert 失败的行只在
+      // memories.embedding 里，签名合法故不进回填队列，KNN 永远看不见）。
+      // 锚点旁路统一在 hybrid 收尾做，tier-2 结果不得在此短路稀疏兜底。
+      return [];
+    }
+    return this.finishScoredVector(query, scored);
   }
 
   /**
    * 混合检索：SQL 预筛候选 → JS 余弦 topK → 相关性地板。
    * 命中不足 limit 时**不**用无关条目填充。
+   * 锚点旁路（标识符硬匹配地板下再准入）是显式窄例外，见 finishScoredVector。
    * @param options.allowKeywordFallback - 仅 embed 硬失败场景允许；默认 false（宁缺）
    */
   private async hybridRetrieve(
@@ -401,10 +423,9 @@ export class SqliteMemoryStore implements MemoryStore {
       .map(r => ({ e: r.item, similarity: 1 - r.distance }))
       .filter(s => s.similarity >= minSim && this.passesApplyFilters(s.e, query));
 
-    // 有相关命中则只返回这些（宁缺毋滥，不回填关键词噪声）
-    if (scored.length > 0) {
-      return this.sortLimitScored(scored, query);
-    }
+    // 有相关命中则只返回这些（宁缺毋滥，不回填关键词噪声）；锚点旁路在收尾内做
+    const finished = this.finishScoredVector(query, scored);
+    if (finished.length > 0) return finished;
     // 地板之下零命中：默认不降级关键词，避免「向量说无关、关键词硬填」
     if (options?.allowKeywordFallback) {
       return this.structuredRetrieve(query);
@@ -532,10 +553,99 @@ export class SqliteMemoryStore implements MemoryStore {
     return this.filterByTags(results, query);
   }
 
-  /** 向量命中：similarity 参与排序（禁止仅按 quality 顶掉贴题条目） */
+  /**
+   * 向量命中收尾：锚点旁路（排序加成 + 地板下再准入）→ 分层排序截断。
+   *
+   * 旁路语义（OP-RECALL-1 P1，`anchor-match.ts`）：
+   * 1. 已过地板且锚点硬命中 → 排序相似度 + `anchorRankBoost`（封顶 1）；
+   * 2. 地板下/无向量但锚点硬命中 → 再准入第二层（上限 `anchorBypassLimit`，
+   *    多锚点命中优先、其次质量分），排序在全部向量命中之后。
+   *
+   * 这是**检索旁路**而非关键词回填：只认 `anchors` 字段的整 token 序列/中文子串
+   * 硬命中，正文关键词重叠照旧受相关性地板约束。
+   */
+  private finishScoredVector(
+    query: MemoryQuery,
+    scored: Array<{ e: MemoryEntry; similarity: number }>,
+  ): MemoryEntry[] {
+    const admitCap = Math.max(0, this.anchorBypassLimit);
+    if (
+      !this.anchorBypassEnabled ||
+      !query.text?.trim() ||
+      (admitCap <= 0 && this.anchorRankBoost <= 0)
+    ) {
+      return this.sortLimitScored(scored, query);
+    }
+    const hits = this.anchorHitMap(query);
+    if (hits.size === 0) return this.sortLimitScored(scored, query);
+
+    // 过地板的锚点命中：排序加成（与再准入上限解耦——limit=0 只关再准入）
+    const scoredIds = new Set(scored.map((s) => s.e.id));
+    const boosted =
+      this.anchorRankBoost > 0
+        ? scored.map((s) =>
+            hits.has(s.e.id)
+              ? { e: s.e, similarity: Math.min(1, s.similarity + this.anchorRankBoost) }
+              : s,
+          )
+        : scored;
+    if (admitCap <= 0) return this.sortLimitScored(boosted, query);
+
+    const admits: Array<{ e: MemoryEntry; anchorHits: number }> = [];
+    for (const [id, anchors] of hits) {
+      if (scoredIds.has(id)) continue;
+      const row = this.db.raw.prepare('SELECT * FROM memories WHERE id = ?').get(id) as any;
+      if (!row) continue;
+      const e = this.rowToEntry(row);
+      if (!this.passesApplyFilters(e, query)) continue;
+      admits.push({ e, anchorHits: anchors.length });
+    }
+    // 确定性排序：锚点命中数 → 质量分 → id（满上限时保留哪几条不得随行序漂移）
+    admits.sort(
+      (a, b) =>
+        b.anchorHits - a.anchorHits ||
+        qualityScore(b.e) - qualityScore(a.e) ||
+        (a.e.id < b.e.id ? -1 : a.e.id > b.e.id ? 1 : 0),
+    );
+    return this.sortLimitScored(boosted, query, admits.slice(0, admitCap));
+  }
+
+  /**
+   * 查询对活条目 `anchors` 的精确命中扫描（独立 SQL，不经向量候选池截断）。
+   *
+   * 只认 anchors 字段的标识符硬匹配（见 `anchor-match.ts`）；行级 JSON 解析
+   * 失败（历史残片）跳过，不做模糊兜底。
+   *
+   * @returns id → 命中锚点列表（仅含有命中的行）
+   */
+  private anchorHitMap(query: MemoryQuery): Map<string, string[]> {
+    const text = query.text?.trim();
+    const out = new Map<string, string[]>();
+    if (!text) return out;
+    const vis = this.visibilityWhere(query);
+    const rows = this.db.raw
+      .prepare(
+        `SELECT id, anchors FROM memories WHERE anchors IS NOT NULL AND anchors != '' AND anchors != '[]'${vis.sql}`,
+      )
+      .all(...(vis.params as never[])) as Array<{ id: string; anchors: string }>;
+    for (const row of rows) {
+      let anchors: unknown;
+      try {
+        anchors = JSON.parse(row.anchors);
+      } catch {
+        continue;
+      }
+      const hit = matchedAnchors(text, Array.isArray(anchors) ? (anchors as string[]) : []);
+      if (hit.length > 0) out.set(row.id, hit);
+    }
+    return out;
+  }
+
+  /** 向量命中：similarity 参与排序（禁止仅按 quality 顶掉贴题条目）；tier2 排全部向量命中之后 */
   private sortLimitScored(
     scored: Array<{ e: MemoryEntry; similarity: number }>,
     query: MemoryQuery,
+    tier2: Array<{ e: MemoryEntry; anchorHits: number }> = [],
   ): MemoryEntry[] {
     const w = this.similarityWeight;
     scored.sort((a, b) => {
@@ -543,7 +653,10 @@ export class SqliteMemoryStore implements MemoryStore {
       const rankB = blendRank(b.similarity, qualityScore(b.e), w);
       return rankB - rankA;
     });
-    return this.limitAndUpdate(scored.map((s) => s.e), query);
+    return this.limitAndUpdate(
+      [...scored.map((s) => s.e), ...tier2.map((t) => t.e)],
+      query,
+    );
   }
 
   private limitAndUpdate(entries: MemoryEntry[], query: MemoryQuery): MemoryEntry[] {

@@ -582,6 +582,9 @@ async function wireContextStores(
       minSimilarity: input.memoryConfig?.retrieval?.minSimilarity,
       similarityWeight: input.memoryConfig?.retrieval?.similarityWeight,
       minKeywordScore: input.memoryConfig?.retrieval?.minKeywordScore,
+      anchorBypassEnabled: input.memoryConfig?.retrieval?.anchorBypass?.enabled,
+      anchorBypassLimit: input.memoryConfig?.retrieval?.anchorBypass?.limit,
+      anchorRankBoost: input.memoryConfig?.retrieval?.anchorBypass?.rankBoost,
     });
     builder.memoryStore(memoryStore);
 

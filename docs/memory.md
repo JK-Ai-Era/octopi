@@ -79,6 +79,8 @@ Division of labor with **`session_search`**: Memory = distilled propositions; Se
 
 **Relevance floor (better empty than noisy)**: the vector path filters by cosine similarity (default `minSimilarity=0.35`), ranked as `similarityWeight·sim + (1-w)·(importance×confidence×decay)`; the keyword path requires hit score ≥ `minKeywordScore` (default 3; CJK sliding-window bigrams get half weight). No hits returns empty; when embedding succeeds but fails the floor, keyword fallback is **not** used. Config under `memory.retrieval`.
 
+**Anchor exact-hit bypass** (identifier recall; vector path only): when the query exactly hits an entry's `anchors` (path / version string / uppercase error code such as `EPIPE` — whole-token match for Latin, whitespace-insensitive substring for CJK), that entry is re-admitted even below the floor — capped at `anchorBypass.limit` (default 2) per query and ranked after vector hits; anchor hits that pass the floor get a small rank boost (`limit: 0` disables re-admission but keeps the boost). This is a retrieval bypass, **not** keyword backfill; generic short anchors (`git`, `拍板`) never bypass. It governs recall independently of `minSimilarity` (that knob is the cosine floor only). Config under `memory.retrieval.anchorBypass`.
+
 **Recall query**: default = the latest user message; if that utterance is a pure acknowledgment (“continue”, “ok”), look back at most 2 earlier user intents and splice task-topic clues (open goals + current step). A standalone new question uses only that sentence, without task/context bleed.
 
 ---
@@ -124,7 +126,8 @@ Soft-delete only, recoverable, dry-runnable. Governance signals do not pollute t
     "retrieval": {
       "minSimilarity": 0.35,
       "similarityWeight": 0.65,
-      "minKeywordScore": 3
+      "minKeywordScore": 3,
+      "anchorBypass": { "enabled": true, "limit": 2, "rankBoost": 0.05 }
     },
     "gates": { "maxLength": { "fact": 400, "method": 500, "norm": 300 } }
   }
@@ -138,7 +141,7 @@ Soft-delete only, recoverable, dry-runnable. Governance signals do not pollute t
 | `decay.typeParams` | Decay idle / step / floor per fact/method/norm |
 | `health.*` | Inventory levels / shadow backlog probe thresholds (governance dual pulse) |
 | `confidence` / `gates` | Injection score floor, structural lengths |
-| `retrieval.*` | Retrieval relevance floor and hybrid ranking (auto-injection better empty than noisy) |
+| `retrieval.*` | Retrieval relevance floor and hybrid ranking (auto-injection better empty than noisy); `anchorBypass` = identifier hard-match re-admission below the floor |
 
 ---
 
