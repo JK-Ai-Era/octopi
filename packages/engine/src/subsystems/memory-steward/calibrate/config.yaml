@@ -1,0 +1,57 @@
+id: memory.steward.calibrate
+name: Memory Steward Calibrate
+description: 召回地板校准维护：陈旧判定触发重算 + near-miss/旁路遥测汇总（不污染主会话）
+
+sense:
+  source: schedule
+  # 校准触发器全是 14 天/1.5× 量级；日批作惰性触发（检索路径）之外的兜底，
+  # runOnStart 抗重启饿死（interval 计时器随进程清零，OP-9R 记账）
+  interval: 86400000
+  runOnStart: true
+  startupDelayMs: 0
+  filter:
+    condition: "true"
+    events: ['memory.steward.calibrate.request']
+    emits: ['memory.steward.calibrated']
+  isolation: isolated
+
+think:
+  implementation: code
+  strategy: deterministic
+  maxIterations: 1
+
+act:
+  mode: inject
+
+signal:
+  severity: info
+  channel: [event]
+
+boundary:
+  visibility: isolated
+  authority: act
+  security: trusted
+
+tools:
+  mode: none
+
+session:
+  mode: ephemeral
+  scope: agent
+
+lifecycle:
+  maxConcurrent: 1
+  maxDurationMs: 120000
+
+runtimeInject:
+  requires: ['memoryStore']
+
+observability:
+  eventPrefix: memory.steward.calibrate
+
+metadata:
+  config:
+    # 遥测汇总窗口（近 N 天的 near_miss / anchor_bypass 计数进报告）
+    reportWindowMs: 604800000
+    # near-miss 率告警阈值（≥ 此值报「地板可能过高」并提前重算；规格 §3.3）
+    nearMissWarnRatio: 1.0

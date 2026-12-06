@@ -6,6 +6,52 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.2 (2026-12-07)
+
+### feat(memory): recall telemetry + steward calibration task (OP-RECALL-1 P3)
+
+Closes the evidence loop of the recall relevance-gate batch:
+
+- **near-miss sampling**: entries that fall in `[floor−δ, floor)` on vector
+  retrieves are recorded as tuning samples (entry id, query truncated at 200
+  chars, similarity, floor, signature; ≤5 per retrieve) — the OP-RECALL-1
+  "near-miss" definition lands as local measurement data. Sampling only fires
+  when the floor is > 0 (an explicit `minSimilarity: 0` browse has no
+  meaningful band) and only for entries passing the same apply-filters as
+  real candidates. δ = `memory.retrieval.nearMissDelta` (default 0.05; 0
+  disables sampling).
+- **`anchor_bypass` firings** are recorded per admit — admit ≠ delivered: a
+  hit can still be cut by `limit`, and anchor identity is kept as a sha256
+  prefix, never raw text — and retrieves that actually produce output bump a
+  top-1 cosine histogram bucket (FP audit). The sample table rotates per kind
+  (≤1000 rows + 30-day TTL); the histogram is a cumulative per-signature
+  aggregate (no window). Both bounds are **module constants, not config**.
+  Privacy posture: local `agent.db` only, never into Memory/Cognition, never
+  outbound (same stance as the knowledge hit-log).
+- **`memory.steward.calibrate` batch task**: daily pulse (runOnStart against
+  restart starvation) that recomputes a stale floor for idle deployments —
+  backstop to the retrieve-path lazy trigger and the retry surface after
+  failures (not subject to the 10-minute lazy backoff) — and watches the
+  near-miss rate (near-miss samples / retrieves with output): when it crosses
+  `nearMissWarnRatio` (default 1.0) the task reports `floor_possibly_too_high`
+  and recomputes early. v1 reports, it never auto-lowers the floor (spec
+  §3.3). Stores without calibration capability (InMemory) skip silently.
+
+Review round: the near-miss counter now feeds the report with the early-
+recompute trigger (F1, the gate item), telemetry rows are honest about
+admit-vs-delivered and module-constant bounds (F13/F15), histograms only bump
+on retrieves with output and vec/hybrid paths can never double-record (F17),
+and the handler duck-checks the full calibration surface (F11). Known
+simplification: the "same-session explicit `memory_search` hit" join from the
+OP definition is left to steward-side analysis — samples carry entry ids and
+timestamps but v1 computes no cross-call correlation. Verified: 14 new tests
+(sampling band + volume cap, histogram, bypass rows + boost-only, rotation cap
++ TTL, delta=0 / floor=0 off-switches, vec-path exactly-once, handler ratio/
+early-recompute/kept-none/skip/fail-loud), `tests/memory` 388 green, full
+suite 6617 green, lint/build green.
+
+---
+
 ## v0.138.1 (2026-12-07)
 
 ### feat(memory): calibrate the recall relevance floor per deployment (OP-RECALL-1 P2)

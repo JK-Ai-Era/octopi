@@ -83,6 +83,8 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
 
 **锚点精确命中旁路**（标识符召回；仅向量路径）：查询精确命中条目 `anchors`（路径/版本串/全大写错误码如 `EPIPE`——拉丁走整 token 匹配、CJK 走忽略空白的子串匹配）时，该条目即使低于地板也再准入——每查询上限 `anchorBypass.limit`（默认 2），排在向量命中之后；过地板的锚点命中获得小幅排序加成（`limit: 0` 只关再准入，不影响加成）。这是检索旁路，**不是**关键词回填；泛词短锚（`git`、「拍板」）不旁路。旁路独立于 `minSimilarity`（后者只是余弦地板）。配置见 `memory.retrieval.anchorBypass`。
 
+**召回遥测**（仅本地计量）：`near_miss` 样本（向量检索中落在 `[floor−δ, floor)` 的落选条目，仅 floor > 0 时采样，δ = `nearMissDelta`）、`anchor_bypass` 触发记录（按*准入*计——仍可能被 `limit` 截断；锚点只存哈希不存原文）与 top-1 余弦分布桶。样本表按类轮转（≤1000 行 + 30 天 TTL，均为模块常量）；分布桶是按签名分域的**累计聚合**（无时间窗），仅由有产出的检索递增。全部只落 `agent.db`，不进 Memory/Cognition、不离机。日批 `memory.steward.calibrate` 任务兜底重算空闲部署的过期地板（检索路径惰性触发之外的补充），near-miss 率越过 `nearMissWarnRatio` 时提前重算并报告「地板可能过高」（不自动降）。
+
 **召回 query**：默认 = 最近用户消息；若该句是纯应答（「继续」「好」），回看最多 2 条更早用户意图，并拼接任务主题线索（未闭合 goal + 当前步骤）。独立新问题只用本句，不掺任务/上文。
 
 ---
@@ -129,6 +131,7 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
       "similarityWeight": 0.65,
       "minKeywordScore": 3,
       "anchorBypass": { "enabled": true, "limit": 2, "rankBoost": 0.05 },
+      "nearMissDelta": 0.05,
       "calibration": { "enabled": true, "quantile": 0.95, "minCorpusSize": 20, "maxAgeDays": 14, "sizeChangeRatio": 1.5 }
     },
     "gates": { "maxLength": { "fact": 400, "method": 500, "norm": 300 } }

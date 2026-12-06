@@ -387,6 +387,29 @@ export class AgentDatabase {
         PRIMARY KEY (signature, query_set_version, idx)
       );
 
+      -- ── 召回遥测（OP-RECALL-1 P3；本地计量 + 轮转，永不进 Memory/Cognition）──
+      CREATE TABLE IF NOT EXISTS recall_telemetry (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind        TEXT NOT NULL,
+        entry_id    TEXT,
+        query_text  TEXT,
+        similarity  REAL,
+        floor       REAL,
+        anchor_hash TEXT,
+        token_count INTEGER,
+        signature   TEXT NOT NULL DEFAULT '',
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_recall_telemetry_kind ON recall_telemetry(kind, id);
+
+      -- ── floor_pass 分布桶（top-1 余弦直方图聚合计数，审计 FP 用；按签名分域）──
+      CREATE TABLE IF NOT EXISTS recall_floor_pass_buckets (
+        signature TEXT NOT NULL DEFAULT '',
+        bucket    TEXT NOT NULL,
+        count     INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (signature, bucket)
+      );
+
       -- ── Wisdom 表（maxim）──旧 content 形态在 migrateWisdomSchema 一次性拆除
       CREATE TABLE IF NOT EXISTS wisdom (
         id                    TEXT PRIMARY KEY,

@@ -2349,6 +2349,11 @@
                 }
               }
             },
+            "nearMissDelta": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
             "calibration": {
               "type": "object",
               "properties": {

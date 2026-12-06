@@ -164,6 +164,7 @@
         "limit": 2,
         "rankBoost": 0.05
       },
+      "nearMissDelta": 0.05,
       "calibration": {
         "enabled": true,
         "quantile": 0.95,

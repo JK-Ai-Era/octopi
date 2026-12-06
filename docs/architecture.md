@@ -342,7 +342,7 @@ harness/memory/
 ```
 
 > **Removed**: `harness/memory/extraction/` (ETL capture/bridge/Pending) and `subsystems/memory-extractor`.
-> Memory writes = agent `memory_store` tool; bypass = `memory.steward.backfill` / `memory.steward.govern` (public surface: [`docs/memory.md`](./memory.md)).
+> Memory writes = agent `memory_store` tool; bypass = `memory.steward.backfill` / `memory.steward.govern`; recall-floor maintenance = `memory.steward.calibrate` (public surface: [`docs/memory.md`](./memory.md)).
 > Knowledge (exogenous corpus / layer 4) public surface: [`docs/knowledge.md`](./knowledge.md). **v0.60+**: Knowledge is split into an independent HTTP Service (sole writer of `knowledge.db`; Gateway goes through the Client; File identity + Membership); the HTTP contract is internal spec (not public). Document extraction lives in `harness/capabilities/document` (`createDocumentPortFromConfig`). **Thread boundary** (v0.64): main thread `/health` + auth + **read-only goes straight to Meta/Search Worker** + SSE; write HTTP lives in Engine/API (orchestration only); **Writer Worker** exclusively owns the writable database + ingest; parse CPU runs in nested Workers (see `docs/knowledge.md` §2.1.1).
 
 `FileWisdomStore` / `FileProjectMemory` / `ContextIntelligence` have been removed; do not assume `memory/` or `wisdom/` file directories. System prompt layer assembly is in `harness/context/`.
@@ -658,7 +658,7 @@ Memory → Wisdom        sublimate: thinking paradigm (wisdom.steward.formation)
 ```
 
 Write channel: primary agent `memory_store` (constitution + gating + confidence) → MemoryStore;
-bypass governance: `memory.steward.backfill` / `memory.steward.govern`.
+bypass governance: `memory.steward.backfill` / `memory.steward.govern`; recall-floor calibration: `memory.steward.calibrate`.
 **No** session ETL extractors.
 
 ---
@@ -849,6 +849,7 @@ const { agent, harness, runner, runtime, events, contextHealth } = await new Age
 | Subsystem discovery | `autoLoadSubsystems` defaults to `true`; allow/deny support id / packageId / `memory.steward.*` (deny wins) |
 | `memoryStore` | `registerDependency('memoryStore')` + `sessionStore`/`constitution`; and registers `memory_store` / `memory_search` with the **same instance** |
 | Memory bypass | `memory.steward.backfill` / `memory.steward.govern` (**no** ETL `memoryExtraction` handle) |
+| Memory maintenance | `memory.steward.calibrate` (recall-floor calibration) |
 
 The Gateway serve path is assembled via `builder.build()`; governance-type subsystem signals go only through events and are not injected into the main session.
 

@@ -241,6 +241,8 @@ export const MemoryConfigSchema = z.object({
           rankBoost: z.number().min(0).max(1).optional(),
         })
         .optional(),
+      /** near-miss 采样带宽 δ（[floor−δ, floor) 落选条目记本地遥测；默认 0.05） */
+      nearMissDelta: z.number().min(0).max(1).optional(),
       /** 召回地板校准（无关题库对活语料取最佳分位数；显式 minSimilarity 永远优先） */
       calibration: z
         .object({

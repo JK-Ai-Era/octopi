@@ -21,6 +21,9 @@ export const DEFAULT_SIMILARITY_WEIGHT = 0.65;
 /** 默认 3：strong 单命中可通过；仅 weak 二元组（×0.5）不足以过关 */
 export const DEFAULT_MIN_KEYWORD_SCORE = 3;
 
+/** near-miss 采样带宽：[floor−δ, floor) 的落选条目记为调参样本（OP-RECALL-1 P3） */
+export const DEFAULT_NEAR_MISS_DELTA = 0.05;
+
 /**
  * 记忆质量分（与相关性无关的「值不值得注入」）
  *

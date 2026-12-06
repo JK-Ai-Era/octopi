@@ -83,6 +83,8 @@ The floor itself is **calibrated per deployment**, not a fixed constant (a cosin
 
 **Anchor exact-hit bypass** (identifier recall; vector path only): when the query exactly hits an entry's `anchors` (path / version string / uppercase error code such as `EPIPE` — whole-token match for Latin, whitespace-insensitive substring for CJK), that entry is re-admitted even below the floor — capped at `anchorBypass.limit` (default 2) per query and ranked after vector hits; anchor hits that pass the floor get a small rank boost (`limit: 0` disables re-admission but keeps the boost). This is a retrieval bypass, **not** keyword backfill; generic short anchors (`git`, `拍板`) never bypass. It governs recall independently of `minSimilarity` (that knob is the cosine floor only). Config under `memory.retrieval.anchorBypass`.
 
+**Recall telemetry** (local measurement only): `near_miss` samples (entries that fell in `[floor−δ, floor)` on vector retrieves with a floor > 0, δ = `nearMissDelta`), `anchor_bypass` firings (recorded per *admit* — a hit can still be cut by `limit`; anchor identity is kept as a hash, not raw text), and a top-1 cosine histogram. The sample table rotates per kind (≤1000 rows and 30-day TTL — both module constants); the histogram is a cumulative per-signature aggregate (no window), bumped only by retrieves that actually produced results. All of it stays in `agent.db`, never enters Memory/Cognition, never leaves the machine. A daily `memory.steward.calibrate` batch task recomputes a stale floor for idle deployments (backstop to the lazy retrieve-path trigger), recomputes early when the near-miss rate crosses `nearMissWarnRatio`, and reports "floor possibly too high" without auto-lowering it.
+
 **Recall query**: default = the latest user message; if that utterance is a pure acknowledgment (“continue”, “ok”), look back at most 2 earlier user intents and splice task-topic clues (open goals + current step). A standalone new question uses only that sentence, without task/context bleed.
 
 ---
@@ -129,6 +131,7 @@ Soft-delete only, recoverable, dry-runnable. Governance signals do not pollute t
       "similarityWeight": 0.65,
       "minKeywordScore": 3,
       "anchorBypass": { "enabled": true, "limit": 2, "rankBoost": 0.05 },
+      "nearMissDelta": 0.05,
       "calibration": { "enabled": true, "quantile": 0.95, "minCorpusSize": 20, "maxAgeDays": 14, "sizeChangeRatio": 1.5 }
     },
     "gates": { "maxLength": { "fact": 400, "method": 500, "norm": 300 } }

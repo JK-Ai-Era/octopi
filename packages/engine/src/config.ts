@@ -1060,6 +1060,8 @@ export interface HarnessConfig {
         /** 锚点命中排序加成（默认 0.05） */
         rankBoost?: number;
       };
+      /** near-miss 采样带宽 δ（[floor−δ, floor) 落选条目记本地遥测；默认 0.05） */
+      nearMissDelta?: number;
       /** 召回地板校准（无关题库对活语料取最佳分位数；显式 minSimilarity 永远优先） */
       calibration?: {
         /** 默认 true */
