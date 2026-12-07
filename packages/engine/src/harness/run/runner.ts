@@ -725,6 +725,8 @@ export class SessionAwareRunner {
     contextWindow?: number;
     /** 任务主题线索（Memory/Cognition 检索 query） */
     topicHints?: string;
+    /** 本轮用户话语显式直传（OP-RECALL-3 R1：非薄应答时优先作 layer query） */
+    query?: string;
     signal?: AbortSignal;
   }) => Promise<{
     systemPrompt: string;
@@ -1840,6 +1842,8 @@ export class SessionAwareRunner {
             sessionId,
             agentId: _agentId,
             messages: session.messages,
+            // R1 query 新鲜度契约：本轮用户话语直传（envelope 此刻未成形，content 即 trigger 原文）
+            query: getTextContent(input.content),
             persona: basePrompt,
             injectedContext: effectiveRunConfig.injectedContext,
             volatileContext: runtimeVolatileText,
@@ -1854,7 +1858,10 @@ export class SessionAwareRunner {
             : null;
           if (assembled.manifest) {
             const assembledAt = Date.now();
-            const layerQuery = extractLayerQuery(session.messages, { topicHints });
+            // R1 单源：归因窗口用装配实录 query（与层实际所见一致）；自定义 assembler
+            // 缺该字段时才回退二次派生（生产装配器恒写 manifest.query）
+            const layerQuery =
+              assembled.manifest.query ?? extractLayerQuery(session.messages, { topicHints });
             // 归因窗口素材（学习环，非观测）：本轮 wisdom sources + query + 消息基线
             wisdomInjectedIds =
               assembled.manifest.layers.find((l) => l.id === 'wisdom')?.sources ?? [];
@@ -1870,6 +1877,7 @@ export class SessionAwareRunner {
                 agentId: _agentId,
                 manifest: assembled.manifest,
                 enabledLayerIds: assembled.manifest.layers.map((l) => l.id),
+                // 与 manifest.query 同串冗余：保留给既有 UI 读 d.query（兼容面）
                 query: layerQuery,
                 assembledAt,
               },

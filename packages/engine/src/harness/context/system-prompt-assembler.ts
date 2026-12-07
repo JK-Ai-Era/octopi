@@ -18,8 +18,13 @@ import {
   SkillLayer,
   WisdomLayer,
 } from './layers.js';
-import type { ContextAssembler, ContextLayer, LayerInjectTelemetry } from './layer-types.js';
-import { extractLayerQuery } from './layer-types.js';
+import type {
+  ContextAssembler,
+  ContextLayer,
+  LayerInjectTelemetry,
+  LayerQuerySource,
+} from './layer-types.js';
+import { extractLayerQueryWithSource } from './layer-types.js';
 import type { FrozenSkillIndexStore } from './skill-freeze.js';
 import type { SkillIndexEntry } from '../extension/plugin-ecosystem/skills/index-render.js';
 import type { ConceptGraphStore, MemoryStore, WisdomStore } from '../memory/types.js';
@@ -32,6 +37,11 @@ export interface SystemPromptAssembleInput {
   sessionId: string;
   agentId?: string;
   messages: Message[];
+  /**
+   * 本轮用户话语显式直传（OP-RECALL-3 R1）：非薄应答时优先于 messages 回看作 layer
+   * query（消息面缺位/压缩保留/重建漂移免疫）；薄应答沿 extractLayerQuery 回退语义。
+   */
+  query?: string;
   persona: string;
   /**
    * 运行时注入（**兼容旧契约**：datetime + 稳定锚点 + tasks/guidance 的合并形态）。
@@ -319,7 +329,12 @@ export function createDefaultSystemPromptAssembler(options?: {
       // E8 双组装配：稳定层 → system prompt（含宪法 preamble）；易变层 → 本轮快照
       const systemLayers = layers.filter((l) => (l.placement ?? 'system') !== 'snapshot');
       const snapshotLayers = layers.filter((l) => l.placement === 'snapshot');
-      const layerQuery = extractLayerQuery(input.messages, { topicHints: input.topicHints });
+      // R1 query 新鲜度契约（单源在 extractLayerQueryWithSource）：trigger 直传优先
+      // （消息面缺位/压缩保留/重建漂移免疫），薄应答沿回退语义；归一化同消息回看口径。
+      const { text: layerQuery, source: querySource } = extractLayerQueryWithSource(
+        input.messages,
+        { topicHints: input.topicHints, triggerText: input.query },
+      );
 
       const result = await assembler.assemble({
         sessionId: input.sessionId,
@@ -361,6 +376,9 @@ export function createDefaultSystemPromptAssembler(options?: {
           ],
         };
       }
+
+      // R1 装配日志：query 实文与来源进 manifest（归因窗口/装配实录事件以此为单源）
+      manifest = { ...manifest, query: layerQuery, querySource };
 
       // R6（评审 m1）：层内 kept_*/exposure 是「交付前」口径——配置 layerShares 硬顶或
       // snapshot 预算时装配器可再截断/拒绝整层。这里把「整层被拒」记进遥测让偏差可见；

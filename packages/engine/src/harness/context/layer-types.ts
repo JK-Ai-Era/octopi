@@ -235,6 +235,13 @@ export interface AssembleManifest {
    * 不再表示「启用层归一化后的全局配额」
    */
   shares: Partial<Record<ContextLayerId, number>>;
+  /**
+   * 本轮 layer query 实文（OP-RECALL-3 R1 装配日志，≤600 字；观测面，不进入模型输入）。
+   * 归因窗口（runQueryText）与装配实录事件以本字段为单源。
+   */
+  query?: string;
+  /** query 来源标注（trigger/messages/fallback/topicHints/empty） */
+  querySource?: LayerQuerySource;
   layers: LayerManifestEntry[];
 }
 
@@ -509,6 +516,8 @@ export interface ExtractLayerQueryOptions {
   topicHints?: string;
   /** query 总字符上限（默认 600） */
   maxChars?: number;
+  /** 本轮用户话语显式直传（OP-RECALL-3 R1）：非薄应答时优先于消息回看作 query */
+  triggerText?: string;
 }
 
 function userMessageText(m: Message): string {
@@ -550,6 +559,20 @@ function collectUserTexts(messages: Message[], n: number): string[] {
 }
 
 /**
+ * layer query 的来源标注（OP-RECALL-3 R1 装配日志）：
+ * `trigger` = 本轮显式话语直传；`messages` = 消息回看最近用户消息；
+ * `fallback` = 薄应答回退（更早意图 + topicHints）；`topicHints` = 仅任务线索；
+ * `thin` = 退化薄应答（无任何补剂，只剩薄句自身）；`empty` = 无。
+ */
+export type LayerQuerySource =
+  | 'trigger'
+  | 'messages'
+  | 'fallback'
+  | 'topicHints'
+  | 'thin'
+  | 'empty';
+
+/**
  * 从消息提取检索 query。
  *
  * 默认取最近一条用户消息；若其为纯应答（「继续」「好」），回看最多 2 条更早的用户消息，
@@ -557,26 +580,54 @@ function collectUserTexts(messages: Message[], n: number): string[] {
  * 引擎载体插槽（快照/grounding/附件/摘要）不算用户发言，一律跳过（防旧记忆择取混入 query）。
  *
  * @param messages - 会话消息（含本轮用户输入）
- * @param options - topicHints / maxChars
+ * @param options - topicHints / maxChars / triggerText
  * @returns 检索用文本
  */
 export function extractLayerQuery(
   messages: Message[],
   options?: ExtractLayerQueryOptions,
 ): string {
+  return extractLayerQueryWithSource(messages, options).text;
+}
+
+/**
+ * extractLayerQuery 的带来源版（单源：extractLayerQuery 委派于此，语义只此一份）。
+ *
+ * R1 query 新鲜度契约：`triggerText`（本轮用户话语直传）非薄应答时**优先**于消息回看
+ * ——消息面缺位/压缩保留/重建漂移免疫；薄应答沿回退语义（更早意图 + topicHints）。
+ * trigger 归一化与消息回看同一取文面（信封抽 `<user_message>`）+ 同一上限截断。
+ */
+export function extractLayerQueryWithSource(
+  messages: Message[],
+  options?: ExtractLayerQueryOptions,
+): { text: string; source: LayerQuerySource } {
+  const maxChars = options?.maxChars ?? 600;
+  // trigger 归一化（评审 M1）：信封取文 + trim + 上限截断——与消息回看口径一致，
+  // 层 query 是检索摘录不是全文（长粘贴不放大检索/观测载荷）
+  const trigger = userMessageText({ role: 'user', content: options?.triggerText ?? '', timestamp: 0 })
+    .trim()
+    .slice(0, maxChars)
+    .trim();
+  if (trigger && !isThinLayerQuery(trigger)) {
+    return { text: trigger, source: 'trigger' };
+  }
+
   const userTexts = collectUserTexts(messages, 3);
   if (userTexts.length === 0) {
-    return (options?.topicHints ?? '').trim();
+    const hints = (options?.topicHints ?? '').trim();
+    return { text: hints, source: hints ? 'topicHints' : 'empty' };
   }
 
   const last = userTexts[0];
   const parts: string[] = [last];
   const thin = isThinLayerQuery(last);
+  let addedEarlier = false;
   if (thin) {
     // 纯应答无主题：补上更早的用户意图（最多再 2 条）
     for (let i = 1; i < userTexts.length && parts.length < 3; i++) {
       if (!isThinLayerQuery(userTexts[i]) || i === userTexts.length - 1) {
         parts.push(userTexts[i]);
+        addedEarlier = true;
       }
     }
     const hints = (options?.topicHints ?? '').trim();
@@ -585,8 +636,15 @@ export function extractLayerQuery(
     }
   }
 
-  const maxChars = options?.maxChars ?? 600;
-  return parts.join('\n').slice(0, maxChars).trim();
+  const text = parts.join('\n').slice(0, maxChars).trim();
+  // 来源口径（R1 装配日志）：非薄=消息回看；薄+更早意图=fallback；薄+仅任务线索=topicHints；
+  // 薄且无任何补剂=thin（退化：只剩薄句自身——非独立新问题但无可回看材料，与 fallback 区分归因）
+  let source: LayerQuerySource;
+  if (!thin) source = 'messages';
+  else if (addedEarlier) source = 'fallback';
+  else if (parts.length > 1) source = 'topicHints';
+  else source = 'thin';
+  return { text, source };
 }
 
 /**

@@ -6,6 +6,48 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.7 (2026-12-07)
+
+### Snapshot query freshness contract (OP-RECALL-3 R1)
+
+Production forensics showed delivered snapshots recalling on **earlier turns'**
+utterances (one turn recalled on a 26-turn-old question; the next on the
+previous turn's). The runner's own message view is fresh — the drift lives in
+the message-view plumbing (compaction retention / delivery paths, parked).
+This batch makes the recall query immune to any message-view drift at the
+contract level, and makes the query actually used observable.
+
+- **Trigger precedence**: the runner passes the current turn's utterance
+  explicitly (`SystemPromptAssembleInput.query`); a non-thin trigger wins over
+  message-derived queries (messages become the fallback, not the source).
+  Thin acks keep the existing fallback semantics (earlier intents +
+  `topicHints`). Precedence, normalization and labeling live in one place
+  (`extractLayerQueryWithSource`; `extractLayerQuery` delegates).
+- **Normalization is shared with the message path** (review M1): envelope
+  extraction (`<user_message>`) + trim + the 600-char excerpt cap — the layer
+  query is a retrieval excerpt, never full text (long pastes cannot inflate
+  retrieval or observability payloads).
+- **Assembly log**: `manifest.query` / `manifest.querySource`
+  (`trigger` / `messages` / `fallback` / `topicHints` / `thin` / `empty`)
+  — single source for the wisdom attribution window and the
+  `context.layers.assembled` event; the event is now archived into
+  `<sid>.events.jsonl` (flattened to the run-timeline row shape) with layer
+  `content` **and `preview`** stripped — layer excerpts are never persisted
+  (privacy decision). Future t27-class anomalies are now diagnosable
+  post-hoc from the archive.
+- 13 new tests: source labeling, trigger precedence incl. the two observed
+  regression shapes (missing current message; stale previous-turn message),
+  zero-change parity with `extractLayerQuery`, 600-char cap, no task-hint
+  contamination of independent questions, degenerate thin labeling.
+- Public docs updated in both languages (`docs/context-layer-contracts.md`
+  + `.zh.md`): manifest fields + archive posture.
+
+Independent review (del-5f7c17ab) findings resolved: M1 normalization/cap
+(single-sourced), M2 archive row flattened, M3 preview stripped from the
+archive, M4 barrel exports, M5 `thin` source added, M6 test gaps closed;
+N1–N3 comment/shape fixes. Verified: 6691 passed / 9 skipped,
+lint + typecheck + build green.
+
 ## v0.138.6 (2026-12-07)
 
 ### Recall inject telemetry first (OP-RECALL-3 R6)

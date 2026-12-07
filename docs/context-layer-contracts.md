@@ -118,6 +118,8 @@ Design invariants:
 - Manifest knobs (`context.contextAssembler.*`): `includeLayerPreview` (default on — truncated body) with `layerPreviewChars` (default 400), and `includeLayerContent` (default on — full body in `manifest.layers[].content` for the Web context inspector; **never model input**)
 - Per-entry `budgetTokens` is written only for layers with a configured `layerShares` hard cap (absent = no per-layer quota); `manifest.shares` likewise records only explicitly configured shares
 - **WS broadcast of `context.layers.assembled` strips `content`** (preview is kept); when the UI selects a layer it fetches the full text via `GET /sessions/:id/context/layers`
+- `manifest.query` / `manifest.querySource` (OP-RECALL-3 R1 assembly log): the layer query actually used (≤600-char excerpt, single source for the attribution window) plus its provenance (`trigger` / `messages` / `fallback` / `topicHints` / `thin` / `empty`)
+- **Assembly records are archived** into `<sid>.events.jsonl` (flattened payload, same shape as the run timeline) with layer `content` **and `preview` stripped** — layer excerpts are never persisted to disk or session archive bundles (privacy decision, 2026-12-07)
 - Gateway `lastContextLayers` FIFO cap is 256 sessions
 
 ---

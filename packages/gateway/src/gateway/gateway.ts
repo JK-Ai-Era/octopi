@@ -7728,6 +7728,11 @@ export class Gateway {
         }
         if (ev.type === 'context.layers.assembled' && ev.sessionId) {
           this.rememberContextLayers(ev.sessionId, ev);
+          // R1 装配日志：装配实录打平（RunTimelineEventView 同形）随 run 归档落
+          // <sid>.events.jsonl——快照 query 新鲜度疑点（t27 类）的事后取证面（fail-open）。
+          // 前提：run 走 run-serve-child 桥（生产路径）；in-process 分支不归档（若恢复
+          // in-process run 需同步补，否则取证面静默缺口）。
+          void this.archiveRunEvents(ev.sessionId, [toAssembledArchiveRow(ev)]);
         }
         this.emitEvent(ev);
         for (const adapter of this.streamingAdapters) {
@@ -8148,4 +8153,26 @@ function stripLayerContentFromEvent(event: AgentEvent): AgentEvent {
       },
     },
   } as AgentEvent;
+}
+
+/**
+ * 装配实录归档行（R1 装配日志）：
+ * - 打平 payload 到顶层（`<sid>.events.jsonl` 既有行形状 = RunTimelineEventView 打平）；
+ * - 去层正文 `content` **与层摘录 `preview`**——取证只需 query/querySource/层状态，
+ *   preview 是用户私有内容摘录（memory/cognition/wisdom 正文前 400 字），不落盘、
+ *   不随会话归档包迁移（隐私保留决策，2026-12-07）。
+ */
+function toAssembledArchiveRow(event: AgentEvent): Record<string, unknown> {
+  const { data, ...rest } = stripLayerContentFromEvent(event);
+  const d = (data ?? {}) as {
+    manifest?: { layers?: Array<Record<string, unknown>> };
+    [k: string]: unknown;
+  };
+  const manifest = d.manifest?.layers
+    ? {
+        ...d.manifest,
+        layers: d.manifest.layers.map(({ preview: _preview, content: _content, ...l }) => l),
+      }
+    : d.manifest;
+  return { ...rest, ...d, ...(d.manifest ? { manifest } : {}) };
 }

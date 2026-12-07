@@ -119,6 +119,8 @@ interface ContextLayer {
 - manifest 旋钮（`context.contextAssembler.*`）：`includeLayerPreview`（默认开——截断预览）配 `layerPreviewChars`（默认 400），以及 `includeLayerContent`（默认开——`manifest.layers[].content` 存全文，供 Web 上下文检查器；**绝不进模型输入**）
 - 逐条 `budgetTokens` 只在该层配置了 `layerShares` 硬顶时写入（缺省 = 无单层配额）；`manifest.shares` 同样只记显式配置的比例
 - **WS 广播 `context.layers.assembled` 会剥离 `content`**（preview 保留）；UI 点选层时经 `GET /sessions/:id/context/layers` 拉取全文
+- `manifest.query` / `manifest.querySource`（OP-RECALL-3 R1 装配日志）：本轮 layer query 实文（≤600 字摘录，归因窗口以此为单源）与来源标注（`trigger` / `messages` / `fallback` / `topicHints` / `thin` / `empty`）
+- **装配实录归档**：`context.layers.assembled` 打平落 `<sid>.events.jsonl`（与 run 时间线同行形），剥离层 `content` **与 `preview`**——层摘录不落盘、不随会话归档包迁移（隐私保留决策，2026-12-07）
 - Gateway `lastContextLayers` FIFO 上限 256 session
 
 ---
