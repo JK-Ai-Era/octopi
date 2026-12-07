@@ -129,11 +129,16 @@ export function fromVecBlob(buf: Buffer | Uint8Array | null | undefined): number
 
 /** 写入/覆盖一条记忆向量 */
 export function upsertMemoryVector(db: any, memoryId: string, embedding: number[]): void {
-  db.prepare(`
-    INSERT INTO ${MEMORY_VEC_TABLE} (memory_id, embedding)
-    VALUES (?, ?)
-    ON CONFLICT(memory_id) DO UPDATE SET embedding = excluded.embedding
-  `).run(memoryId, toVecBlob(embedding));
+  // vec0 虚拟表不支持 UPSERT/ON CONFLICT（sqlite-vec 限制），也不支持 UPDATE——
+  // 等效 upsert 的规范写法是 DELETE + INSERT。两步非原子：中途失败最坏丢一条
+  // 投影行（KNN 视为稀疏、hybrid 兜底），不损 memories 主数据。
+  // 此前用 ON CONFLICT 写入导致**每次** upsert 抛 "UPSERT not implemented for
+  // virtual table" 被调用方静默吞掉，vec0 KNN 路径从未真正生效（2026-12-07 修复）。
+  db.prepare(`DELETE FROM ${MEMORY_VEC_TABLE} WHERE memory_id = ?`).run(memoryId);
+  db.prepare(`INSERT INTO ${MEMORY_VEC_TABLE} (memory_id, embedding) VALUES (?, ?)`).run(
+    memoryId,
+    toVecBlob(embedding),
+  );
 }
 
 /** 删除记忆向量 */

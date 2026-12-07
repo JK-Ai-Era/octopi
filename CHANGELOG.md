@@ -6,6 +6,35 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.4 (2026-12-07)
+
+### fix(memory): sqlite-vec KNN fast path never worked — vec0 has no UPSERT
+
+Found while building the OP-RECALL-2 P2' dual-stage (vec→hybrid) fixture: the
+fixture asserted a vec-stage landscape drop but got zero gate evaluations —
+`vectorEngineActive` reported `sqlite-vec` while `memory_vec` stayed **empty**.
+
+- `upsertMemoryVector` wrote with `ON CONFLICT … DO UPDATE`; sqlite-vec's vec0
+  virtual table does not implement UPSERT, so **every** write threw
+  `UPSERT not implemented for virtual table "memory_vec"` and was silently
+  swallowed by the callers' try/catch. The KNN fast path has been dead since
+  inception: all retrievals silently degraded to the JS-hybrid path despite
+  the engine reporting sqlite-vec. (Consequence: the P1' F8.1 "sqlite-vec
+  gate" test was a false green — it exercised hybrid.)
+- Fix: DELETE + INSERT (the canonical vec0 idiom — vec0 has no UPDATE/UPSERT
+  either). Not atomic; a mid-sequence failure can drop one projection row at
+  worst (KNN then treats the table as sparse, hybrid backstops), never primary
+  data in `memories`.
+- **Behavior restore**: deployments configured with sqlite-vec now genuinely
+  run the KNN-first path (designed behavior). The vec→hybrid second-judgment
+  boundary (spec F5) becomes a live surface from this version on.
+- Regression pin: `tests/memory/sqlite-vec-upsert.test.ts` (row lands on
+  store, same-id rewrite keeps exactly one row, KNN retrieves it).
+
+Verified: the regression pin reproduces the pre-fix failure (vec rows stay 0)
+and passes post-fix; tests/memory 440 green, full suite 6669 green (numbers
+measured on the combined tree with the P2' batch landing alongside).
+
 ## v0.138.3 (2026-12-07)
 
 ### Recall subject gate — L0 access discipline + L2 score-landscape gate (OP-RECALL-2 P1')
