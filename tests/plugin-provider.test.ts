@@ -468,6 +468,12 @@ describe('openai-compat factory plugin (real wire)', () => {
   });
 
   it('stream: content/reasoning/tool_call/done chunks with usage over SSE', async () => {
+    // stream-guard：带 tools 声明（lookup 注册进清单）——无 tools 请求中的
+    // tool_call 按 fail-closed 语义判伪拦截，那是 stream-guard.test.ts 的验收面
+    const reqWithTools: LLMRequest = {
+      ...req,
+      tools: [{ type: 'function', function: { name: 'lookup', description: 'lookup', parameters: { type: 'object' } } }],
+    };
     const { url } = await mockServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { thinking_content: 'deep ' } }] })}\n\n`);
@@ -481,7 +487,7 @@ describe('openai-compat factory plugin (real wire)', () => {
     });
     const provider = await loadDialect(url, { reasoningField: 'thinking_content' });
     const chunks = [];
-    for await (const chunk of provider.stream(req)) chunks.push(chunk);
+    for await (const chunk of provider.stream(reqWithTools)) chunks.push(chunk);
     expect(chunks.filter((c) => c.type === 'reasoning').map((c) => c.content).join('')).toBe('deep ');
     expect(chunks.filter((c) => c.type === 'content').map((c) => c.content).join('')).toBe('hello');
     const toolChunk = chunks.find((c) => c.type === 'tool_call');
@@ -595,6 +601,14 @@ describe('openai-compat factory plugin (real wire)', () => {
   });
 
   it('tool_calls without index are kept separate by id (m5)', async () => {
+    // stream-guard：带 tools 声明（fa/fb 注册进清单）；本测聚焦「无 index 按 id 分桶」
+    const reqWithTools: LLMRequest = {
+      ...req,
+      tools: [
+        { type: 'function', function: { name: 'fa', description: 'fa', parameters: { type: 'object' } } },
+        { type: 'function', function: { name: 'fb', description: 'fb', parameters: { type: 'object' } } },
+      ],
+    };
     const { url } = await mockServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ id: 'a', function: { name: 'fa', arguments: '{}' } }] } }] })}\n\n`);
@@ -603,7 +617,7 @@ describe('openai-compat factory plugin (real wire)', () => {
     });
     const provider = await loadDialect(url, {});
     const chunks = [];
-    for await (const chunk of provider.stream(req)) chunks.push(chunk);
+    for await (const chunk of provider.stream(reqWithTools)) chunks.push(chunk);
     const toolNames = chunks.filter((c) => c.type === 'tool_call').map((c) => c.toolCall?.name);
     expect(toolNames).toEqual(['fa', 'fb']);
   });

@@ -24,6 +24,14 @@ import type {
 } from '@octopi-agent/core/interfaces/model-provider.js';
 import type { ModelInfo, ToolCall } from '@octopi-agent/core/types.js';
 import { tokenUsageFromOpenAi } from './usage.js';
+import {
+  guardChatToolCalls,
+  judgeToolCall,
+  recordSeamHit,
+  registeredToolNames,
+  restoreAsContent,
+} from './stream-guard.js';
+import type { VendorSeamHit } from './stream-guard.js';
 import type { PluginProviderFactoryContext } from '../../harness/extension/plugin-ecosystem/plugins/api.js';
 
 const THINKING_MODES = new Set(['value', 'boolean', 'object', 'fragment']);
@@ -385,13 +393,38 @@ export class OpenAICompatProvider implements ModelProvider {
       const message = (choice.message ?? {}) as Record<string, unknown>;
       const reasoning = message[this.opts.reasoningField];
       const toolCalls = message.tool_calls as Array<Record<string, unknown>> | undefined;
+      // stream-guard chat 级守卫（m5）：与流式同判据——empty_stream fallback 与
+      // 直接 chat() 消费者不过流守卫，伪块必须在这里也拦住。
+      const seamHits: VendorSeamHit[] = [];
+      const rawForGuard = (toolCalls ?? []).map((call) => {
+        const fn = (call.function ?? call) as Record<string, unknown>;
+        return {
+          id: call.id as string | undefined,
+          name: String(fn.name ?? ''),
+          arguments: typeof fn.arguments === 'string'
+            ? (() => { try { return JSON.parse(fn.arguments); } catch { return {}; } })()
+            : (fn.arguments ?? {}),
+          rawArgs: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments ?? {}),
+        };
+      });
+      const guarded = guardChatToolCalls(
+        rawForGuard,
+        registeredToolNames(request.tools as readonly unknown[] | undefined),
+        seamHits,
+        this.name,
+        false, // OpenAI 协议容忍缺 id
+        (call) => (call as { rawArgs?: string }).rawArgs ?? '',
+      );
+      // M2 归一（chat 版）：伪块全拦后零调用，finishReason 与 toolCalls 自洽
+      let finishReason = mapFinishReason(choice.finish_reason);
+      if (finishReason === 'tool_calls' && guarded.kept.length === 0) finishReason = 'stop';
       return {
-        content: typeof message.content === 'string' ? message.content : '',
+        content: [typeof message.content === 'string' ? message.content : '', guarded.restoredText].filter(Boolean).join(''),
         ...(typeof reasoning === 'string' && reasoning ? { reasoning } : {}),
-        ...(toolCalls ? { toolCalls: toToolCalls(toolCalls) } : {}),
+        ...(guarded.kept.length > 0 ? { toolCalls: toToolCalls(guarded.kept as unknown as Array<Record<string, unknown>>) } : {}),
         ...(data.usage ? { usage: tokenUsageFromOpenAi(data.usage) } : {}),
         model: typeof data.model === 'string' ? data.model : request.model ?? this.defaultModel,
-        finishReason: mapFinishReason(choice.finish_reason),
+        finishReason,
       };
     } finally {
       release();
@@ -408,6 +441,12 @@ export class OpenAICompatProvider implements ModelProvider {
       if (!reader) throw new Error('openai-compat: no response body');
       const decoder = new TextDecoder();
       const toolCallBuffers = new Map<string, ToolCallBuffer>();
+      // stream-guard（2026-12 网关抽取器事故兜底）：伪 tool_calls 拦截 + 回灌 content。
+      // 流状态走局部量（provider 实例是注册表单例、并发流共享，挂实例字段会被踩踏）
+      const registeredTools = registeredToolNames(request.tools as readonly unknown[] | undefined);
+      const seamHits: VendorSeamHit[] = [];
+      // M2 归一依据：本流真 tool_call 派发计数（伪块不计）
+      let dispatchedToolCalls = 0;
       let lastUsage: LLMStreamChunk['usage'];
       let lastFinishReason: LLMResponse['finishReason'] | undefined;
       let pending = '';
@@ -422,13 +461,18 @@ export class OpenAICompatProvider implements ModelProvider {
         const payload = line.slice(5).trim();
         if (payload === '[DONE]') {
           for (const buffer of toolCallBuffers.values()) {
-            yield self.flushToolCall(buffer);
+            for (const c of self.guardedFlush(buffer, registeredTools, seamHits)) {
+              if (c.type === 'tool_call') dispatchedToolCalls++;
+              yield c;
+            }
           }
           toolCallBuffers.clear();
+          // M2 归一：伪块全拦后零 tool_call 派发，finishReason 与 toolCalls 必须自洽
+          const finish = lastFinishReason ?? 'stop';
           yield {
             type: 'done',
             usage: lastUsage,
-            finishReason: lastFinishReason ?? 'stop',
+            finishReason: finish === 'tool_calls' && dispatchedToolCalls === 0 ? 'stop' : finish,
           };
           finished = true;
           return;
@@ -464,8 +508,12 @@ export class OpenAICompatProvider implements ModelProvider {
             lastToolKey = key;
             let buffer = toolCallBuffers.get(key);
             if (buffer && tc.id && buffer.id && tc.id !== buffer.id) {
-              // 同键出现新 id：先落旧 buffer 再开新（避免拼出坏 JSON）
-              yield self.flushToolCall(buffer);
+              // 同键出现新 id：先落旧 buffer 再开新（避免拼出坏 JSON）。
+              // 半装配冲刷：partial args 判不了 JSON 合法性（M5），只做 name 判据
+              for (const c of self.guardedFlush(buffer, registeredTools, seamHits, true)) {
+                if (c.type === 'tool_call') dispatchedToolCalls++;
+                yield c;
+              }
               buffer = undefined;
             }
             if (!buffer) {
@@ -500,9 +548,20 @@ export class OpenAICompatProvider implements ModelProvider {
           }
         }
         for (const buffer of toolCallBuffers.values()) {
-          yield this.flushToolCall(buffer);
+          for (const c of this.guardedFlush(buffer, registeredTools, seamHits)) {
+            if (c.type === 'tool_call') dispatchedToolCalls++;
+            yield c;
+          }
         }
-        yield { type: 'done', usage: lastUsage, finishReason: lastFinishReason ?? 'stop' };
+        // stream-guard 观测：命中即告警已在 recordSeamHit 内完成（不等流结束）；
+        // seamHits 留在流局部量供诊断挂载（wire-dump 错误留痕拷贝）
+        // M2 归一：与 [DONE] 分支同口径
+        const tailFinish = lastFinishReason ?? 'stop';
+        yield {
+          type: 'done',
+          usage: lastUsage,
+          finishReason: tailFinish === 'tool_calls' && dispatchedToolCalls === 0 ? 'stop' : tailFinish,
+        };
       } finally {
         // 消费方提前 break 时释放底层连接；流已到尽头时 cancel 为空操作
         try { await reader.cancel(); } catch { /* 已到尽头/已中止：无 body 可取消 */ }
@@ -525,6 +584,41 @@ export class OpenAICompatProvider implements ModelProvider {
         ...(buffer.outIndex === undefined ? {} : { index: buffer.outIndex }),
       },
     };
+  }
+
+  /**
+   * stream-guard 守卫冲刷：装配完成的 tool_call 先过伪块判定。
+   *
+   * 伪块（2026-12 网关抽取器事故：name 来自被引用文本碎片、id 缺失、
+   * 参数拼不成合法 JSON）拦截不派发，按正文回灌 content 通道；
+   * 真调用走原 `flushToolCall` 路径不变。
+   *
+   * 注册清单与命中记录由调用方（流循环）以参数传入——provider 实例是
+   * 注册表单例、并发流共享，流状态绝不能挂实例字段（并发流互相踩踏）。
+   *
+   * @param buffer - 已装配完成的 tool call 缓冲
+   * @param registeredTools - 本流请求的注册工具名集合
+   * @param seamHitsOut - 本流命中记录（观测用）
+   */
+  private guardedFlush(
+    buffer: ToolCallBuffer,
+    registeredTools: ReadonlySet<string>,
+    seamHitsOut: VendorSeamHit[],
+    partial = false,
+  ): LLMStreamChunk[] {
+    const verdict = judgeToolCall(
+      buffer.name,
+      buffer.id || undefined,
+      buffer.argsBuffer,
+      registeredTools,
+      // OpenAI 协议容忍缺 id（本地推理服务常见）；missing-id 判据只留给 anthropic。
+      // 合法工具可无参调用：空参数不判伪。partial=半装配冲刷（同键新 id 抢占）：
+      // partial args 判不了 JSON 合法性，误判会丢真调用——跳过参数判据，name 判据照常。
+      { allowNoArgs: true, requireId: false, skipArgsCheck: partial },
+    );
+    if (!verdict.fake) return [this.flushToolCall(buffer)];
+    recordSeamHit(seamHitsOut, verdict, (buffer.name ?? '').length, this.name);
+    return [{ type: 'content', content: restoreAsContent(buffer.name, buffer.argsBuffer) }];
   }
 
   async isAvailable(): Promise<boolean> {

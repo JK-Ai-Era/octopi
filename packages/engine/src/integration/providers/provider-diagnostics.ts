@@ -38,6 +38,11 @@ export interface ProviderStreamDiag {
   lastBytesAt?: number;
   /** 是否读到协议终止（done / [DONE] / EOF） */
   sawEnd: boolean;
+  /**
+   * stream-guard 伪 tool_use 拦截命中明细（2026-12 网关抽取器事故兜底）。
+   * 仅在命中时填充；观测用途——证明「供应商网关在流上误抽取」，不改变行为。
+   */
+  seamHits?: Array<import('./stream-guard.js').VendorSeamHit>;
 }
 
 /** 创建一个空诊断累加器（原地累加，异常路径读同一对象） */

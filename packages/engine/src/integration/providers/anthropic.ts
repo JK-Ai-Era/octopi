@@ -33,6 +33,14 @@ import {
   createStreamDiag,
   recordWireBytes,
 } from './provider-diagnostics.js';
+import {
+  guardChatToolCalls,
+  judgeToolCall,
+  recordSeamHit,
+  registeredToolNames,
+  restoreAsContent,
+} from './stream-guard.js';
+import type { VendorSeamHit } from './stream-guard.js';
 import { createTimeoutDispatcher, providerFetch } from './fetch-timeout.js';
 
 export interface AnthropicProviderConfig {
@@ -195,7 +203,7 @@ export class AnthropicProvider implements ModelProvider {
     }
 
     const data = await response.json() as Record<string, unknown>;
-    return this.fromAnthropicResponse(data, request.model ?? this.defaultModel);
+    return this.fromAnthropicResponse(data, request.model ?? this.defaultModel, request.tools as readonly unknown[] | undefined);
     } finally {
       clearTimeout(timer);
     }
@@ -259,10 +267,17 @@ export class AnthropicProvider implements ModelProvider {
     let buffer = '';
     // 流内观测：ping 心跳 vs 内容 chunk 的区分是「上游活着但不产出」与「连接已死」的唯一依据
     const diag = createStreamDiag();
+    // stream-guard（2026-12 网关抽取器事故兜底）：伪 tool_use 拦截 + 回灌正文
+    const registeredTools = registeredToolNames(request.tools as readonly unknown[] | undefined);
+    const seamHits: VendorSeamHit[] = [];
     let currentToolId = '';
     let currentToolName = '';
     let toolArgsBuffer = '';
     let toolCallIndex = 0;
+    // 伪块回灌 provenance：伪块常从 thinking 中间被撕出（事故「挖洞」形态），
+    // 记录前一个非 tool_use 块类型以决定回灌通道（thinking→reasoning，否则 content），
+    // 遵守「reasoning 与 content 严格分流」契约。
+    let lastBlockType: 'thinking' | 'text' | '' = '';
     let streamUsage: import('@octopi-agent/core/types/step.js').TokenUsage | undefined;
     let finishReason: LLMResponse['finishReason'] | undefined;
 
@@ -308,6 +323,11 @@ export class AnthropicProvider implements ModelProvider {
                 currentToolId = block.id as string;
                 currentToolName = block.name as string;
                 toolArgsBuffer = '';
+              } else if (block?.type === 'thinking' || block?.type === 'text') {
+                // 记录块类型供伪块回灌分流（thinking 撕出的碎片回 reasoning）。
+                // 注：tool_use 之后再现 thinking 是 interleaved thinking 的合法形态，
+                // 不作非法判据（事故里伪块的判定交给 name/args 判据）。
+                lastBlockType = block.type;
               }
             } else if (data.type === 'content_block_delta') {
               const delta = data.delta as Record<string, unknown> | undefined;
@@ -321,20 +341,35 @@ export class AnthropicProvider implements ModelProvider {
                 toolArgsBuffer += (delta.partial_json as string) ?? '';
               }
             } else if (data.type === 'content_block_stop') {
-              if (currentToolId) {
-                let args: Record<string, unknown> = {};
-                try { args = JSON.parse(toolArgsBuffer); } catch { /* ignore */ }
-                diag.contentChunks += 1;
-                yield {
-                  type: 'tool_call',
-                  toolCall: {
-                    id: currentToolId,
-                    name: currentToolName,
-                    arguments: toolArgsBuffer,
-                    index: toolCallIndex,
-                  },
-                };
-                toolCallIndex++;
+              if (currentToolId || currentToolName) {
+                // stream-guard：伪 tool_use 判定（2026-12 网关抽取器事故兜底）。
+                // 伪块（name 碎片形状/不在注册清单/id 空/参数非 JSON）拦截不派发，
+                // 按原通道回灌（thinking 中撕出的碎片回 reasoning，正文撕出的回 content），
+                // 命中进观测（recordSeamHit 内立即告警）。
+                const verdict = judgeToolCall(currentToolName, currentToolId, toolArgsBuffer, registeredTools);
+                if (verdict.fake) {
+                  recordSeamHit(seamHits, verdict, (currentToolName ?? '').length, this.name);
+                  const restored = restoreAsContent(currentToolName, toolArgsBuffer);
+                  diag.contentChunks += 1;
+                  // provenance 分流：前一个非 tool_use 块是 thinking 说明碎片撕自思考链
+                  // （事故「挖洞」形态）——回 reasoning 通道，守住「thinking 绝不进 content」。
+                  // 无前块（流首即伪块）保守走 content。
+                  yield lastBlockType === 'thinking'
+                    ? { type: 'reasoning', content: restored }
+                    : { type: 'content', content: restored };
+                } else {
+                  diag.contentChunks += 1;
+                  yield {
+                    type: 'tool_call',
+                    toolCall: {
+                      id: currentToolId,
+                      name: currentToolName,
+                      arguments: toolArgsBuffer,
+                      index: toolCallIndex,
+                    },
+                  };
+                  toolCallIndex++;
+                }
                 currentToolId = '';
                 currentToolName = '';
                 toolArgsBuffer = '';
@@ -355,7 +390,13 @@ export class AnthropicProvider implements ModelProvider {
               }
             } else if (data.type === 'message_stop') {
               diag.sawEnd = true;
-              yield { type: 'done', usage: streamUsage, finishReason };
+              // stream-guard 观测：伪块命中明细挂到诊断载体（wire-dump 错误留痕拷贝）
+              if (seamHits.length > 0) diag.seamHits = seamHits;
+              // M2 归一：伪块全拦后 toolCalls 为空，stop_reason 仍可能是 tool_use——
+              // finishReason 与 toolCalls 必须自洽，零派发调用时归一 stop
+              const finalFinish =
+                finishReason === 'tool_calls' && toolCallIndex === 0 ? 'stop' : finishReason;
+              yield { type: 'done', usage: streamUsage, finishReason: finalFinish };
               return;
             }
           } catch {
@@ -681,7 +722,11 @@ export class AnthropicProvider implements ModelProvider {
   /**
    * Anthropic 响应 → OpenAI 格式
    */
-  private fromAnthropicResponse(data: Record<string, unknown>, model: string): LLMResponse {
+  private fromAnthropicResponse(
+    data: Record<string, unknown>,
+    model: string,
+    tools?: readonly unknown[],
+  ): LLMResponse {
     const contentBlocks = (data.content as Array<Record<string, unknown>>) ?? [];
     const textParts: string[] = [];
     const toolCalls: ToolCall[] = [];
@@ -699,21 +744,37 @@ export class AnthropicProvider implements ModelProvider {
       }
     }
 
+    // stream-guard chat 级守卫（m5）：与流式同判据——empty_stream fallback 与
+    // 直接 chat() 消费者不过流守卫，伪块必须在这里也拦住。
+    const seamHits: VendorSeamHit[] = [];
+    const guarded = guardChatToolCalls(
+      toolCalls as Array<{ id?: string; name: string; arguments: unknown }>,
+      registeredToolNames(tools),
+      seamHits,
+      this.name,
+      true, // Anthropic 协议 id 必填
+      (call) => JSON.stringify(call.arguments ?? {}),
+    );
+    if (seamHits.length > 0) (this as unknown as { lastChatSeamHits?: VendorSeamHit[] }).lastChatSeamHits = seamHits;
+
     const stopReason = data.stop_reason as string;
     let finishReason: LLMResponse['finishReason'] = 'stop';
     if (stopReason === 'tool_use') finishReason = 'tool_calls';
     else if (stopReason === 'max_tokens') finishReason = 'length';
 
+    // M2 归一（chat 版）：伪块全拦后零调用，finishReason 与 toolCalls 自洽
+    if (finishReason === 'tool_calls' && guarded.kept.length === 0) finishReason = 'stop';
+
     const usage = data.usage as Record<string, number> | undefined;
 
     const result: LLMResponse = {
-      content: textParts.join('') || '',
+      content: [textParts.join(''), guarded.restoredText].filter(Boolean).join(''),
       model: (data.model as string) ?? model,
       finishReason,
     };
 
-    if (toolCalls.length > 0) {
-      result.toolCalls = toolCalls;
+    if (guarded.kept.length > 0) {
+      result.toolCalls = guarded.kept as unknown as ToolCall[];
     }
 
     if (usage) {

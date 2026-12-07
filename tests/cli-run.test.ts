@@ -364,7 +364,10 @@ describe('octopi run · end-to-end with SSE mock provider', () => {
     try {
       const configPath = join(tempDir, 'octopi.json');
       writeFileSync(configPath, JSON.stringify({
-        agents: [{ id: 'runner', model: 'mock/test-model' }],
+        // tools.allow 显式放行：stream-guard 依注册清单判定伪 tool_call（无 tools
+        // 请求的 tool_call 必是网关伪块、fail-closed 拦截）；预算触顶测试需要合法
+        // 注册的 file_list 调用真正进 Loop 计数
+        agents: [{ id: 'runner', model: 'mock/test-model', tools: { allow: ['*'] } }],
         budgetPolicy: { maxToolCalls: 1, onPolicyHit: 'stop' },
         models: {
           providers: {

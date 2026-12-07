@@ -61,6 +61,12 @@ export interface LLMToolDefinition {
 /** LLM 请求 */
 export interface LLMRequest {
   messages: LLMMessage[];
+  /**
+   * 本次请求注册的工具清单。stream-guard 语义（2026-12 网关抽取器事故兜底）：
+   * 此清单是「合法工具调用」的 ground truth——响应流中 name 不在清单里的
+   * tool_call 会被判伪拦截（fail-closed：省略 tools 时任何 tool_call 都判伪），
+   * 按正文回灌，不派发执行。
+   */
   tools?: LLMToolDefinition[];
   temperature?: number;
   maxTokens?: number;
@@ -91,6 +97,12 @@ export interface LLMStreamChunk {
   type: 'content' | 'reasoning' | 'tool_call' | 'done' | 'error';
   /** content 或 reasoning 的文本载荷 */
   content?: string;
+  /**
+   * 工具调用。注意 provider 流守卫语义：name 不在 LLMRequest.tools 清单里的
+   * tool_call（供应商网关流污染形态）会被拦截改写为 content/reasoning chunk，
+   * 不会以 tool_call 形态出现；全拦截时 done.finishReason 归一为 'stop'，
+   * 与 toolCalls 自洽。
+   */
   toolCall?: {
     id?: string;
     name?: string;

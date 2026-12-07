@@ -113,6 +113,8 @@ export interface WireCallErrorInfo {
   sawEnd?: boolean;
   /** 回退链单节点预算耗尽时的预算值（毫秒）；存在即「节点只是慢」，非用户取消 */
   attemptBudgetMs?: number;
+  /** stream-guard 伪 tool_use 拦截命中明细（命中即报已发告警，此处留痕） */
+  seamHits?: import('./stream-guard.js').VendorSeamHit[];
 }
 
 /**
@@ -371,6 +373,7 @@ export function describeWireError(err: unknown): WireCallErrorInfo {
     info.firstBytesAt = diag.firstBytesAt;
     info.lastBytesAt = diag.lastBytesAt;
     info.sawEnd = diag.sawEnd;
+    if (diag.seamHits && diag.seamHits.length > 0) info.seamHits = diag.seamHits;
   }
 
   return info;

@@ -6,6 +6,42 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.10 (2026-12-08)
+
+### Stream guard: pseudo tool_call interception against gateway stream pollution
+
+Frame-level forensics (2026-12 incident) pinned the root cause outside the
+engine: xiaomimimo (token-plan-cn / api) and volcengine ark gateways run a
+tool-call extractor over the whole output stream (including thinking) and
+divert tool-call-shaped text into fake `tool_use` blocks — names taken from
+quoted text (registered `file_edit` yielded name=`edit`), thinking text
+hollowed out, prose torn into fragments. deepseek gateways are clean
+(0/15 probes + 0/5295 historical calls). This lands the engine-side defense.
+
+- **`stream-guard.ts`** (single judgment implementation, shared by all
+  provider parse paths): fake-block criteria — name not in the request's
+  registered tool list (ground truth; fail-closed with no `tools`), fragment
+  shape (newlines/braces/quotes/CJK), >64 chars (protocol cap), empty id
+  (Anthropic only; OpenAI-compat tolerates missing ids), non-JSON args
+  (skipped for half-assembled flushes). Interception never dispatches;
+  the fragment is restored as text (lossy — documented) with immediate
+  `console.warn` per hit (never silent) and `ProviderStreamDiag.seamHits`
+  for wire-dump error capture.
+- **Provenance-aware restore**: fragments torn out of `thinking` are restored
+  into the `reasoning` channel (thinking never leaks into content); prose
+  fragments restore into content.
+- **finishReason normalization**: when all tool_calls are intercepted,
+  `finishReason` collapses `tool_calls` → `stop` (stays consistent with
+  dispatched toolCalls) — stream and chat paths alike.
+- **Chat path guarded too** (`guardChatToolCalls`): `empty_stream` fallback
+  and direct `chat()` consumers can no longer bypass the guard.
+- **Concurrency-safe**: guard state is per-stream local (provider instances
+  are registry singletons shared across concurrent runs).
+- Tests: 27 cases in `tests/stream-guard.test.ts` — incident-frame replays
+  (xiaomi thinking-tear, ark fragment spray, deepseek clean control),
+  criteria units, boundary cases (64-char names, id-less calls, partial-args
+  flush, parallel streams, chat interception, observability).
+
 ## v0.138.9 (2026-12-08)
 
 ### Cognition seed quality: needle grading + latin-run recovery (OP-RECALL-3 R5)
