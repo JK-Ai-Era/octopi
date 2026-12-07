@@ -6,6 +6,55 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.3 (2026-12-07)
+
+### Recall subject gate — L0 access discipline + L2 score-landscape gate (OP-RECALL-2 P1')
+
+Production incident: subjectless utterances (instructions like "translate the
+draft to Chinese", meta remarks like "it's already running 0.138.2") used as
+the recall query produced **deterministically identical garbage injection**
+across turns — generic-sentence embeddings cluster, the same-domain corpus
+answers with a flat 0.5–0.7 band above any floor, and injection kept
+refreshing the winners' decay (self-reinforcing "recitation set"). Spec:
+`arch/recall-subject-gate.md`.
+
+- **L0 — injection is not use**: the memory injection path retrieves with
+  `updateAccess: false` — being displayed no longer bumps `access_count` /
+  `last_accessed_at`, so decay stays honest and the self-reinforcement loop
+  dies. Explicit `memory_search` still counts as use. Known lifecycle
+  implication (spec §7): injection-only memories now decay and retire
+  normally — earning promotion now requires real use.
+- **L2 — score-landscape gate**: injection retrieves set `landscapeGate`;
+  when the vector hits are **flat** (top1 − top5 < 0.1) **and** below the
+  strong-hit waterline (top1 < 0.75) the vector tier is dropped — the query
+  has no discriminative subject in this corpus. Flat ≠ irrelevant: an
+  all-relevant flat set (same-topic multi-hits at high scores) is kept via
+  the waterline. Anchor exact hits are **exempt without loss** (they stay in
+  the vector tier — never demoted into the capped tier-2 channel). Explicit
+  `memory_search` is **never gated** (better empty than noisy, one-way).
+  Keyword-only stores are out of scope (no vector landscape to judge).
+- The text-shape "subjectless" classifier was **rejected during
+  implementation** and recorded as a negative constraint: script-run
+  tokenization cannot see clause-internal subjects (it misfired on
+  declaratives — caught by the wisdom layer regression), and marker rules
+  would be the lexicon treadmill the spec forbids. Distribution beats
+  lexicon.
+- Review round (`del-e8d97d5b`): anchor exemption made lossless (was capped
+  at 2 through tier-2), `floor_pass` now bumps only on retrieves that
+  produced output on both vector paths, InMemory contract note added, and
+  sqlite-vec / exemption / anti-misfire fixtures covered. The waterline
+  constants are model-relative risk — registered as tuning knob #1 (gate
+  telemetry in P2' is the calibration data).
+- Known simplification: task-topic fallback re-query (session task as query
+  corpus) and gate telemetry land in P2' per plan.
+
+Verified: 15 new tests (landscape boundaries with float-safe edges,
+flat-garbage drop vs explicit passthrough, same-topic keep, standout
+placement, lossless anchor exemption, F3 truncation regression, second /
+Chinese-declarative anti-misfire fixtures, sqlite-vec path gate, L0 dual-
+field contract), `tests/memory` 404 green, full suite 6633 green,
+lint/build green.
+
 ## v0.138.2 (2026-12-07)
 
 ### feat(memory): recall telemetry + steward calibration task (OP-RECALL-1 P3)

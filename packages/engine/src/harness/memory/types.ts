@@ -87,6 +87,15 @@ export interface MemoryQuery {
   minImportance?: number;
   limit?: number;
   updateAccess?: boolean;
+  /**
+   * 分数地形闸（OP-RECALL-2 L2）：注入路径开启——top-K 平坦且未到强命中水位
+   * 时丢弃向量命中（锚点硬命中豁免）。显式 `memory_search` 不开启。
+   *
+   * 契约范围：只对**向量评分** store 有意义（`SqliteMemoryStore`）；纯关键词
+   * store（`InMemoryMemoryStore`）无向量地形可判，关键词命中按构造即区分性，
+   * 属不闸面（见 arch/recall-subject-gate.md §3 语义边界）。
+   */
+  landscapeGate?: boolean;
   /** 是否包含 shadow（默认 false：注入路径；search 工具为 true） */
   includeShadow?: boolean;
   /** 是否包含已软删（默认 false） */

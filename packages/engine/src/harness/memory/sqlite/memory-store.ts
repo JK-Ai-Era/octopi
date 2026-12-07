@@ -64,6 +64,7 @@ import {
   blendRank,
   qualityScore,
   resolveRetrievalKnobs,
+  shouldDropFlatLandscape,
 } from '../retrieval-rank.js';
 import { cosineSimilarity } from './vector-search.js';
 
@@ -550,11 +551,15 @@ export class SqliteMemoryStore implements MemoryStore {
       }
     }
     this.recordNearMisses(query, minSim, nearMisses);
-    this.recordFloorPass(top1);
 
     // 有相关命中则只返回这些（宁缺毋滥，不回填关键词噪声）；锚点旁路在收尾内做
     const finished = this.finishScoredVector(query, scored);
-    if (finished.length > 0) return finished;
+    if (finished.length > 0) {
+      // 与 vec 路径同口径（OP-RECALL-2 F7）：floor_pass 只记有产出的检索，
+      // 地形闸丢弃的查询不得计入「过地板」分布桶
+      this.recordFloorPass(top1);
+      return finished;
+    }
     // 地板之下零命中：默认不降级关键词，避免「向量说无关、关键词硬填」
     if (options?.allowKeywordFallback) {
       return this.structuredRetrieve(query);
@@ -698,26 +703,30 @@ export class SqliteMemoryStore implements MemoryStore {
     scored: Array<{ e: MemoryEntry; similarity: number }>,
   ): MemoryEntry[] {
     const admitCap = Math.max(0, this.anchorBypassLimit);
-    if (
-      !this.anchorBypassEnabled ||
-      !query.text?.trim() ||
-      (admitCap <= 0 && this.anchorRankBoost <= 0)
-    ) {
-      return this.sortLimitScored(scored, query);
+    const anchorScanOn = this.anchorBypassEnabled && !!query.text?.trim();
+    const hits = anchorScanOn ? this.anchorHitMap(query) : new Map<string, string[]>();
+    // L2 地形闸（OP-RECALL-2，注入路径开启）：top-K 平坦且未到强命中水位 =
+    // 查询在本语料无区分力 → 丢弃向量命中。**锚点硬命中豁免即无损**：
+    // 带硬证据的条目留在向量层，不降级 tier-2 受 admitCap 截断（spec §3）
+    const vectorTier =
+      query.landscapeGate && shouldDropFlatLandscape(scored.map((s) => s.similarity))
+        ? scored.filter((s) => hits.has(s.e.id))
+        : scored;
+    if (!anchorScanOn || (admitCap <= 0 && this.anchorRankBoost <= 0)) {
+      return this.sortLimitScored(vectorTier, query);
     }
-    const hits = this.anchorHitMap(query);
-    if (hits.size === 0) return this.sortLimitScored(scored, query);
+    if (hits.size === 0) return this.sortLimitScored(vectorTier, query);
 
     // 过地板的锚点命中：排序加成（与再准入上限解耦——limit=0 只关再准入）
-    const scoredIds = new Set(scored.map((s) => s.e.id));
+    const scoredIds = new Set(vectorTier.map((s) => s.e.id));
     const boosted =
       this.anchorRankBoost > 0
-        ? scored.map((s) =>
+        ? vectorTier.map((s) =>
             hits.has(s.e.id)
               ? { e: s.e, similarity: Math.min(1, s.similarity + this.anchorRankBoost) }
               : s,
           )
-        : scored;
+        : vectorTier;
     if (admitCap <= 0) return this.sortLimitScored(boosted, query);
 
     const admits: Array<{ e: MemoryEntry; anchorHits: number; matched: string[] }> = [];

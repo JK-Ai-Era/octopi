@@ -424,7 +424,11 @@ export class MemoryLayer extends BaseLayer {
     const entries = await this.store.retrieve({
       text: ctx.query,
       limit: this.limit,
-      updateAccess: true,
+      // 被展示 ≠ 被使用（OP-RECALL-2 L0）：注入不刷 access/decay，
+      // 否则每次注入都抬高被注入条目的质量分 → 平坦分布下次次赢 → 背诵集自强化
+      updateAccess: false,
+      // L2 地形闸（OP-RECALL-2）：平坦且非强命中的向量命中不注入；显式检索不开闸
+      landscapeGate: true,
       includeShadow: false,
       includeDeleted: false,
       minSimilarity: this.minSimilarity,

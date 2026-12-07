@@ -95,6 +95,23 @@ describe('memory_store / memory_search time fields', () => {
   });
 });
 
+describe('MemoryLayer 注入不计使用（OP-RECALL-2 L0）', () => {
+  it('注入召回走 updateAccess:false（被展示 ≠ 被使用，断 decay 自强化回路）', async () => {
+    const store = new InMemoryMemoryStore();
+    const seen: Array<Parameters<InMemoryMemoryStore['retrieve']>[0]> = [];
+    const spied = {
+      retrieve: async (q: Parameters<InMemoryMemoryStore['retrieve']>[0]) => {
+        seen.push(q);
+        return store.retrieve(q);
+      },
+    };
+    const layer = new MemoryLayer({ store: spied as never, limit: 5 });
+    await layer.assemble({ query: 'Node 24 on main', tokenBudget: 2000 } as never);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.updateAccess).toBe(false);
+  });
+});
+
 describe('MemoryLayer injects time', () => {
   it('annotates each hit with recorded (and as of when present)', async () => {
     const store = new InMemoryMemoryStore();
