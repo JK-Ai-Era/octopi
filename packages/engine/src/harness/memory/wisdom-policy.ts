@@ -25,13 +25,13 @@ export interface WisdomEvaluationConfig {
   /** strengthened 期（更钝，防单次戏剧事件翻盘） */
   strongAlpha?: number;
   strongBeta?: number;
-  /** trial→active 最少 applied */
+  /** trial→active 最少 used（assisted+contested 合计） */
   minAppliesForActive?: number;
-  /** contested 触发：窗口内 contested/applied 比例 */
+  /** contested 触发：判决失败率 contested/(assisted+contested)（R3 口径） */
   contestRate?: number;
   /** contested 触发：counterevidence 权重和 */
   counterevidenceWeight?: number;
-  /** active→strengthened：最低 applied + 低 contest */
+  /** active→strengthened：最低 used + 低 contest */
   strengthenMinApplies?: number;
   strengthenMaxContestRate?: number;
 }
@@ -139,7 +139,12 @@ export function foldOutcomeEvents(
  *
  * **只对增量生效**：`outcomes.assisted/contested` 终身累计，与水位
  * `evalAssisted/evalContested` 之差才是本轮增量。空跑 pulse 不得再拉 confidence。
- * applied=0 只影响 priority（govern），不减 confidence。
+ * used=0 只影响 priority（govern），不减 confidence。
+ *
+ * **used 口径（R3，OP-RECALL-3）**：被使用 = 判决侧证据合计（assisted+contested）。注入
+ * 即记 applied 的旧回路已废——曝光≠使用（与 Memory L0 对齐），曝光只进 wisdom_exposure。
+ * `applied` 仅作事件记账/展示（判官词表无 applied，且存量 applied 值是旧曝光回路的污染
+ * 计数，计入策略会复活富者愈富）；晋升/降级/衰减的数量门槛全部按 used 计。
  *
  * @param entry - 条目
  * @param cfg - 评估参数
@@ -153,6 +158,8 @@ export function planConfidenceUpdate(
 ): WisdomConfidenceUpdate | null {
   const c = { ...DEFAULT_WISDOM_EVALUATION, ...cfg };
   const { assisted, contested, applied } = entry.outcomes;
+  const used = assisted + contested;
+  void applied; // 仅展示/事件记账，不入策略（M2：存量 applied 是曝光污染）
   const trial = entry.status === 'trial';
   const strong = entry.status === 'strengthened';
 
@@ -176,20 +183,23 @@ export function planConfidenceUpdate(
   let reason = 'noop';
 
   const ceWeight = (entry.counterevidence ?? []).reduce((s, x) => s + (x.weight || 0), 0);
-  const contestRate = applied > 0 ? contested / applied : 0;
+  // 判决失败率（R3）：contested/(assisted+contested)——分母只计有胜负判断的结局；
+  // 旧 contested/applied 分母在「applied 只由结局环记」后失真（applied 事件稀少会虚高比率）
+  const judged = assisted + contested;
+  const contestRate = judged > 0 ? contested / judged : 0;
 
   if (status !== 'superseded' && status !== 'retired') {
-    if (ceWeight >= c.counterevidenceWeight || (applied >= 3 && contestRate >= c.contestRate && contested >= 2)) {
+    if (ceWeight >= c.counterevidenceWeight || (used >= 3 && contestRate >= c.contestRate && contested >= 2)) {
       if (status !== 'contested') {
         status = 'contested';
         reason = 'contest_threshold';
       }
-    } else if (status === 'trial' && applied >= c.minAppliesForActive && assisted > contested) {
+    } else if (status === 'trial' && used >= c.minAppliesForActive && assisted > contested) {
       status = 'active';
       reason = 'trial_to_active';
     } else if (
       (status === 'active' || status === 'strengthened') &&
-      applied >= c.strengthenMinApplies &&
+      used >= c.strengthenMinApplies &&
       contestRate <= c.strengthenMaxContestRate &&
       assisted > contested
     ) {
@@ -245,11 +255,14 @@ export function planWisdomGovern(
   const plan: WisdomGoverPlanItem[] = [];
   const alive = entries.filter((e) => e.status !== 'retired' && e.status !== 'superseded');
 
-  // 零应用衰减（保护 strengthened / factory 不轻易退休，但仍降 priority）
+  // 零应用衰减（保护 strengthened / factory 不轻易退休，但仍降 priority）；
+  // used 口径（R3/M2）：判决侧 assisted+contested 合计为 0 才算零应用——曝光不算使用，
+  // 存量 applied（旧曝光污染）不计入；idle 锚在最后一次结局证据
   for (const e of alive) {
-    const last = e.outcomes.lastAppliedAt ?? e.updatedAt;
+    const used = e.outcomes.assisted + e.outcomes.contested;
+    const last = e.outcomes.lastOutcomeAt ?? e.outcomes.lastAppliedAt ?? e.updatedAt;
     const idle = now - last;
-    if (idle >= c.zeroApplyIdleMs && e.outcomes.applied === 0) {
+    if (idle >= c.zeroApplyIdleMs && used === 0) {
       const next = Math.max(c.priorityFloor, e.priority - c.priorityDecayStep);
       if (next < e.priority) {
         plan.push({
@@ -284,13 +297,16 @@ export function planWisdomGovern(
 }
 
 /**
- * utility = confidence × (0.5 + 0.5·normalizedApplies) × (priority/100)
+ * utility = confidence × (0.5 + 0.5·normalizedAssists) × (priority/100)
+ *
+ * 价值口径（R3 + n3）：只计**成功使用**（assisted）——反复被判错（contested）的条目
+ * 不得在容量淘汰排序里顶着高 used 压过新条目；applied 仅展示（存量值是曝光污染）。
  *
  * @param e - 条目
  * @returns 淘汰排序分
  */
 export function wisdomUtility(e: WisdomEntry): number {
-  const applies = Math.min(1, e.outcomes.applied / 20);
+  const applies = Math.min(1, e.outcomes.assisted / 20);
   return e.confidence * (0.5 + 0.5 * applies) * (e.priority / 100);
 }
 

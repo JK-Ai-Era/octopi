@@ -135,7 +135,7 @@ Design invariants:
 | `KnowledgeLayer` | `KnowledgeCatalogProvider` → Tier 0 catalog formatting | Content retrieval / embedding (Knowledge service) |
 | `MemoryLayer` | `retrieve({text, limit, minSimilarity})` + confidence inject filter (shadow/deleted excluded) | Tuning decay policy (curve in `memory/decay-policy.ts`, executed by govern) |
 | `CognitionLayer` | `spreadingActivate` + dual-mode recall rendered as concept cards (`name（kind）：description`) and strong relation lines (`A —[rel]→ B (gloss)`); term-triggered definition cards + 1–2 hop blast-radius neighborhood; weak edges contribute membership only (no "related: …" fold line); gloss/name single-lined; line-atomic packing truncation (whole lines only, connected-subgraph groups dropped by activation, in-band "已省略 N 个概念 / M 条关系" note); semantic seeds opt-in (`semanticSeedCount`, default 0 = off, awaiting OP-9R) | Co-occurrence promotion, fake-causal writes (cognition-gates) |
-| `WisdomLayer` | Small core + scenario match + trial rotation (`trialMaxItems` / `includeTrial`) + maxim layout; `onInjected` → `touchApplied` books S1 applied (core/scenario picks only, never trial) | embedding/llm matching (later) |
+| `WisdomLayer` | Small core (factory stances) + scenario match + trial rotation (`trialMaxItems` / `includeTrial`, weak-match ride + exposure-asc) + maxim layout; usage (`used`) is booked by the outcome loop only — injection never books applied (exposure ≠ use, OP-RECALL-3 R3) | embedding/llm matching (later) |
 | `createDefaultLayers` | Registers only layers whose dependencies exist | Auto-discovery |
 
 When upgrading any layer later: **replace only the `assemble` implementation or the class; do not change the contract.**

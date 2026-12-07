@@ -57,7 +57,6 @@ describe('装配面 query 新鲜度契约', () => {
         texts.push(q.text);
         return [] as WisdomInjectPick[];
       },
-      touchApplied: async () => {},
     } as unknown as WisdomStore;
     return { store, texts };
   }

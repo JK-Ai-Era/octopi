@@ -31,6 +31,8 @@ export class InMemoryWisdomStore implements WisdomStore {
   private entries = new Map<string, WisdomEntry>();
   private windows = new Map<string, WisdomAttributionWindow>();
   private seq = 0;
+  /** per-entry 曝光计数（R4 轮转排序源；测试可直接填） */
+  readonly exposure = new Map<string, number>();
 
   async admit(
     input: AdmitWisdomInput,
@@ -105,6 +107,7 @@ export class InMemoryWisdomStore implements WisdomStore {
       scenarioMaxItems: query.scenarioMaxItems,
       trialMaxItems: query.trialMaxItems,
       includeTrial: query.includeTrial,
+      exposure: this.exposure,
     });
   }
 
@@ -173,23 +176,6 @@ export class InMemoryWisdomStore implements WisdomStore {
         next = { ...next, counterevidence: ce };
       }
       await this.update(id, next);
-    }
-  }
-
-  async touchApplied(ids: string[]): Promise<void> {
-    const now = Date.now();
-    for (const id of ids) {
-      const cur = this.entries.get(id);
-      if (!cur) continue;
-      this.entries.set(id, {
-        ...cur,
-        outcomes: {
-          ...cur.outcomes,
-          applied: cur.outcomes.applied + 1,
-          lastAppliedAt: now,
-        },
-        updatedAt: now,
-      });
     }
   }
 

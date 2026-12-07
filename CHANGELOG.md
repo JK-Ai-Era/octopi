@@ -6,6 +6,54 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.8 (2026-12-07)
+
+### Wisdom pick semantics: core admission, exposure ≠ use, live trial rotation (OP-RECALL-3 R2–R4)
+
+The user-facing complaint ("the wisdom block injects almost all useless
+content") traced to three mechanisms, fixed here together with a design hole
+the fix uncovered.
+
+- **R2 core admission tightened**: core = `factory` origin only. The old
+  "strengthened / ≥2 problemTypes ⇒ always-on core" clause let scenario-bound
+  stances (each declaring its own 不适用 bounds) hard-inject every turn
+  regardless of the task. Scenario-bucket entry is now the on-demand path;
+  core also respects anti-scenario exclusion. (A "strengthened && no
+  scenario binding = universal" branch was removed as unreachable — the admit
+  gate rejects empty problemTypes for every entry.)
+- **R3 exposure ≠ use** (aligned with Memory L0): `WisdomStore.touchApplied`
+  and the `WisdomLayer.onInjected` option are **removed** (API change) —
+  injection no longer books `applied`. The old loop let always-on core
+  entries accumulate 1200+ fake "uses" that fed `wisdomUtility`'s
+  rich-get-richer. Policy now reads **`used = assisted + contested`**
+  (judge-side evidence only; the judge vocabulary has no `applied` verdict,
+  and historical `applied` values are exposure pollution — excluded from
+  every threshold, no data migration needed). `contestRate` = judged failure
+  rate `contested/(assisted+contested)`. Zero-apply decay anchors on
+  `lastOutcomeAt`. `wisdomUtility` counts successful use (`assisted`) only —
+  repeatedly-failed entries no longer outrank fresh ones in capacity eviction.
+- **R4 trial rotation revived**: the rotation queue was static (sort key
+  `applied asc` never moved). Now: **weak-match ride** (rotation pool requires
+  `match > 0` — fully unrelated turns carry zero signal and pure noise),
+  **exposure-asc ordering** (`wisdom_exposure` selection counter; counts every
+  pick incl. budget-truncated ones so the queue cannot jam at a permanently
+  truncated head), `trialMaxItems` default 2→1.
+- Tests: new distinguishing fixtures that fail under the old semantics
+  (assisted-only promotion, judged-rate denominator, legacy-applied zero-apply,
+  utility value counting, full-truncation queue progression) plus rewritten
+  rotation/admission cases. Public layer contracts updated in both languages.
+- Open points recorded in the spec: sleeping strengthened entries retain
+  their retirement exemptions while now being on-demand (capacity pressure —
+  needs its own governance design); `contested_repair` was already
+  unreachable (contested entries are never injected) — both tracked, not
+  silently accepted.
+
+Verified: 6694 passed / 9 skipped, lint + typecheck + build green.
+Independent review (del-bd863d7a) findings resolved: M1 unreachable branch,
+M2 judged-only usage, M3 truncation-proof rotation; m1 anti-respecting core,
+m2 stale docs/comments (incl. bilingual contracts), m3 distinguishing tests,
+m5 this version bump + entry; n1–n3 cleaned.
+
 ## v0.138.7 (2026-12-07)
 
 ### Snapshot query freshness contract (OP-RECALL-3 R1)

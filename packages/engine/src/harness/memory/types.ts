@@ -352,7 +352,7 @@ export interface WisdomInjectQuery {
   coreMaxItems?: number;
   /** 场景条数硬顶 */
   scenarioMaxItems?: number;
-  /** trial 轮转试用名额硬顶（默认 2——保证 trial 有机会积累 applied 以晋升；0 关闭轮转） */
+  /** trial 轮转试用名额硬顶（缺省 1——弱相关搭车：match>0 才轮转 + exposure 升序，R4；0 关闭轮转） */
   trialMaxItems?: number;
   /** 是否包含 trial（默认 true——trial 的意义就是被试用；显式 false 只注入已站稳条目） */
   includeTrial?: boolean;
@@ -362,7 +362,7 @@ export interface WisdomInjectPick {
   entry: WisdomEntry;
   /** core = 常备小核心；scenario = 本轮匹配；trial = 轮转试用名额 */
   bucket: 'core' | 'scenario' | 'trial';
-  /** 场景匹配分（core 为 1；trial 轮转为场景分，可为 0） */
+  /** 场景匹配分（core 为 1；trial 轮转为弱相关场景分 >0——R4 match>0 搭车） */
   score: number;
 }
 
@@ -438,8 +438,6 @@ export interface WisdomStore {
   softRetire(id: string, meta: { by: string; reason: WisdomRetireReason | string }): Promise<void>;
   /** 弱归因结局入账（含 confidence/状态迁移）；config 缺省用默认评估参数 */
   recordOutcomes(events: WisdomOutcomeEvent[], config?: WisdomEvaluationConfig): Promise<void>;
-  /** 注入命中轻量入账（S1 applied）；不跑 confidence 规划 */
-  touchApplied(ids: string[]): Promise<void>;
   /** 归因窗口：run 收尾记账；返回窗口 id */
   recordAttributionWindow(input: WisdomAttributionWindowInput): Promise<string>;
   /** 未判决窗口（判官取件；createdAt 升序；缺省上限 500，两实现一致） */

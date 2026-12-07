@@ -128,20 +128,20 @@ describe('WisdomLayer 遥测口径', () => {
     expect(bumpMap(bumps).has('wisdom.partial')).toBe(false);
     expect(exposure).toEqual([['w1', 'w2', 'w3', 'w4']]);
 
-    // 预算截断（两件套几何：tokenBudget 75 → w1 完整、w4 半截上屏）：
-    // 完整留文只算 w1；但 w4 半截**上屏**——exposure 计 w4（防 R4 半截反复上屏陷阱），
-    // partial=1，dropped=1（未完整留文）
+    // 预算截断（三件套几何：tokenBudget 75 → w1 完整、w4 半截上屏、w5 全截）：
+    // 完整留文只算 w1；exposure 按**挑选**计全员（M3：全截的 w5 也计——否则
+    // 「被截断→计数不涨→永远排头」卡死队列）；partial=1，dropped=2
     const { bumps: b2, exposure: e2, sink: s2 } = mkSink();
     const truncatedLayer = new WisdomLayer({
-      select: async () => [mk('w1', '一', 'core'), mk('w4', '四', 'trial')],
+      select: async () => [mk('w1', '一', 'core'), mk('w4', '四', 'trial'), mk('w5', '五', 'trial')],
       telemetry: s2,
     });
     await truncatedLayer.assemble(ctxOf({ tokenBudget: 75, systemBudget: 50 }));
     expect(bumpMap(b2).get('wisdom.kept_core')).toBe(1);
     expect(bumpMap(b2).has('wisdom.kept_trial')).toBe(false);
     expect(bumpMap(b2).get('wisdom.partial')).toBe(1);
-    expect(bumpMap(b2).get('wisdom.dropped')).toBe(1);
-    expect(e2).toEqual([['w1', 'w4']]);
+    expect(bumpMap(b2).get('wisdom.dropped')).toBe(2);
+    expect(e2).toEqual([['w1', 'w4', 'w5']]);
   });
 
   it('全截（首条 statement 就放不下）：kept_* 全缺，exposure/partial 记上屏半截', async () => {
@@ -234,7 +234,6 @@ describe('createDefaultLayers 接线哨兵（评审 m6）', () => {
     const { bumps, exposure, sink } = mkSink();
     const fakeWisdomStore = {
       selectForInjection: async () => [mk('w1', '一', 'core')],
-      touchApplied: async () => {},
     };
     const fakeGraph = {
       supportsSemanticSeeds: false,

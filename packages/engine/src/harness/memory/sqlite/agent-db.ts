@@ -427,7 +427,8 @@ export class AgentDatabase {
         PRIMARY KEY (layer, key)
       );
 
-      -- ── wisdom per-entry 曝光计数（R4 trial 轮转数据源；曝光≠使用，applied 归结局环）──
+      -- ── wisdom per-entry 挑选计数（R4 trial 轮转数据源；曝光≠使用，applied 归结局环；
+      --     挑选即计含被截断者——轮转推进不依赖完整上屏，防队首卡死）──
       CREATE TABLE IF NOT EXISTS wisdom_exposure (
         entry_id        TEXT PRIMARY KEY,
         exposed_count   INTEGER NOT NULL DEFAULT 0,
@@ -564,10 +565,11 @@ export class AgentDatabase {
   }
 
   /**
-   * per-entry 曝光计数（R4 trial 轮转数据源）。曝光≠使用：applied 归结局环
-   * （recordOutcomes），本表只记「被展示」（半截上屏也计，防 R4 半截条目反复上屏）。
+   * per-entry 挑选计数（R4 trial 轮转数据源）。曝光≠使用：applied/used 归结局环
+   * （recordOutcomes），本表只记「被挑选注入」（含被预算截断者——轮转推进不依赖完整
+   * 上屏，防「被截断→计数不涨→永远排头」队首卡死）。
    *
-   * @param entryIds - 本轮上屏的 wisdom 条目 id（含半截上屏）
+   * @param entryIds - 本轮 picks 的 wisdom 条目 id（含被截断）
    */
   recordInjectExposure(entryIds: readonly string[]): void {
     if (!entryIds.length) return;

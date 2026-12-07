@@ -715,20 +715,16 @@ export class WisdomLayer extends BaseLayer {
   private readonly select: (
     query: string,
   ) => Promise<import('../memory/types.js').WisdomInjectPick[]>;
-  private readonly onInjected?: (ids: string[]) => void | Promise<void>;
   private readonly telemetry?: LayerInjectTelemetry;
 
   constructor(options: {
     select: (query: string) => Promise<import('../memory/types.js').WisdomInjectPick[]>;
-    /** S1 applied 入账（注入命中） */
-    onInjected?: (ids: string[]) => void | Promise<void>;
     /** 注入遥测（OP-RECALL-3 R6，可选；缺省不计数） */
     telemetry?: LayerInjectTelemetry;
     order?: number;
   }) {
     super('wisdom', { order: options.order, placement: 'snapshot' });
     this.select = options.select;
-    this.onInjected = options.onInjected;
     this.telemetry = guardTelemetry(options.telemetry);
   }
 
@@ -749,22 +745,15 @@ export class WisdomLayer extends BaseLayer {
     const text = `# 思维框架\n\n${body}`;
     const { text: truncated, dropped } = this.truncateToBudget(text, ctx.tokenBudget);
     // S1：只对实际留在文本里的条目报 sources——truncate 粗滤会裁掉尾部条目，被裁掉的不入账。
-    // applied 只记 core/scenario 命中：trial 轮转是保底曝光（bucket='trial'），入账 applied 会
-    // 稀释 contestRate、废掉 zero-apply 淘汰、抬高 utility——曝光与「被使用」是两件事。
-    // sources 仍含 trial（归因窗口需要真实注入清单，判官才能裁 assisted）。
+    // applied 只由结局环记（R3：曝光≠使用，与 Memory L0 对齐——注入即记 applied 曾把
+    // 常驻 core 条目刷成 1200+ 的「使用」并喂 utility 富者愈富）；sources 含 trial
+    //（归因窗口需要真实注入清单，判官才能裁 assisted/contested）。
     const kept = picks.filter((p) => truncated.includes(p.entry.statement));
-    const appliedIds = kept.filter((p) => p.bucket !== 'trial').map((p) => p.entry.id);
-    if (this.onInjected && appliedIds.length) {
-      try {
-        await this.onInjected(appliedIds);
-      } catch {
-        // 入账失败不拖垮装配；结局环可由 evaluate 兜
-      }
-    }
-    // R6 遥测口径（评审 m2 修正）：
-    // - kept_* 按桶记**完整留文**（与 sources/applied 同口径：statement 全文在文本里）；
-    // - exposure 按**上屏**记（bullet 标记 `[id]` 出现即计，半截上屏也算——R4 轮转按
-    //   exposure asc，半截不计会形成「半截条目反复上屏」陷阱）；
+    // R6 遥测口径（评审 m2 + M3 修正）：
+    // - kept_* 按桶记**完整留文**（与 sources 同口径：statement 全文在文本里）；
+    // - exposure 按**挑选**记（picks 全员，含被预算截断者——轮转推进信号按占用名额计，
+    //   否则「被截断→exposure 不涨→永远排头」卡死队列）；「模型实际所见」由
+    //   kept_* 与 partial 分账；
     // - partial = 半截上屏未完整留文的条数；dropped = 未完整留文的条数（picks − kept，含 partial）；
     // - dropped/partial 计数不取 LayerContent.dropped 的展示串。
     if (telemetry) {
@@ -775,7 +764,7 @@ export class WisdomLayer extends BaseLayer {
           if (n) telemetry.bumpInjectStat('wisdom', `kept_${bucket}`, n);
         }
       }
-      if (shown.length) telemetry.recordInjectExposure(shown.map((p) => p.entry.id));
+      if (picks.length) telemetry.recordInjectExposure(picks.map((p) => p.entry.id));
       const keptIds = new Set(kept.map((p) => p.entry.id));
       const partial = shown.filter((p) => !keptIds.has(p.entry.id)).length;
       if (partial) telemetry.bumpInjectStat('wisdom', 'partial', partial);
@@ -804,7 +793,7 @@ export interface CreateDefaultLayersOptions {
   wisdomStore?: import('../memory/types.js').WisdomStore;
   wisdomCoreMaxItems?: number;
   wisdomScenarioMaxItems?: number;
-  /** trial 轮转试用名额（wisdom.injection.trialMaxItems；缺省 2——保底曝光打破晋升死锁；0 关闭） */
+  /** trial 轮转试用名额（wisdom.injection.trialMaxItems；缺省 1——弱相关搭车：match>0 才轮转 + exposure 升序，R4；0 关闭） */
   wisdomTrialMaxItems?: number;
   /** trial 可见性（wisdom.injection.trialVisible；缺省 true——trial 的意义就是被试用） */
   wisdomIncludeTrial?: boolean;
@@ -841,7 +830,6 @@ export function createDefaultLayers(options: CreateDefaultLayersOptions): Contex
           });
           return picks;
         },
-        onInjected: (ids) => store.touchApplied(ids),
         telemetry: options.injectTelemetry,
       }),
     );

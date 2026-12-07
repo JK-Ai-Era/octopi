@@ -276,16 +276,6 @@ describe('InMemoryWisdomStore admit / supersede', () => {
     e = (await store.get(id))!;
     expect(e.confidence).toBeCloseTo(confContested, 6);
   });
-
-  it('touchApplied 只加 applied，不动 confidence', async () => {
-    const store = new InMemoryWisdomStore();
-    const r = await store.admit(sampleInput());
-    const before = (await store.get(r.id!))!;
-    await store.touchApplied([r.id!]);
-    const after = (await store.get(r.id!))!;
-    expect(after.outcomes.applied).toBe(before.outcomes.applied + 1);
-    expect(after.confidence).toBe(before.confidence);
-  });
 });
 
 describe('pickForInjection', () => {
@@ -308,7 +298,7 @@ describe('pickForInjection', () => {
     };
   }
 
-  it('场景匹配进 scenario 桶；factory/strengthened 进 core', () => {
+  it('场景匹配进 scenario 桶；factory 进 core（R2）', () => {
     const core = entry({ id: 'c1', origin: 'factory', status: 'active', scenario: { problemTypes: ['通用'] } });
     const scen = entry({ id: 's1', status: 'active' });
     const picks = pickForInjection([core, scen], '验证型宣称 需要证据');
@@ -329,22 +319,39 @@ describe('pickForInjection', () => {
     expect(picks.some((p) => p.entry.id === 'x1')).toBe(false);
   });
 
-  it('trial 不进 core；无场景命中由 trial 轮转桶保底曝光（打破 applied 晋升死锁）', () => {
+  it('trial 不进 core；弱相关搭车进轮转桶（match>0，R4），全无关不注入', () => {
     // trial 即便 problemTypes >= 2 也不得进 core
     const trial = entry({
       id: 't1',
       status: 'trial',
       scenario: { problemTypes: ['验证型宣称', '范围裁剪'] },
     });
-    // 无场景匹配也进 trial 轮转桶（trialMaxItems 缺省 2）——没有保底曝光 trial 永远攒不够 applied 晋升
-    const unmatched = pickForInjection([trial], '今天天气不错');
-    const up = unmatched.find((p) => p.entry.id === 't1');
-    expect(up?.bucket).toBe('trial');
-
+    // 全无关（无 bigram 重叠）→ 不轮转：无关轮次的曝光零信号纯噪声（宁缺勿噪）
+    expect(pickForInjection([trial], '今天天气不错')).toEqual([]);
+    // 弱相关（bigram「范围」重叠，非全字面）→ 轮转桶搭车
+    const weak = pickForInjection([trial], '这个范围太大了');
+    expect(weak.find((p) => p.entry.id === 't1')?.bucket).toBe('trial');
+    // 全字面命中 → scenario 桶（按匹配分排名，不占轮转名额）
     const matched = pickForInjection([trial], '这是验证型宣称的处理');
     const tp = matched.find((p) => p.entry.id === 't1');
     expect(tp?.bucket).toBe('scenario');
     expect(tp!.score).toBeGreaterThan(0);
+  });
+
+  it('trial 轮转按 exposure 升序（least-exposed first），缺省名额 1', () => {
+    const t1 = entry({ id: 't1', status: 'trial', scenario: { problemTypes: ['范围裁剪'] }, createdAt: 1 });
+    const t2 = entry({ id: 't2', status: 'trial', scenario: { problemTypes: ['范围裁剪'] }, createdAt: 2 });
+    // exposure: t1 已曝光 5 次、t2 未曝光 → t2 先出（打破旧「applied 升序死队列」）
+    const picks = pickForInjection([t1, t2], '范围太大了', {
+      exposure: new Map([
+        ['t1', 5],
+        ['t2', 0],
+      ]),
+    });
+    expect(picks.map((p) => p.entry.id)).toEqual(['t2']);
+    // 无 exposure 数据退回 createdAt 旧序（t1 先出）
+    const fallback = pickForInjection([t1, t2], '范围太大了');
+    expect(fallback.map((p) => p.entry.id)).toEqual(['t1']);
   });
 
   it('includeTrial:false 只注入已站稳条目', () => {
@@ -357,17 +364,20 @@ describe('pickForInjection', () => {
     expect(picks.some((p) => p.entry.id === 'a1')).toBe(true);
   });
 
-  it('isCoreEligible 状态枚举：trial 永不 core，其余按宽覆盖资格', () => {
+  it('isCoreEligible 准入（R2 收紧）：core = factory 起源（其余按需命中）', () => {
     const twoTypes = { problemTypes: ['a', 'b'] };
     const oneType = { problemTypes: ['a'] };
     // trial 无论形状/出身都不进 core
     expect(isCoreEligible(entry({ status: 'trial', origin: 'factory', scenario: twoTypes }))).toBe(false);
     expect(isCoreEligible(entry({ status: 'trial', scenario: oneType }))).toBe(false);
-    // factory / strengthened / 多 problemTypes 宽覆盖
+    // factory = 显式跨任务范式 → core
     expect(isCoreEligible(entry({ status: 'active', origin: 'factory', scenario: oneType }))).toBe(true);
-    expect(isCoreEligible(entry({ status: 'strengthened', scenario: oneType }))).toBe(true);
-    expect(isCoreEligible(entry({ status: 'active', scenario: twoTypes }))).toBe(true);
-    // active 单场景不算宽覆盖
+    // 其余一律不进 core（按需命中；旧「strengthened / 多 problemTypes 宽覆盖」已废）。
+    // 注：「strengthened 且零绑定」形状被 admit 门（empty_problem_types）排除在生产之外，
+    // universal 分支已收束（评审 M1）——strengthened 也走 scenario 桶。
+    expect(isCoreEligible(entry({ status: 'strengthened', scenario: oneType }))).toBe(false);
+    expect(isCoreEligible(entry({ status: 'strengthened', scenario: twoTypes }))).toBe(false);
+    expect(isCoreEligible(entry({ status: 'active', scenario: twoTypes }))).toBe(false);
     expect(isCoreEligible(entry({ status: 'active', scenario: oneType }))).toBe(false);
   });
 
@@ -383,12 +393,16 @@ describe('pickForInjection', () => {
     expect(pickForInjection([active], '他提出了一个宣称').some((p) => p.entry.id === 'a1')).toBe(true);
   });
 
-  it('trial 轮转：低 applied 优先、旧者先出、跨桶去重、名额硬顶', () => {
-    const t1 = entry({ id: 't1', status: 'trial', createdAt: 1, outcomes: { applied: 3, cited: 0, assisted: 0, contested: 0 } });
-    const t2 = entry({ id: 't2', status: 'trial', createdAt: 2, outcomes: { applied: 0, cited: 0, assisted: 0, contested: 0 } });
-    const t3 = entry({ id: 't3', status: 'trial', createdAt: 3, outcomes: { applied: 0, cited: 0, assisted: 0, contested: 0 } });
-    // 名额 2：applied=0 的 t2/t3 先于 applied=3 的 t1；同 applied 旧者（t2）先出
-    const picks = pickForInjection([t1, t2, t3], '今天天气不错', { trialMaxItems: 2 });
+  it('trial 轮转：exposure 升序、旧者先出、跨桶去重、名额硬顶', () => {
+    const t1 = entry({ id: 't1', status: 'trial', createdAt: 1, scenario: { problemTypes: ['验证型宣称'] } });
+    const t2 = entry({ id: 't2', status: 'trial', createdAt: 2, scenario: { problemTypes: ['验证型宣称'] } });
+    const t3 = entry({ id: 't3', status: 'trial', createdAt: 3, scenario: { problemTypes: ['验证型宣称'] } });
+    // 名额 2：exposure=0 的 t2/t3 先于 exposure=3 的 t1；同 exposure 旧者（t2）先出；
+    // query 共享 bigram「宣称」（弱相关搭车，match>0 才轮转）
+    const picks = pickForInjection([t1, t2, t3], '他提出了一个宣称', {
+      trialMaxItems: 2,
+      exposure: new Map([['t1', 3]]),
+    });
     const trialPicks = picks.filter((p) => p.bucket === 'trial').map((p) => p.entry.id);
     expect(trialPicks).toEqual(['t2', 't3']);
     // 跨桶去重：已进 scenario 的 trial 不再占轮转名额
@@ -398,9 +412,9 @@ describe('pickForInjection', () => {
     const ids = scenPicks.map((p) => p.entry.id);
     expect(new Set(ids).size).toBe(ids.length);
     // trialMaxItems:0 关闭轮转；includeTrial:false 连轮转也不给
-    expect(pickForInjection([t2], '今天天气不错', { trialMaxItems: 0 })).toEqual([]);
+    expect(pickForInjection([t2], '他提出了一个宣称', { trialMaxItems: 0 })).toEqual([]);
     expect(
-      pickForInjection([t2], '今天天气不错', { includeTrial: false }),
+      pickForInjection([t2], '他提出了一个宣称', { includeTrial: false }),
     ).toEqual([]);
   });
 
@@ -788,19 +802,56 @@ describe('planWisdomGovern / utility', () => {
     expect(wisdomUtility(a)).toBeGreaterThan(wisdomUtility(b));
   });
 
-  it('planConfidenceUpdate trial→active 需 enough applies', () => {
+  it('planConfidenceUpdate trial→active 需 enough used（judged-only，M2 口径可区分）', () => {
+    // used = assisted+contested = 2 < minAppliesForActive(3) → 不晋升
     const e = fullEntry({
       status: 'trial',
       confidence: 0.5,
-      outcomes: { applied: 2, cited: 0, assisted: 2, contested: 0 },
+      outcomes: { applied: 1, cited: 0, assisted: 1, contested: 0 },
     });
     expect(planConfidenceUpdate(e)?.status ?? e.status).toBe('trial');
+    // applied=0 但 judged used=3 → 晋升（旧口径 applied 门槛下这是 trial——区分新旧）
     const e2 = fullEntry({
       status: 'trial',
       confidence: 0.5,
-      outcomes: { applied: 3, cited: 0, assisted: 3, contested: 0 },
+      outcomes: { applied: 0, cited: 0, assisted: 3, contested: 0 },
     });
     expect(planConfidenceUpdate(e2)?.status).toBe('active');
+  });
+
+  it('contested 触发按判决失败率分母（assisted+contested，M2 口径可区分）', () => {
+    // applied=0：旧分母 contested/applied=0（guard）不触发；新分母 3/(2+3)=0.6 触发
+    const e = fullEntry({
+      status: 'active',
+      confidence: 0.6,
+      outcomes: { applied: 0, cited: 0, assisted: 2, contested: 3 },
+    });
+    expect(planConfidenceUpdate(e)?.status).toBe('contested');
+  });
+
+  it('zero-apply 衰减按 judged used（存量 applied 曝光污染不豁免，M2）', () => {
+    // applied=100 是旧曝光回路污染：旧口径永不衰减；新口径 used=0 → 30 天 idle 即衰减
+    const e = fullEntry({
+      status: 'active',
+      priority: 60,
+      outcomes: {
+        applied: 100,
+        cited: 0,
+        assisted: 0,
+        contested: 0,
+        lastAppliedAt: 1,
+        lastOutcomeAt: 1,
+      },
+      updatedAt: 1,
+    });
+    const plan = planWisdomGovern([e], {}, 40 * 24 * 3600_000);
+    expect(plan.some((p) => p.id === e.id && p.action === 'decay_priority')).toBe(true);
+  });
+
+  it('utility 只计成功使用（assisted）——判错条目不得压过新条目（n3）', () => {
+    const failed = fullEntry({ confidence: 0.9, priority: 80, outcomes: { applied: 100, cited: 0, assisted: 0, contested: 5 } });
+    const fresh = fullEntry({ confidence: 0.9, priority: 80, outcomes: { applied: 0, cited: 0, assisted: 5, contested: 0 } });
+    expect(wisdomUtility(fresh)).toBeGreaterThan(wisdomUtility(failed));
   });
 
   it('planConfidenceUpdate 只吃水位增量，重复调用幂等', () => {

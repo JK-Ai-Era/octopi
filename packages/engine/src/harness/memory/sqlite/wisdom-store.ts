@@ -176,11 +176,16 @@ export class SqliteWisdomStore implements WisdomStore {
       )
       .all() as unknown as WisdomRow[];
     const entries = rows.map((r) => this.rowToEntry(r));
+    // R4 轮转排序源：per-entry 挑选计数（wisdom_exposure；读失败由 agent-db 的
+    // readFailed 标记承载可见性（诊断面），轮转按 0 退回 createdAt 旧序——宁可退化不阻塞注入）
+    const exposureRows = this.db.wisdomExposureCounts().counts;
+    const exposure = new Map(exposureRows.map((r) => [r.entryId, r.exposedCount]));
     return pickForInjection(entries, query.text ?? '', {
       coreMaxItems: query.coreMaxItems,
       scenarioMaxItems: query.scenarioMaxItems,
       trialMaxItems: query.trialMaxItems,
       includeTrial: query.includeTrial,
+      exposure,
     });
   }
 
@@ -292,23 +297,6 @@ export class SqliteWisdomStore implements WisdomStore {
         next = { ...next, counterevidence: ce };
       }
       await this.update(id, next);
-    }
-  }
-
-  async touchApplied(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
-    const now = Date.now();
-    for (const id of ids) {
-      const cur = this.getSync(id);
-      if (!cur) continue;
-      const outcomes: WisdomOutcomes = {
-        ...cur.outcomes,
-        applied: cur.outcomes.applied + 1,
-        lastAppliedAt: now,
-      };
-      this.db.raw
-        .prepare(`UPDATE wisdom SET outcomes_json = ?, updated_at = ? WHERE id = ?`)
-        .run(JSON.stringify(outcomes), now, id);
     }
   }
 

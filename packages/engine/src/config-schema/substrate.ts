@@ -314,7 +314,7 @@ export const WisdomConfigSchema = z.object({
     .object({
       coreMaxItems: z.number().int().positive().max(32).optional(),
       scenarioMaxItems: z.number().int().positive().max(32).optional(),
-      // 0 = 关闭 trial 轮转试用名额（缺省 2）
+      // 0 = 关闭 trial 轮转试用名额（缺省 1——弱相关搭车轮转，R4）
       trialMaxItems: z.number().int().min(0).max(32).optional(),
       trialVisible: z.boolean().optional(),
     })

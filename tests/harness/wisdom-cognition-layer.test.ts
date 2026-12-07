@@ -261,7 +261,7 @@ describe('Wisdom/Cognition 层接入默认 Assembler', () => {
     expect(ids).not.toContain('cognition');
   });
 
-  it('蒸馏出生的 trial 场景命中注入并记 applied；无命中走 trial 轮转保底曝光', async () => {
+  it('蒸馏出生的 trial 场景命中注入（不记 applied——曝光≠使用，R3）；无命中不注入（R4 宁缺勿噪）', async () => {
     const wisdomStore = new InMemoryWisdomStore();
     const admitted = await wisdomStore.admit({
       statement: '蒸馏出的范式必须能被试用，否则永远无法挣得信任',
@@ -277,7 +277,8 @@ describe('Wisdom/Cognition 层接入默认 Assembler', () => {
 
     const asm = createDefaultSystemPromptAssembler({ wisdomStore });
 
-    // 场景匹配命中：注入 turn 快照并记 applied
+    // 场景匹配命中：注入 turn 快照；applied 仍为 0（注入即记的旧回路已废，曝光走
+    // wisdom_exposure 遥测；applied/used 只由结局环 recordOutcomes 记）
     const hit = await asm.assemble({
       sessionId: 's',
       messages: [userMsg('这是验证型宣称的处理')],
@@ -285,21 +286,18 @@ describe('Wisdom/Cognition 层接入默认 Assembler', () => {
       contextWindow: 32000,
     });
     expect(hit.runtimeSnapshot ?? '').toContain('蒸馏出的范式必须能被试用');
-    expect((await wisdomStore.get(admitted.id!))?.outcomes.applied).toBe(1);
+    expect((await wisdomStore.get(admitted.id!))?.outcomes.applied).toBe(0);
 
-    // 无场景命中：trial 进不了 core，但由 trial 轮转桶保底曝光（打破晋升死锁）——
-    // 轮转注入带 [试用] 标记，且不计 applied（applied 语义=场景命中被使用；
-    // 曝光入账会稀释 contestRate、废掉 zero-apply 淘汰）
+    // 无场景命中：trial 进不了 core，弱相关搭车也无（match=0）→ 整层不注入
+    //（R4：完全无关轮次的曝光零信号纯噪声，宁缺勿噪）
     const miss = await asm.assemble({
       sessionId: 's',
       messages: [userMsg('今天天气不错')],
       persona: 'You are test.',
       contextWindow: 32000,
     });
-    expect(miss.runtimeSnapshot ?? '').toContain('[试用]');
-    expect(miss.runtimeSnapshot ?? '').toContain('蒸馏出的范式必须能被试用');
-    expect(miss.manifest?.layers.find((l) => l.id === 'wisdom')?.included ?? false).toBe(true);
-    expect((await wisdomStore.get(admitted.id!))?.outcomes.applied).toBe(1);
+    expect(miss.runtimeSnapshot ?? '').not.toContain('蒸馏出的范式必须能被试用');
+    expect(miss.runtimeSnapshot ?? '').not.toContain('[试用]');
   });
 
   it('wisdomIncludeTrial:false 时 trial 条目不注入（wisdom.injection.trialVisible 语义）', async () => {
@@ -437,8 +435,8 @@ describe('includeLayerContent / preview', () => {
   });
 });
 
-describe('WisdomLayer applied 记账', () => {
-  it('被 truncate 裁掉的条目不记 applied / 不报 sources', async () => {
+describe('WisdomLayer 挑选记账（曝光≠使用，R3）', () => {
+  it('被 truncate 裁掉的条目不报 sources（applied 归结局环，注入侧不再入账）', async () => {
     const mk = (id: string, ch: string) => ({
       entry: {
         id,
@@ -448,13 +446,9 @@ describe('WisdomLayer applied 记账', () => {
       },
       bucket: 'core' as const,
     });
-    const applied: string[][] = [];
     const layer = new WisdomLayer({
       // 截断记账测试的最小假对象：非完整 WisdomEntry，断言与字段无关
       select: async () => [mk('w1', '一'), mk('w2', '二')] as unknown as WisdomInjectPick[],
-      onInjected: (ids) => {
-        applied.push(ids);
-      },
     });
     // maxChars = max(80, 75*2) = 150：脚注(居顶)+分组头+第一条(约 125 字符)完整保留，第二条被裁掉
     const out = await layer.assemble({
@@ -465,7 +459,6 @@ describe('WisdomLayer applied 记账', () => {
       systemBudget: 50,
     } satisfies LayerAssembleContext);
     expect(out).not.toBeNull();
-    expect(applied).toEqual([['w1']]);
     expect(out!.sources).toContain('w1');
     expect(out!.sources).not.toContain('w2');
     expect(out!.dropped).toBeTruthy();

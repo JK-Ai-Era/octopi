@@ -343,7 +343,8 @@ function overlapChars(q: string, w: string): boolean {
 }
 
 /**
- * core 桶资格：宽覆盖（多 problemTypes 或 strengthened/factory）；
+ * core 桶资格：显式跨任务（factory 起源；trial 永不 core）；
+ * 场景型条目（含 strengthened）一律 scenario 桶按匹配入场（R2 收紧）。
  * trial 永不进 core——未验证的假设只走场景匹配命中，不常驻刷屏。
  *
  * @param entry - 条目（状态已过 usable 过滤或可独立断言）
@@ -353,11 +354,12 @@ export function isCoreEligible(
   entry: Pick<WisdomEntry, 'status' | 'origin' | 'scenario'>,
 ): boolean {
   if (entry.status === 'trial') return false;
-  return (
-    entry.origin === 'factory' ||
-    entry.status === 'strengthened' ||
-    entry.scenario.problemTypes.length >= 2
-  );
+  // R2 收紧（OP-RECALL-3）：core = 显式跨任务范式 = factory 起源。旧条款「strengthened /
+  // problemTypes≥2 自动 core」已废：那把场景型条目当常驻核心每轮硬塞（曝光板行为，不是
+  // 召回）。注：曾设「strengthened 且零场景绑定 = 显式 universal」分支，但 admit 门
+  // （wisdom-gates empty_problem_types）对一切条目强制非空 problemTypes，该形状生产
+  // 不可达（评审 M1）——收束为 factory-only；若未来需要 universal 概念，加显式标记。
+  return entry.origin === 'factory';
 }
 
 /**
@@ -365,7 +367,8 @@ export function isCoreEligible(
  *
  * @param entries - 可注入条目（store 已滤状态）
  * @param text - 本轮文本
- * @param options - 条数硬顶；trialMaxItems 缺省 2（trial 轮转保底曝光，打破晋升死锁）；includeTrial 缺省 true（trial 的意义就是被试用）
+ * @param options - 条数硬顶；trialMaxItems 缺省 1（弱相关搭车轮转，R4）；includeTrial 缺省 true
+ *   （trial 的意义就是被试用）；exposure = per-entry 曝光计数（R4 轮转排序源，缺省全 0）
  * @returns 排序后的注入选择
  */
 export function pickForInjection(
@@ -376,12 +379,14 @@ export function pickForInjection(
     scenarioMaxItems?: number;
     trialMaxItems?: number;
     includeTrial?: boolean;
+    exposure?: ReadonlyMap<string, number>;
   },
 ): WisdomInjectPick[] {
   const coreMax = options?.coreMaxItems ?? 8;
   const scenarioMax = options?.scenarioMaxItems ?? 8;
-  const trialMax = options?.trialMaxItems ?? 2;
+  const trialMax = options?.trialMaxItems ?? 1;
   const includeTrial = options?.includeTrial ?? true;
+  const exposure = options?.exposure;
 
   const usable = entries.filter((e) => {
     if (e.status === 'retired' || e.status === 'superseded' || e.status === 'candidate') return false;
@@ -403,7 +408,7 @@ export function pickForInjection(
   });
 
   const coreCandidates = scored
-    .filter((s) => isCoreEligible(s.entry))
+    .filter((s) => isCoreEligible(s.entry) && !s.excluded)
     .sort((a, b) => b.score - a.score)
     .slice(0, coreMax)
     .map((s) => ({ entry: s.entry, bucket: 'core' as const, score: 1 }));
@@ -421,21 +426,27 @@ export function pickForInjection(
     .slice(0, scenarioMax)
     .map((s) => ({ entry: s.entry, bucket: 'scenario' as const, score: s.match }));
 
-  // trial 轮转试用名额：trial 进不了 core、scenario 又只有全字面命中一张入场券，
-  // 没有保底曝光就攒不出场景命中、永不晋升（trial→active 需 applied≥3+assisted）。
-  // 轮转规则：最少被试用者优先（applied 升序），同分旧者先出（createdAt 升序），逐轮清队列。
-  // anti 命中的条目不轮转（范式自陈不适用的任务不硬塞）；轮转注入不计 applied
-  //（applied 语义保持「场景命中被使用」，防曝光污染 contest/zero-apply 治理）。
+  // trial 轮转试用名额（R4 修活）：trial 进不了 core、scenario 又只有全字面命中一张
+  // 入场券，保底曝光是晋升管道（trial→active 需判决 used≥3 且 assisted>contested；
+  // used 只由结局环记——R3 曝光≠使用）。轮转规则：**弱相关搭车**（match>0 才进轮转池——
+  // 完全无关的轮次曝光零信号纯噪声，宁缺勿噪）+ **exposure 升序**（最少被展示者优先，
+  // 配 wisdom_exposure 表逐轮清队列），同分旧者先出（createdAt 升序）。anti 命中不
+  // 轮转（范式自陈不适用的任务不硬塞）。零弱相关的 trial 长期不曝光会饿死（记
+  // spec §6 权衡；wisdom_exposure 可区分「未曝光饿死」与「曝光未用」）。
   const pickedIds = new Set([...coreIds, ...scenario.map((s) => s.entry.id)]);
   const trialRotation =
     trialMax > 0
       ? scored
           .filter(
-            (s) => s.entry.status === 'trial' && !pickedIds.has(s.entry.id) && !s.excluded,
+            (s) =>
+              s.entry.status === 'trial' &&
+              !pickedIds.has(s.entry.id) &&
+              !s.excluded &&
+              s.match > 0,
           )
           .sort(
             (a, b) =>
-              a.entry.outcomes.applied - b.entry.outcomes.applied ||
+              (exposure?.get(a.entry.id) ?? 0) - (exposure?.get(b.entry.id) ?? 0) ||
               a.entry.createdAt - b.entry.createdAt,
           )
           .slice(0, trialMax)

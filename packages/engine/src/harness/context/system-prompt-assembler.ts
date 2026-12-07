@@ -142,7 +142,7 @@ export function createDefaultSystemPromptAssembler(options?: {
   /** Wisdom 注入条数硬顶 */
   wisdomCoreMaxItems?: number;
   wisdomScenarioMaxItems?: number;
-  /** trial 轮转试用名额（wisdom.injection.trialMaxItems；缺省 2——保底曝光打破晋升死锁；0 关闭） */
+  /** trial 轮转试用名额（wisdom.injection.trialMaxItems；缺省 1——弱相关搭车：match>0 才轮转 + exposure 升序，R4；0 关闭） */
   wisdomTrialMaxItems?: number;
   /** trial 可见性（wisdom.injection.trialVisible；缺省 true——trial 的意义就是被试用） */
   wisdomIncludeTrial?: boolean;
@@ -279,7 +279,6 @@ export function createDefaultSystemPromptAssembler(options?: {
               });
               return picks;
             },
-            onInjected: (ids) => wisdomStore.touchApplied(ids),
             telemetry: options?.injectTelemetry,
           }),
         );

@@ -346,12 +346,11 @@ describe('wisdom.steward.attribute 判官', () => {
 });
 
 describe('端到端：判决 → evaluate 入账 → trial 晋升 active', () => {
-  it('3 次注入 + 3 次 assisted 判决后晋升（第二死锁环已接通）', async () => {
+  it('3 次 assisted 判决后晋升（used 只由结局环记，R3——曝光≠使用）', async () => {
     const store = new InMemoryWisdomStore();
     const e = await admitTrial(store, '被真实引用过的范式应当挣得信任');
 
     for (let i = 0; i < 3; i++) {
-      await store.touchApplied([e.id]);
       await store.recordAttributionWindow({
         sessionId: `s${i}`,
         query: '这是验证型宣称的处理',
@@ -388,7 +387,6 @@ describe('端到端：判决 → evaluate 入账 → trial 晋升 active', () =>
     const store = new InMemoryWisdomStore();
     const e = await admitTrial(store, '证据不足的范式保持 trial');
     for (let i = 0; i < 3; i++) {
-      await store.touchApplied([e.id]);
       await store.recordAttributionWindow({
         sessionId: `s${i}`,
         query: '这是验证型宣称的处理',
@@ -417,7 +415,6 @@ describe('端到端：判决 → evaluate 入账 → trial 晋升 active', () =>
   it('重复 pair 判决不双记（F3 回归：解析层直接拒绝）', async () => {
     const store = new InMemoryWisdomStore();
     const e = await admitTrial(store, '重复判决不得双倍入账');
-    await store.touchApplied([e.id]);
     await store.recordAttributionWindow({
       sessionId: 's1',
       query: '这是验证型宣称的处理',
