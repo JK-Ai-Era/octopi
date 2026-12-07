@@ -82,6 +82,20 @@ export const LAYER_DEFAULT_SHARE: Record<ContextLayerId, number> = {
   runtime: 0.10,
 };
 
+// ── 注入遥测（OP-RECALL-3 R6）──
+
+/**
+ * 注入遥测：wisdom/cognition 装配面纯计数，不落文本（无隐私面，无需 TTL）。
+ * 层回调 → 落库实现（`AgentDatabase` 直接实现本接口）；缺省无 sink 不计数（InMemory/测试零负担）。
+ * 计量面失败不得拖垮装配（实现侧静默降级 + 一次 warn 申报）。
+ */
+export interface LayerInjectTelemetry {
+  /** 计数累加（layer/key 自由命名空间；n 缺省 1） */
+  bumpInjectStat(layer: string, key: string, n?: number): void;
+  /** per-entry 曝光计数（R4 trial 轮转数据源；曝光≠使用——applied 归结局环） */
+  recordInjectExposure(entryIds: readonly string[]): void;
+}
+
 // ── 装配上下文 ──
 
 /**

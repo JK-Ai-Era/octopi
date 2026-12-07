@@ -628,6 +628,7 @@ export class AgentBuilder {
   };
   /** 认知图谱（注入 system prompt CognitionLayer） */
   private _cognitionStore?: import('../memory/types.js').ConceptGraphStore;
+  private _injectTelemetry?: import('../context/layer-types.js').LayerInjectTelemetry;
   /** system prompt 装配器调参 */
   private _contextAssemblerConfig?: {
     systemBudgetRatio?: number;
@@ -1006,6 +1007,12 @@ export class AgentBuilder {
     trialVisible?: boolean;
   }): this {
     this._wisdomInjection = cfg;
+    return this;
+  }
+
+  /** 注入遥测 sink（OP-RECALL-3 R6：wisdom/cognition 装配面计数 + wisdom 曝光；缺省不计数） */
+  injectTelemetry(sink: import('../context/layer-types.js').LayerInjectTelemetry): this {
+    this._injectTelemetry = sink;
     return this;
   }
 
@@ -1635,6 +1642,7 @@ export class AgentBuilder {
       wisdomTrialMaxItems: this._wisdomInjection?.trialMaxItems,
       wisdomIncludeTrial: this._wisdomInjection?.trialVisible,
       cognitionStore,
+      injectTelemetry: this._injectTelemetry,
       cognitionSemanticSeedCount: assemblerCfg?.cognitionSemanticSeedCount,
       systemBudgetRatio: assemblerCfg?.systemBudgetRatio,
       systemBudgetTokens: assemblerCfg?.systemBudgetTokens,

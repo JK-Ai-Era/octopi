@@ -418,6 +418,22 @@ export class AgentDatabase {
         PRIMARY KEY (signature, kind)
       );
 
+      -- ── 注入遥测计数（OP-RECALL-3 R6：wisdom/cognition 装配面，纯计数不落文本）──
+      CREATE TABLE IF NOT EXISTS layer_inject_stats (
+        layer      TEXT NOT NULL,
+        key        TEXT NOT NULL,
+        count      INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (layer, key)
+      );
+
+      -- ── wisdom per-entry 曝光计数（R4 trial 轮转数据源；曝光≠使用，applied 归结局环）──
+      CREATE TABLE IF NOT EXISTS wisdom_exposure (
+        entry_id        TEXT PRIMARY KEY,
+        exposed_count   INTEGER NOT NULL DEFAULT 0,
+        last_exposed_at INTEGER NOT NULL
+      );
+
       -- ── Wisdom 表（maxim）──旧 content 形态在 migrateWisdomSchema 一次性拆除
       CREATE TABLE IF NOT EXISTS wisdom (
         id                    TEXT PRIMARY KEY,
@@ -507,6 +523,129 @@ export class AgentDatabase {
   static generateId(prefix?: string): string {
     const id = randomUUID().slice(0, 12);
     return prefix ? `${prefix}_${id}` : id;
+  }
+
+  // ── 注入遥测（OP-RECALL-3 R6）──
+
+  private injectStatWarned = false;
+  private injectWriteFailed = false;
+  private injectReadFailed = false;
+  private readonly injectStmtCache = new Map<string, ReturnType<DatabaseSync['prepare']>>();
+
+  private injectStmt(sql: string): ReturnType<DatabaseSync['prepare']> {
+    let stmt = this.injectStmtCache.get(sql);
+    if (!stmt) {
+      stmt = this.db.prepare(sql);
+      this.injectStmtCache.set(sql, stmt);
+    }
+    return stmt;
+  }
+
+  /**
+   * 注入遥测计数（单调累计）：wisdom/cognition 装配面观测（kept_* 按桶 / dropped / partial /
+   * empty / query_empty / seeds 等，key 自由命名空间）。计量面失败不拖垮装配——
+   * 丢一次计数可接受，但必须可见（warn 一次 + writeFailed 常置）。
+   *
+   * @param layer - 层标识（'wisdom' / 'cognition' / …）
+   * @param key - 计数键
+   * @param n - 增量（缺省 1）
+   */
+  bumpInjectStat(layer: string, key: string, n = 1): void {
+    if (!layer || !key || !(n > 0)) return;
+    try {
+      this.injectStmt(
+        `INSERT INTO layer_inject_stats (layer, key, count, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(layer, key) DO UPDATE SET count = count + excluded.count, updated_at = excluded.updated_at`,
+      ).run(layer, key, n, Date.now());
+    } catch (err) {
+      this.injectWriteFailed = true;
+      this.warnInjectStatFailure(err);
+    }
+  }
+
+  /**
+   * per-entry 曝光计数（R4 trial 轮转数据源）。曝光≠使用：applied 归结局环
+   * （recordOutcomes），本表只记「被展示」（半截上屏也计，防 R4 半截条目反复上屏）。
+   *
+   * @param entryIds - 本轮上屏的 wisdom 条目 id（含半截上屏）
+   */
+  recordInjectExposure(entryIds: readonly string[]): void {
+    if (!entryIds.length) return;
+    try {
+      const stmt = this.injectStmt(
+        `INSERT INTO wisdom_exposure (entry_id, exposed_count, last_exposed_at) VALUES (?, 1, ?)
+         ON CONFLICT(entry_id) DO UPDATE SET exposed_count = exposed_count + 1, last_exposed_at = excluded.last_exposed_at`,
+      );
+      const now = Date.now();
+      for (const id of entryIds) stmt.run(id, now);
+    } catch (err) {
+      this.injectWriteFailed = true;
+      this.warnInjectStatFailure(err);
+    }
+  }
+
+  /**
+   * 注入遥测读数（报告/测试用）。
+   *
+   * @returns 全部计数行（layer, key 升序）+ 降级标记（0 ≠ 未测：writeFailed/readFailed 与
+   *   「从未有数据」可区分，沿 `recallGateStats` 先例）
+   */
+  injectStats(): {
+    rows: Array<{ layer: string; key: string; count: number }>;
+    writeFailed: boolean;
+    readFailed: boolean;
+  } {
+    let rows: Array<{ layer: string; key: string; count: number }> = [];
+    try {
+      rows = this.injectStmt('SELECT layer, key, count FROM layer_inject_stats ORDER BY layer, key').all() as Array<{
+        layer: string;
+        key: string;
+        count: number;
+      }>;
+    } catch (err) {
+      this.injectReadFailed = true;
+      this.warnInjectStatFailure(err);
+    }
+    return { rows, writeFailed: this.injectWriteFailed, readFailed: this.injectReadFailed };
+  }
+
+  /**
+   * wisdom 曝光读数（R4 轮转排序数据源：exposed_count asc）。
+   *
+   * 注意（评审 n5）：表无 FK/清理，retired/deleted 条目留孤儿行——R4 消费时须与 wisdom
+   * 表联查过滤（status NOT IN retired/superseded），不得直接从本表取候选。
+   *
+   * @returns per-entry 曝光计数（entry_id 升序）+ 降级标记
+   */
+  wisdomExposureCounts(): {
+    counts: Array<{ entryId: string; exposedCount: number; lastExposedAt: number }>;
+    writeFailed: boolean;
+    readFailed: boolean;
+  } {
+    let counts: Array<{ entryId: string; exposedCount: number; lastExposedAt: number }> = [];
+    try {
+      counts = (
+        this.injectStmt(
+          'SELECT entry_id, exposed_count, last_exposed_at FROM wisdom_exposure ORDER BY entry_id',
+        ).all() as Array<{ entry_id: string; exposed_count: number; last_exposed_at: number }>
+      ).map((r) => ({
+        entryId: r.entry_id,
+        exposedCount: r.exposed_count,
+        lastExposedAt: r.last_exposed_at,
+      }));
+    } catch (err) {
+      this.injectReadFailed = true;
+      this.warnInjectStatFailure(err);
+    }
+    return { counts, writeFailed: this.injectWriteFailed, readFailed: this.injectReadFailed };
+  }
+
+  private warnInjectStatFailure(err: unknown): void {
+    // 吞掉的是**计量读写**失败（磁盘/表异常）：丢计数不丢装配；只 warn 一次防日志刷屏
+    //（持续失败的可见性由 writeFailed/readFailed 常置标记承载）
+    if (this.injectStatWarned) return;
+    this.injectStatWarned = true;
+    console.warn('[agent-db] inject telemetry degraded:', err instanceof Error ? err.message : err);
   }
 
   /**

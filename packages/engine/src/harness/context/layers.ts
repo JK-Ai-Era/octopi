@@ -27,6 +27,7 @@ import {
   LAYER_ORDER,
   LAYER_PRIORITY,
   extractLayerFallbackQuery,
+  type LayerInjectTelemetry,
 } from './layer-types.js';
 import { HeuristicTokenEstimator } from './token-estimator.js';
 import type { MemoryStore, ConceptGraphStore } from '../memory/types.js';
@@ -466,10 +467,35 @@ export class MemoryLayer extends BaseLayer {
  */
 export const DEFAULT_SEMANTIC_SEED_COUNT = 0;
 
+/**
+ * 计量守卫（评审 m5）：sink 抛错不得拖垮装配——契约「计量面失败不丢内容」由层侧结构保证，
+ * 不再只靠实现侧自觉。sink 自身的降级申报归实现（如 AgentDatabase warn-once）。
+ */
+function guardTelemetry(t: LayerInjectTelemetry | undefined): LayerInjectTelemetry | undefined {
+  if (!t) return undefined;
+  return {
+    bumpInjectStat: (layer, key, n) => {
+      try {
+        t.bumpInjectStat(layer, key, n);
+      } catch {
+        // 吞掉 sink 抛错：丢一次计数不丢层内容
+      }
+    },
+    recordInjectExposure: (entryIds) => {
+      try {
+        t.recordInjectExposure(entryIds);
+      } catch {
+        // 同上
+      }
+    },
+  };
+}
+
 export class CognitionLayer extends BaseLayer {
   private readonly store: ConceptGraphStore;
   private readonly depth: number;
   private readonly semanticSeedCount: number;
+  private readonly telemetry?: LayerInjectTelemetry;
 
   constructor(options: {
     store: ConceptGraphStore;
@@ -477,15 +503,21 @@ export class CognitionLayer extends BaseLayer {
     order?: number;
     /** 语义种子上限（缺省 DEFAULT_SEMANTIC_SEED_COUNT=0 暂关；>0 显式开启） */
     semanticSeedCount?: number;
+    /** 注入遥测（OP-RECALL-3 R6，可选；缺省不计数） */
+    telemetry?: LayerInjectTelemetry;
   }) {
     super('cognition', { order: options.order, placement: 'snapshot' });
     this.store = options.store;
     this.depth = options.depth ?? 2;
     this.semanticSeedCount = options.semanticSeedCount ?? DEFAULT_SEMANTIC_SEED_COUNT;
+    this.telemetry = guardTelemetry(options.telemetry);
   }
 
   async assemble(ctx: LayerAssembleContext): Promise<LayerContent | null> {
-    if (!ctx.query?.trim()) return null;
+    if (!ctx.query?.trim()) {
+      this.telemetry?.bumpInjectStat('cognition', 'query_empty');
+      return null;
+    }
     const seeds = deriveQuerySeeds(ctx.query);
     // 语义种子：向量近邻概念名补充（store 无向量能力/嵌入失败时为空 = 降级纯词面）
     if (this.semanticSeedCount > 0 && this.store.supportsSemanticSeeds) {
@@ -500,7 +532,14 @@ export class CognitionLayer extends BaseLayer {
       depth: this.depth,
       limit: 40,
     });
-    if (!graph.nodes.length) return null;
+    if (!graph.nodes.length) {
+      this.telemetry?.bumpInjectStat('cognition', 'empty');
+      return null;
+    }
+    this.telemetry?.bumpInjectStat('cognition', 'assembled');
+    this.telemetry?.bumpInjectStat('cognition', 'seeds', seeds.length);
+    this.telemetry?.bumpInjectStat('cognition', 'seed_hit_nodes', graph.seeds.length);
+    this.telemetry?.bumpInjectStat('cognition', 'activated_nodes', graph.nodes.length);
 
 const nameOf = new Map(graph.nodes.map((n) => [n.id, n.name]));
 
@@ -677,22 +716,35 @@ export class WisdomLayer extends BaseLayer {
     query: string,
   ) => Promise<import('../memory/types.js').WisdomInjectPick[]>;
   private readonly onInjected?: (ids: string[]) => void | Promise<void>;
+  private readonly telemetry?: LayerInjectTelemetry;
 
   constructor(options: {
     select: (query: string) => Promise<import('../memory/types.js').WisdomInjectPick[]>;
     /** S1 applied 入账（注入命中） */
     onInjected?: (ids: string[]) => void | Promise<void>;
+    /** 注入遥测（OP-RECALL-3 R6，可选；缺省不计数） */
+    telemetry?: LayerInjectTelemetry;
     order?: number;
   }) {
     super('wisdom', { order: options.order, placement: 'snapshot' });
     this.select = options.select;
     this.onInjected = options.onInjected;
+    this.telemetry = guardTelemetry(options.telemetry);
   }
 
   async assemble(ctx: LayerAssembleContext): Promise<LayerContent | null> {
+    const telemetry = this.telemetry;
+    const queryEmpty = !ctx.query?.trim();
+    if (telemetry && queryEmpty) telemetry.bumpInjectStat('wisdom', 'query_empty');
     const picks = await this.select(ctx.query ?? '');
-    if (picks.length === 0) return null;
+    if (picks.length === 0) {
+      // empty 口径与 cognition 对齐（评审 m3）：empty = 有 query 但零挑选；
+      // 空 query 的零挑选只计 query_empty（R1 观测不被交叉污染）
+      if (telemetry && !queryEmpty) telemetry.bumpInjectStat('wisdom', 'empty');
+      return null;
+    }
     const body = formatWisdomBody(picks);
+    // 不可达防御：picks 非空时 formatWisdomBody 恒含归因行（评审 n1 核验）
     if (!body) return null;
     const text = `# 思维框架\n\n${body}`;
     const { text: truncated, dropped } = this.truncateToBudget(text, ctx.tokenBudget);
@@ -708,6 +760,27 @@ export class WisdomLayer extends BaseLayer {
       } catch {
         // 入账失败不拖垮装配；结局环可由 evaluate 兜
       }
+    }
+    // R6 遥测口径（评审 m2 修正）：
+    // - kept_* 按桶记**完整留文**（与 sources/applied 同口径：statement 全文在文本里）；
+    // - exposure 按**上屏**记（bullet 标记 `[id]` 出现即计，半截上屏也算——R4 轮转按
+    //   exposure asc，半截不计会形成「半截条目反复上屏」陷阱）；
+    // - partial = 半截上屏未完整留文的条数；dropped = 未完整留文的条数（picks − kept，含 partial）；
+    // - dropped/partial 计数不取 LayerContent.dropped 的展示串。
+    if (telemetry) {
+      const shown = picks.filter((p) => truncated.includes(`[${p.entry.id}]`));
+      if (kept.length) {
+        for (const bucket of ['core', 'scenario', 'trial'] as const) {
+          const n = kept.filter((p) => p.bucket === bucket).length;
+          if (n) telemetry.bumpInjectStat('wisdom', `kept_${bucket}`, n);
+        }
+      }
+      if (shown.length) telemetry.recordInjectExposure(shown.map((p) => p.entry.id));
+      const keptIds = new Set(kept.map((p) => p.entry.id));
+      const partial = shown.filter((p) => !keptIds.has(p.entry.id)).length;
+      if (partial) telemetry.bumpInjectStat('wisdom', 'partial', partial);
+      const droppedCount = picks.length - kept.length;
+      if (droppedCount > 0) telemetry.bumpInjectStat('wisdom', 'dropped', droppedCount);
     }
     return this.content(truncated, {
       dropped,
@@ -735,6 +808,8 @@ export interface CreateDefaultLayersOptions {
   wisdomTrialMaxItems?: number;
   /** trial 可见性（wisdom.injection.trialVisible；缺省 true——trial 的意义就是被试用） */
   wisdomIncludeTrial?: boolean;
+  /** 注入遥测 sink（OP-RECALL-3 R6；缺省不计数） */
+  injectTelemetry?: LayerInjectTelemetry;
 }
 
 /**
@@ -767,6 +842,7 @@ export function createDefaultLayers(options: CreateDefaultLayersOptions): Contex
           return picks;
         },
         onInjected: (ids) => store.touchApplied(ids),
+        telemetry: options.injectTelemetry,
       }),
     );
   }
@@ -787,7 +863,9 @@ export function createDefaultLayers(options: CreateDefaultLayersOptions): Contex
     );
   }
   if (options.cognitionStore) {
-    layers.push(new CognitionLayer({ store: options.cognitionStore }));
+    layers.push(
+      new CognitionLayer({ store: options.cognitionStore, telemetry: options.injectTelemetry }),
+    );
   }
   if (options.memoryStore) {
     layers.push(new MemoryLayer({ store: options.memoryStore }));

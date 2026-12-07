@@ -131,6 +131,7 @@ export {
 export type {
   ContextLayerId,
   LayerAssembleContext,
+  LayerInjectTelemetry,
   LayerContent,
   ContextLayer,
   LayerManifestEntry,

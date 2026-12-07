@@ -6,6 +6,43 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.6 (2026-12-07)
+
+### Recall inject telemetry first (OP-RECALL-3 R6)
+
+Data plane for the recall-quality program (query freshness + wisdom/cognition
+inject quality, `arch/recall-inject-quality.md`): before any tuning constant is
+changed (R2–R5), the injection surface becomes measurable. Counts only — no
+text is persisted (no privacy surface, no TTL needed).
+
+- **Tables** (`agent.db`): `layer_inject_stats` (per-layer counters) and
+  `wisdom_exposure` (per-entry exposure; the future R4 trial-rotation data
+  source — exposure ≠ use, `applied` stays owned by the outcome loop).
+- **Counting semantics** (corrected by independent review):
+  `kept_core/scenario/trial` count **fully rendered** entries (same wording as
+  sources/applied); exposure counts **on-screen** entries (half-truncated
+  bullets count too — otherwise R4's exposure-asc rotation would keep
+  re-selecting half-shown entries); `partial` = half-shown but not fully kept;
+  `dropped` = not fully kept (includes partials); wisdom `empty` only counts
+  "query present, zero picks" — empty queries count `query_empty` alone,
+  matching the cognition layer so R1's empty-query signal is not cross-
+  polluted. Cognition records `assembled` / `empty` / `query_empty` plus
+  `seeds` / `seed_hit_nodes` / `activated_nodes` sums.
+- **Reliability**: the `LayerInjectTelemetry` sink is wrapped at the layer
+  boundary (a throwing sink can never take down layer content — the contract
+  is now structural, not documentary); `AgentDatabase` reads surface
+  `writeFailed` / `readFailed` (0 ≠ untested, same precedent as
+  `recallGateStats`); assembler-level whole-layer rejections bump
+  `rejected_by_assembler` so the "layer-kept vs delivered" divergence is
+  visible when layerShares caps / snapshot budgets are configured.
+- **Wiring**: `AgentBuilder.injectTelemetry` DI → `createDefaultSystemPromptAssembler`
+  / `createDefaultLayers` → both layers; `wire-agent-builder` binds
+  `AgentDatabase` (independent of wisdom/cognition enablement). No sink → no
+  counting (InMemory/test paths untouched).
+- 9 new tests (DB roundtrip, layer semantics incl. full-truncation, throwing-
+  sink guard, factory wiring sentinel); no-telemetry paths are behavior-
+  identical.
+
 ## v0.138.5 (2026-12-07)
 
 ### Recall fallback retrieval + gate telemetry (OP-RECALL-2 P2')

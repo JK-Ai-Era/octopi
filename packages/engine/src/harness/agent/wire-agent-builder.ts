@@ -589,6 +589,9 @@ async function wireContextStores(
       calibration: input.memoryConfig?.retrieval?.calibration,
     });
     builder.memoryStore(memoryStore);
+    // 注入遥测 sink（OP-RECALL-3 R6）：AgentDatabase 直接实现 LayerInjectTelemetry；
+    // 与 wisdom/cognition 启用状态无关（两层共用，缺省关层就不消费）
+    builder.injectTelemetry(db);
 
     const wis = input.wisdomConfig;
     if (wis?.enabled !== false) {

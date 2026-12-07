@@ -18,7 +18,7 @@ import {
   SkillLayer,
   WisdomLayer,
 } from './layers.js';
-import type { ContextAssembler, ContextLayer } from './layer-types.js';
+import type { ContextAssembler, ContextLayer, LayerInjectTelemetry } from './layer-types.js';
 import { extractLayerQuery } from './layer-types.js';
 import type { FrozenSkillIndexStore } from './skill-freeze.js';
 import type { SkillIndexEntry } from '../extension/plugin-ecosystem/skills/index-render.js';
@@ -137,6 +137,8 @@ export function createDefaultSystemPromptAssembler(options?: {
   /** trial 可见性（wisdom.injection.trialVisible；缺省 true——trial 的意义就是被试用） */
   wisdomIncludeTrial?: boolean;
   cognitionStore?: ConceptGraphStore;
+  /** 注入遥测 sink（OP-RECALL-3 R6；缺省不计数） */
+  injectTelemetry?: LayerInjectTelemetry;
   memoryLimit?: number;
   knowledgeMaxEntries?: number;
   knowledgeGroupByScope?: boolean;
@@ -268,6 +270,7 @@ export function createDefaultSystemPromptAssembler(options?: {
               return picks;
             },
             onInjected: (ids) => wisdomStore.touchApplied(ids),
+            telemetry: options?.injectTelemetry,
           }),
         );
       }
@@ -287,6 +290,7 @@ export function createDefaultSystemPromptAssembler(options?: {
             store: cognitionStore,
             depth: options?.cognitionDepth,
             semanticSeedCount: options?.cognitionSemanticSeedCount,
+            telemetry: options?.injectTelemetry,
           }),
         );
       }
@@ -356,6 +360,17 @@ export function createDefaultSystemPromptAssembler(options?: {
             ...snap.manifest.layers.map((e) => ({ ...e, placement: 'snapshot' as const })),
           ],
         };
+      }
+
+      // R6（评审 m1）：层内 kept_*/exposure 是「交付前」口径——配置 layerShares 硬顶或
+      // snapshot 预算时装配器可再截断/拒绝整层。这里把「整层被拒」记进遥测让偏差可见；
+      // 装配器侧截断的条目级对账留 R4 消费侧按需立项（rejected_by_assembler 非零再议）。
+      if (options?.injectTelemetry) {
+        for (const entry of manifest.layers) {
+          if ((entry.id === 'wisdom' || entry.id === 'cognition') && !entry.included) {
+            options.injectTelemetry.bumpInjectStat(entry.id, 'rejected_by_assembler');
+          }
+        }
       }
 
       return {
