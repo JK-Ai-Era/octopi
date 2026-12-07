@@ -6,6 +6,44 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.9 (2026-12-08)
+
+### Cognition seed quality: needle grading + latin-run recovery (OP-RECALL-3 R5)
+
+The concept block was observed flooding with loosely related cards ("op" ⊂
+"octopi" pulled in every description mentioning octopi) while true questions
+with mixed-script tokens recalled nothing.
+
+- **description needle grading**: pure-latin seeds need **≥3 chars** to match
+  descriptions (`op`/`to`-class 2-char attractors are dead); CJK seeds keep
+  ≥2 (two Chinese characters are a word). name/alias exact-includes-reverse
+  semantics unchanged. Trade-off (deliberate, for the record): 2-char tech
+  abbreviations (`ai`/`db`/`ui`/`js`/`io`) no longer match descriptions —
+  they remain reachable via name/alias/reverse; 3-char substrings (`oct` ⊂
+  "octopi") still match (threshold shift, not word-boundary — residue tracked
+  in the spec pending R6 data).
+- **adhered-token latin-run recovery**: `cognition层和`-class mixed tokens now
+  yield their latin runs (`cognition`) as extra seeds — the adhered whole
+  token matched nothing, zero-recalling real questions. Latin runs ≥3 only,
+  appended after primary seeds with an independent cap; **zero CJK fragments**
+  added (cross-word CJK fragments never enter the seed table — narrowed from
+  the first cut after review M1). Additive recall only.
+- **Activation margin/tau calibration deliberately NOT shipped**: F1
+  principle — R6 telemetry has not accumulated yet (daemon restart pending);
+  a margin is suppressive tuning with an unmeasured value. Recorded in the
+  spec as the remaining calibration item.
+- 12 new tests: attractor bad case ("op 是什么" recalls nothing),
+  missed-recall good cases (adhered query + direct concept name), name/alias
+  semantics pins, latin-only split (incl. minTokenLength=1 no-single-char),
+  sub-seed cap/dedup. Note: `cognition.seeds` telemetry now counts adhered
+  sub-seeds (cap 2×maxSeeds+1) — pre/post-R5 telemetry must not be mixed.
+
+Verified: 6706 passed / 9 skipped, lint + typecheck + build green.
+Independent review (del-7a71d5fa) resolved: M1 split narrowed to latin-only
+(option (a), spec synced), m1/m2 comment accuracy, m3 dead fixture + cap
+pins, m4 honest test naming + residue recorded, m5 this bump + entry;
+n1/n2/n4 refactors, n3/n5 recorded.
+
 ## v0.138.8 (2026-12-07)
 
 ### Wisdom pick semantics: core admission, exposure ≠ use, live trial rotation (OP-RECALL-3 R2–R4)
