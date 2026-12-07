@@ -40,6 +40,15 @@ interface CalibratableStore {
     floorPassBuckets: Array<{ bucket: string; count: number }>;
     writeFailed?: boolean;
   };
+  /** 闸门计数读口（OP-RECALL-2 P2'；无则报告里不带闸门段） */
+  recallGateStats?: () => {
+    pass: number;
+    drop: number;
+    fallbackPass: number;
+    fallbackDrop: number;
+    readFailed?: boolean;
+    writeFailed?: boolean;
+  };
   calibratedRecallFloor?: number | null;
 }
 
@@ -78,6 +87,9 @@ async function handler(
 
   const status = memoryStore.calibrationStaleStatus();
   const telemetry = memoryStore.recallTelemetryStats({ sinceMs: Date.now() - reportWindowMs });
+  // 闸门计数（OP-RECALL-2 P2'）：F1 常量定标的数据源之一；store 不支持则不带该段
+  const gate =
+    typeof memoryStore.recallGateStats === 'function' ? memoryStore.recallGateStats() : null;
 
   // near-miss 率 = 窗口内 near-miss 样本 / 有产出（top-1 过地板）检索数。
   // 率高 = 大量条目压着地板下沿落选 → 地板可能过高（规格 §3.3：报告，不自动降）
@@ -109,7 +121,11 @@ async function handler(
           ` near_miss=${telemetry.nearMiss} anchor_bypass=${telemetry.anchorBypass}` +
           ` near_miss_ratio=${nearMissRatio.toFixed(2)}` +
           `${floorPossiblyTooHigh ? ' floor_possibly_too_high' : ''}` +
-          `${telemetry.writeFailed ? ' telemetry_write_failed' : ''}`,
+          `${telemetry.writeFailed ? ' telemetry_write_failed' : ''}` +
+          (gate
+            ? ` gate_pass=${gate.pass} gate_drop=${gate.drop} fallback_pass=${gate.fallbackPass} fallback_drop=${gate.fallbackDrop}`
+            : '') +
+          `${gate?.readFailed ? ' gate_stats_read_failed' : ''}`,
       }],
       ops: [],
     },

@@ -325,6 +325,7 @@ export function createDefaultSystemPromptAssembler(options?: {
         layers: systemLayers,
         signal: input.signal,
         query: layerQuery,
+        topicHints: input.topicHints,
         constitutionPreamble: passPreamblePerAssemble || resolvedPreamble ? resolvedPreamble : undefined,
       });
 
@@ -343,6 +344,7 @@ export function createDefaultSystemPromptAssembler(options?: {
           layers: snapshotLayers,
           signal: input.signal,
           query: layerQuery,
+          topicHints: input.topicHints,
           constitutionPreamble: '',
         });
         runtimeSnapshot = snap.systemPrompt.trim() || undefined;

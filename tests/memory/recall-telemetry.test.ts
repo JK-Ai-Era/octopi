@@ -332,6 +332,43 @@ describe('memory.steward.calibrate handler', () => {
     ).toContain('floor_possibly_too_high');
   });
 
+  it('闸门计数进报告（OP-RECALL-2 P2\'）；store 无能力时不带闸门段', async () => {
+    const { fakeStore } = makeStore({
+      calibrationStaleStatus: (): { stale: boolean; reason?: string } => ({ stale: false }),
+      recallTelemetryStats: () => ({
+        nearMiss: 0,
+        anchorBypass: 0,
+        floorPassBuckets: [],
+        writeFailed: false,
+      }),
+      recallGateStats: () => ({
+        pass: 7,
+        drop: 2,
+        fallbackPass: 1,
+        fallbackDrop: 1,
+        readFailed: false,
+        writeFailed: false,
+      }),
+    });
+    const out = await calibrateHandler({} as never, { memoryStore: fakeStore } as never);
+    const content = (out.act as { messages: Array<{ content: string }> }).messages[0].content;
+    expect(content).toContain('gate_pass=7 gate_drop=2 fallback_pass=1 fallback_drop=1');
+    expect(content).not.toContain('gate_stats_read_failed');
+
+    const { fakeStore: bare } = makeStore({
+      calibrationStaleStatus: (): { stale: boolean; reason?: string } => ({ stale: false }),
+      recallTelemetryStats: () => ({
+        nearMiss: 0,
+        anchorBypass: 0,
+        floorPassBuckets: [],
+        writeFailed: false,
+      }),
+    });
+    const out2 = await calibrateHandler({} as never, { memoryStore: bare } as never);
+    const content2 = (out2.act as { messages: Array<{ content: string }> }).messages[0].content;
+    expect(content2).not.toContain('gate_pass');
+  });
+
   it('从未校准过（compute 无产出）报 none 而非 kept', async () => {
     const { fakeStore } = makeStore({
       calibrationStaleStatus: (): { stale: boolean; reason?: string } => ({ stale: false }),

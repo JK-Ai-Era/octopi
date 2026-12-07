@@ -96,6 +96,16 @@ export interface MemoryQuery {
    * 属不闸面（见 arch/recall-subject-gate.md §3 语义边界）。
    */
   landscapeGate?: boolean;
+  /**
+   * 回退检索 query（OP-RECALL-2 P2'）：更早用户意图 + topicHints 组成的备用查询。
+   * 仅在 `landscapeGate` 实际丢弃向量命中**且结果为空**时重查一次（地板空集不触发
+   * ——闸未判决；锚点豁免有产出不触发；与主查同文/为主查子集时不发起——重查无意义）；
+   * 重查过闸或锚点豁免才返回。无材料由调用方不传。
+   *
+   * 契约范围：仅向量路径有意义；纯关键词 store（`InMemoryMemoryStore`）无地形闸、
+   * 无丢弃事件，忽略本字段（与 `landscapeGate` 同属不闸面）。
+   */
+  fallbackQuery?: string;
   /** 是否包含 shadow（默认 false：注入路径；search 工具为 true） */
   includeShadow?: boolean;
   /** 是否包含已软删（默认 false） */

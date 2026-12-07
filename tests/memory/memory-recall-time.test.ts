@@ -106,7 +106,11 @@ describe('MemoryLayer 注入不计使用（OP-RECALL-2 L0）', () => {
       },
     };
     const layer = new MemoryLayer({ store: spied as never, limit: 5 });
-    await layer.assemble({ query: 'Node 24 on main', tokenBudget: 2000 } as never);
+    await layer.assemble({
+      query: 'Node 24 on main',
+      messages: [],
+      tokenBudget: 2000,
+    } as never);
     expect(seen).toHaveLength(1);
     expect(seen[0]!.updateAccess).toBe(false);
   });
@@ -123,6 +127,7 @@ describe('MemoryLayer injects time', () => {
     const layer = new MemoryLayer({ store, limit: 5 });
     const content = await layer.assemble({
       query: 'Node 24 on main',
+      messages: [],
       tokenBudget: 2000,
       now: Date.now(),
     } as never);

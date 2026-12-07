@@ -64,6 +64,7 @@ export {
   LAYER_PRIORITY,
   LAYER_DEFAULT_SHARE,
   extractLayerQuery,
+  extractLayerFallbackQuery,
   isThinLayerQuery,
   hasLayerText,
 } from './layer-types.js';

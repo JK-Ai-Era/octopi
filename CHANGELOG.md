@@ -6,6 +6,55 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.138.5 (2026-12-07)
+
+### Recall fallback retrieval + gate telemetry (OP-RECALL-2 P2')
+
+Completes the recall subject gate: when the L2 landscape gate judges a query
+subjectless (flat + below the strong-hit waterline) and nothing was produced,
+the injection path retries **once** with fallback material — up to 2 earlier
+user intents plus `topicHints` (session task title / current step) — through
+the same pipeline and the same gate. Nothing to fall back on, or still flat:
+inject nothing (better empty than noisy).
+
+- **Trigger is narrow by design**: gate actually dropped AND zero output.
+  Floor-empty does NOT trigger (no verdict — prevents "a real new question
+  that finds nothing gets task-topic material stuffed in"); anchor-exempt
+  survivors do NOT trigger (an identifier hit means the query has a subject);
+  fallback equal to / a subset of the primary query does NOT trigger (thin
+  ack turns already carry the task hints — no pointless re-embed).
+- `MemoryQuery.fallbackQuery` (optional) executes inside the store pipeline
+  (scores/gate live there); `MemoryLayer` composes the material via
+  `extractLayerFallbackQuery` (skips the current utterance, thin acks and
+  engine carrier slots) and `topicHints` is threaded through layer assembly.
+  Explicit `memory_search` is untouched — never gated, never retried.
+- **Gate telemetry** (F1 waterline tuning data): `recall_gate_stats`
+  monotonic counters per embedding signature (pass / drop / fallback_pass /
+  fallback_drop; `pass` only when the gate actually evaluated — keyword
+  degradation and floor-empty never count, 0 ≠ untested) read via
+  `recallGateStats()` (now surfaces `readFailed` too), plus
+  `landscape_drop` / `landscape_fallback_drop` top-1 samples in
+  `recall_telemetry` (same 200-char / 1000-per-kind / 30-day posture). The
+  memory-steward calibrate report now includes the gate counters.
+- Dual-stage (vec→hybrid) verdict attribution: **any stage that actually
+  dropped counts as dropped** (OR, not "last stage") — a real verdict must
+  not be erased by a sparse second pool; the drop sample records the dropping
+  stage's top-1. floor_pass / near-miss bookkeeping now excludes gate-dropped
+  retrievals (flat-band tops must not pollute the calibration denominator).
+- Review round (`del-46a1fa88`, 1 major + 6 minor + 8 nits): the OR semantics
+  above were reconciled with the code comment and spec (the reviewer's
+  "last-stage" alternative would silently lose the fallback recovery in the
+  split-pool case); the rest of the findings were real and are fixed or
+  documented as recorded trade-offs (`ctx.messages` stays strictly required —
+  no `?? []` masking). Spec: `arch/recall-subject-gate.md` §8.
+- Four production bad-case fixtures (end-to-end through MemoryLayer) assert
+  no garbage injection with or without fallback material; §5.2 positives
+  (incl. changelog/EPIPE questions) assert normal recall and no task-topic
+  mixing on real questions.
+
+Verified: tests/memory 440 green, full suite 6669 passed / 9 skipped,
+lint/build green.
+
 ## v0.138.4 (2026-12-07)
 
 ### fix(memory): sqlite-vec KNN fast path never worked — vec0 has no UPSERT

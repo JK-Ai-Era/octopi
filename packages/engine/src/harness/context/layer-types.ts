@@ -100,6 +100,11 @@ export interface LayerAssembleContext {
    * 默认由 Assembler 从最近用户消息提取；层可忽略。
    */
   query?: string;
+  /**
+   * 额外主题线索（会话任务标题/当前步骤）。
+   * 记忆层用它组回退检索 query（OP-RECALL-2 P2'）；层可忽略。
+   */
+  topicHints?: string;
   /** 本层本轮可用 token 预算 */
   tokenBudget: number;
   /** system prompt 总 token 预算（供需要全局视野的层参考） */
@@ -246,6 +251,8 @@ export interface ContextAssembleParams {
   layers: ContextLayer[];
   /** 检索查询；缺省从 messages 提取 */
   query?: string;
+  /** 检索主题线索（会话任务标题/当前步骤）；透传给层组回退 query */
+  topicHints?: string;
   /**
    * 单层硬顶比例（覆盖/合并构造器配置）：id → contentBudget 比例。
    * 仅配置的层生效；未配置层无单层上限。
@@ -483,6 +490,7 @@ export interface ExtractLayerQueryOptions {
   /**
    * 额外主题线索（会话任务标题/当前步骤等）。
    * **仅在最近用户消息是纯应答或为空时追加**，避免任务主题稀释独立新问题。
+   * （extractLayerFallbackQuery 例外：回退材料以任务线索为主料，无条件追加。）
    */
   topicHints?: string;
   /** query 总字符上限（默认 600） */
@@ -513,6 +521,20 @@ export function isThinLayerQuery(text: string): boolean {
   return ACK_LAYER_QUERY_RE.test(t);
 }
 
+/** 收集最近的用户消息文本（跳过引擎载体插槽；最新在前；至多 n 条） */
+function collectUserTexts(messages: Message[], n: number): string[] {
+  const userTexts: string[] = [];
+  for (let i = messages.length - 1; i >= 0 && userTexts.length < n; i--) {
+    const m = messages[i];
+    if (m.role !== 'user') continue;
+    const src = (m.metadata as { source?: string } | undefined)?.source;
+    if (src && ENGINE_CARRIER_SOURCES.has(src)) continue;
+    const text = userMessageText(m).trim();
+    if (text) userTexts.push(text);
+  }
+  return userTexts;
+}
+
 /**
  * 从消息提取检索 query。
  *
@@ -528,15 +550,7 @@ export function extractLayerQuery(
   messages: Message[],
   options?: ExtractLayerQueryOptions,
 ): string {
-  const userTexts: string[] = [];
-  for (let i = messages.length - 1; i >= 0 && userTexts.length < 3; i--) {
-    const m = messages[i];
-    if (m.role !== 'user') continue;
-    const src = (m.metadata as { source?: string } | undefined)?.source;
-    if (src && ENGINE_CARRIER_SOURCES.has(src)) continue;
-    const text = userMessageText(m).trim();
-    if (text) userTexts.push(text);
-  }
+  const userTexts = collectUserTexts(messages, 3);
   if (userTexts.length === 0) {
     return (options?.topicHints ?? '').trim();
   }
@@ -557,6 +571,34 @@ export function extractLayerQuery(
     }
   }
 
+  const maxChars = options?.maxChars ?? 600;
+  return parts.join('\n').slice(0, maxChars).trim();
+}
+
+/**
+ * 组回退检索 query（OP-RECALL-2 P2'）。
+ *
+ * 回退材料 = **更早的用户意图** + `topicHints`（任务标题/当前步骤）：跳过最近一条
+ * 真实用户消息（那是被判无主题的当前句，主 query 的来源），向前回看取最多 2 条
+ * **非纯应答**的用户消息（纯应答无主题，不算意图），追加任务线索。引擎载体插槽
+ * 照旧跳过。无材料返回空串（调用方不得发起回退）。
+ *
+ * @param messages - 会话消息（含本轮用户输入）
+ * @param options - topicHints / maxChars
+ * @returns 回退检索文本（无材料为空串）
+ */
+export function extractLayerFallbackQuery(
+  messages: Message[],
+  options?: ExtractLayerQueryOptions,
+): string {
+  const userTexts = collectUserTexts(messages, 20);
+  const parts: string[] = [];
+  // userTexts[0] 是当前句（主 query 来源）；回退只取更早的意图，至多 2 条
+  for (let i = 1; i < userTexts.length && parts.length < 2; i++) {
+    if (!isThinLayerQuery(userTexts[i])) parts.push(userTexts[i]);
+  }
+  const hints = (options?.topicHints ?? '').trim();
+  if (hints) parts.push(hints);
   const maxChars = options?.maxChars ?? 600;
   return parts.join('\n').slice(0, maxChars).trim();
 }

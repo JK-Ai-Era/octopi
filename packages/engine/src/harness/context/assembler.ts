@@ -160,9 +160,10 @@ export class DefaultContextAssembler implements ContextAssembler {
       layers,
       signal,
     } = params;
+    const topicHints = params.topicHints;
 
     const estimator = params.tokenEstimator ?? new HeuristicTokenEstimator();
-    const query = params.query ?? extractLayerQuery(messages);
+    const query = params.query ?? extractLayerQuery(messages, { topicHints: params.topicHints });
     const ordered = [...layers].sort((a, b) => a.order - b.order);
     const layerShares: Partial<Record<ContextLayerId, number>> = {
       ...this.defaultLayerShares,
@@ -207,6 +208,7 @@ export class DefaultContextAssembler implements ContextAssembler {
           agentId,
           messages,
           query,
+          topicHints,
           tokenBudget: budget,
           systemBudget,
           signal,

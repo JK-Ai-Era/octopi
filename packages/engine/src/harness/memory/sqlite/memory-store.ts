@@ -88,6 +88,17 @@ const RECALL_TELEMETRY_TTL_MS = 30 * 86_400_000;
 /** 单次检索最多记多少条 near-miss 样本（防单查询灌爆样本表） */
 const MAX_NEAR_MISS_PER_RETRIEVE = 5;
 
+/** 单次向量检索管线的产出（OP-RECALL-2 P2'）：地形闸判决随结果可见，回退重查判定用 */
+interface RetrieveOutcome {
+  entries: MemoryEntry[];
+  /** 地形闸**判决**为丢弃（≥3 过地板命中且平坦且未到强命中水位）。描述判决而非条目存活：判丢后锚点豁免条目仍可返回 */
+  dropped: boolean;
+  /** 过地板命中 top1（被丢样本定标用；无命中为 null） */
+  top1: number | null;
+  /** 闸是否实际评估过（向量阶段有 ≥1 过地板候选）。降级关键词/地板空集不计——0 ≠ 未测 */
+  gateEvaluated: boolean;
+}
+
 export interface SqliteMemoryStoreOptions {
   embeddingProvider?: EmbeddingProvider | null;
   /** 向量检索 SQL 候选上限（默认 500） */
@@ -360,6 +371,42 @@ export class SqliteMemoryStore implements MemoryStore {
       this.defaultMinKeywordScore,
     );
     const q: MemoryQuery = { ...query, minSimilarity: knobs.minSimilarity, minKeywordScore: knobs.minKeywordScore };
+    const outcome = await this.runRetrievePipeline(q);
+    if (!q.landscapeGate) return outcome.entries;
+    // 闸门计数（OP-RECALL-2 P2'，仅注入路径）：拦截记被丢 top1 样本（F1 定标数据）；
+    // 闸未实际评估（地板空集/降级关键词）不计数（0 ≠ 未测不得混淆）
+    if (outcome.dropped) {
+      this.bumpGateStat('drop');
+      this.recordLandscapeDropSample('landscape_drop', q.text ?? '', outcome.top1);
+    } else if (outcome.entries.length > 0 && outcome.gateEvaluated) {
+      this.bumpGateStat('pass');
+    }
+    // 回退重查（OP-RECALL-2 P2'）：闸判无主题且零产出才回退——锚点豁免有产出
+    // = 有主题不回退；地板空集 = 闸未判决不回退（防「真新问题查不到就掺任务语料」）；
+    // 回退材料为主查子集（含同文、薄应答组合）时重查无意义，不发起
+    const fallbackText = q.fallbackQuery?.trim();
+    const primaryText = q.text?.trim() ?? '';
+    if (!outcome.dropped || outcome.entries.length > 0 || !fallbackText || primaryText.includes(fallbackText)) {
+      return outcome.entries;
+    }
+    const retry = await this.runRetrievePipeline({ ...q, text: fallbackText, fallbackQuery: undefined });
+    // 样本记所有被丢判决（F1 定标口径与主查一致）；计数按救回结果记
+    if (retry.dropped) {
+      this.recordLandscapeDropSample('landscape_fallback_drop', fallbackText, retry.top1);
+    }
+    if (retry.entries.length > 0) {
+      this.bumpGateStat('fallback_pass');
+    } else {
+      this.bumpGateStat('fallback_drop');
+    }
+    return retry.entries;
+  }
+
+  /**
+   * 单次检索管线（主查与回退重查共用同一路径）：embedding 双阶段 + 关键词降级。
+   * `dropped`/`top1` 携带地形闸判决，供 retrieve() 记账与回退判定。
+   */
+  private async runRetrievePipeline(q: MemoryQuery): Promise<RetrieveOutcome> {
     if (this.embedding && q.text?.trim()) {
       await this.maybeBackfillEmbeddings();
       this.maybeScheduleCalibration();
@@ -367,15 +414,32 @@ export class SqliteMemoryStore implements MemoryStore {
       try {
         if (this.vecReady && this.vectorEngine !== 'js') {
           const viaVec = await this.vecRetrieveAsync(q);
-          if (viaVec.length > 0) return viaVec;
+          if (viaVec.entries.length > 0) return viaVec;
           // vec 命中为空：可能是 vec 表稀疏，继续 hybrid（仍用 embedding）；不走关键词填充
+          const viaHybrid = await this.hybridRetrieve(q, { allowKeywordFallback: false });
+          if (viaHybrid.entries.length > 0) return viaHybrid;
+          // 双阶段皆空：**任一阶段实际判丢即判丢**（OR，不是「最后评估阶段」）——
+          // vec 判丢而 hybrid 候选池稀疏无判决时，真实判决不得被稀疏池抹掉，回退机会
+          // 随之保留（F5 二次判决边界，一次检索只记一份）；样本记判丢阶段 top1，
+          // 皆判丢取后者
+          return {
+            entries: [],
+            dropped: viaHybrid.dropped || viaVec.dropped,
+            gateEvaluated: viaVec.gateEvaluated || viaHybrid.gateEvaluated,
+            top1:
+              (viaHybrid.dropped ? viaHybrid.top1 : null) ??
+              (viaVec.dropped ? viaVec.top1 : null) ??
+              viaHybrid.top1 ??
+              viaVec.top1,
+          };
         }
         return await this.hybridRetrieve(q, { allowKeywordFallback: false });
       } catch {
-        return this.structuredRetrieve(q);
+        // 降级关键词：闸未评估（gateEvaluated=false），不计 pass
+        return { entries: await this.structuredRetrieve(q), dropped: false, top1: null, gateEvaluated: false };
       }
     }
-    return this.structuredRetrieve(q);
+    return { entries: await this.structuredRetrieve(q), dropped: false, top1: null, gateEvaluated: false };
   }
 
   private visibilityWhere(query: MemoryQuery): { sql: string; params: unknown[] } {
@@ -412,13 +476,13 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   /** sqlite-vec KNN 检索（需先 embed 查询文本）；过相关性地板后按混合分排序 */
-  private async vecRetrieveAsync(query: MemoryQuery): Promise<MemoryEntry[]> {
-    if (!this.embedding || !this.vecReady) return [];
+  private async vecRetrieveAsync(query: MemoryQuery): Promise<RetrieveOutcome> {
+    if (!this.embedding || !this.vecReady) return { entries: [], dropped: false, top1: null, gateEvaluated: false };
     let queryVec: number[];
     try {
       queryVec = await this.embedding.embed(query.text);
     } catch {
-      return [];
+      return { entries: [], dropped: false, top1: null, gateEvaluated: false };
     }
 
     const vis = this.visibilityWhere(query);
@@ -466,15 +530,17 @@ export class SqliteMemoryStore implements MemoryStore {
       // memories.embedding 里，签名合法故不进回填队列，KNN 永远看不见）。
       // 锚点旁路统一在 hybrid 收尾做，tier-2 结果不得在此短路稀疏兜底。
       // 遥测也留给 hybrid 记（同一次检索只记一份）。
-      return [];
+      return { entries: [], dropped: false, top1: null, gateEvaluated: false };
     }
     const finished = this.finishScoredVector(query, scored);
-    if (finished.length > 0) {
+    // F7 口径（OP-RECALL-2）：记账只记有产出**且未判丢**的检索——闸丢后锚点残余
+    // 的产出不得把平带 top1 记进 floor_pass 分布桶/近 miss 比率分母（m1）
+    if (finished.entries.length > 0 && !finished.dropped) {
       // 记账在确认产出之后：limit 截断为零的入参不得让 vec/hybrid 双记
       this.recordNearMisses(query, minSim, nearMisses);
       this.recordFloorPass(top1);
     }
-    return finished;
+    return { entries: finished.entries, dropped: finished.dropped, top1, gateEvaluated: true };
   }
 
   /**
@@ -486,13 +552,13 @@ export class SqliteMemoryStore implements MemoryStore {
   private async hybridRetrieve(
     query: MemoryQuery,
     options?: { allowKeywordFallback?: boolean },
-  ): Promise<MemoryEntry[]> {
+  ): Promise<RetrieveOutcome> {
     let queryVec: number[];
     try {
       queryVec = await this.embedding!.embed(query.text);
     } catch {
-      // embedding 服务不可用：仅此时退回关键词
-      return this.structuredRetrieve(query);
+      // embedding 服务不可用：仅此时退回关键词（闸未评估）
+      return { entries: await this.structuredRetrieve(query), dropped: false, top1: null, gateEvaluated: false };
     }
     const vis = this.visibilityWhere(query);
     const cap = this.candidateCap;
@@ -554,17 +620,19 @@ export class SqliteMemoryStore implements MemoryStore {
 
     // 有相关命中则只返回这些（宁缺毋滥，不回填关键词噪声）；锚点旁路在收尾内做
     const finished = this.finishScoredVector(query, scored);
-    if (finished.length > 0) {
-      // 与 vec 路径同口径（OP-RECALL-2 F7）：floor_pass 只记有产出的检索，
-      // 地形闸丢弃的查询不得计入「过地板」分布桶
-      this.recordFloorPass(top1);
-      return finished;
+    const gateEvaluated = scored.length > 0;
+    if (finished.entries.length > 0) {
+      // 与 vec 路径同口径（OP-RECALL-2 F7/m1）：floor_pass 只记有产出**且未判丢**
+      // 的检索，地形闸丢弃（含锚点残余）不得计入「过地板」分布桶
+      if (!finished.dropped) this.recordFloorPass(top1);
+      return { entries: finished.entries, dropped: finished.dropped, top1, gateEvaluated };
     }
-    // 地板之下零命中：默认不降级关键词，避免「向量说无关、关键词硬填」
-    if (options?.allowKeywordFallback) {
-      return this.structuredRetrieve(query);
+    // 地板之下零命中：默认不降级关键词，避免「向量说无关、关键词硬填」；
+    // 地形闸丢弃同样不得降级关键词硬填（宁缺勿噪）
+    if (!finished.dropped && options?.allowKeywordFallback) {
+      return { entries: await this.structuredRetrieve(query), dropped: false, top1: null, gateEvaluated: false };
     }
-    return [];
+    return { entries: [], dropped: finished.dropped, top1, gateEvaluated };
   }
 
   private structuredRetrieve(query: MemoryQuery): Promise<MemoryEntry[]> {
@@ -701,21 +769,20 @@ export class SqliteMemoryStore implements MemoryStore {
   private finishScoredVector(
     query: MemoryQuery,
     scored: Array<{ e: MemoryEntry; similarity: number }>,
-  ): MemoryEntry[] {
+  ): { entries: MemoryEntry[]; dropped: boolean } {
     const admitCap = Math.max(0, this.anchorBypassLimit);
     const anchorScanOn = this.anchorBypassEnabled && !!query.text?.trim();
     const hits = anchorScanOn ? this.anchorHitMap(query) : new Map<string, string[]>();
     // L2 地形闸（OP-RECALL-2，注入路径开启）：top-K 平坦且未到强命中水位 =
     // 查询在本语料无区分力 → 丢弃向量命中。**锚点硬命中豁免即无损**：
     // 带硬证据的条目留在向量层，不降级 tier-2 受 admitCap 截断（spec §3）
-    const vectorTier =
-      query.landscapeGate && shouldDropFlatLandscape(scored.map((s) => s.similarity))
-        ? scored.filter((s) => hits.has(s.e.id))
-        : scored;
+    const gateDropped =
+      query.landscapeGate === true && shouldDropFlatLandscape(scored.map((s) => s.similarity));
+    const vectorTier = gateDropped ? scored.filter((s) => hits.has(s.e.id)) : scored;
     if (!anchorScanOn || (admitCap <= 0 && this.anchorRankBoost <= 0)) {
-      return this.sortLimitScored(vectorTier, query);
+      return { entries: this.sortLimitScored(vectorTier, query), dropped: gateDropped };
     }
-    if (hits.size === 0) return this.sortLimitScored(vectorTier, query);
+    if (hits.size === 0) return { entries: this.sortLimitScored(vectorTier, query), dropped: gateDropped };
 
     // 过地板的锚点命中：排序加成（与再准入上限解耦——limit=0 只关再准入）
     const scoredIds = new Set(vectorTier.map((s) => s.e.id));
@@ -727,7 +794,7 @@ export class SqliteMemoryStore implements MemoryStore {
               : s,
           )
         : vectorTier;
-    if (admitCap <= 0) return this.sortLimitScored(boosted, query);
+    if (admitCap <= 0) return { entries: this.sortLimitScored(boosted, query), dropped: gateDropped };
 
     const admits: Array<{ e: MemoryEntry; anchorHits: number; matched: string[] }> = [];
     for (const [id, anchors] of hits) {
@@ -762,7 +829,7 @@ export class SqliteMemoryStore implements MemoryStore {
         })),
       );
     }
-    return this.sortLimitScored(boosted, query, tier2);
+    return { entries: this.sortLimitScored(boosted, query, tier2), dropped: gateDropped };
   }
 
   /**
@@ -1233,7 +1300,7 @@ export class SqliteMemoryStore implements MemoryStore {
    * 计量面失败不影响检索，但**必须可见**：首次失败 warn 一次（0 与「没测到」不得混淆）。
    */
   private recordRecallTelemetry(
-    kind: 'near_miss' | 'anchor_bypass',
+    kind: 'near_miss' | 'anchor_bypass' | 'landscape_drop' | 'landscape_fallback_drop',
     rows: Array<{
       entryId?: string;
       query: string;
@@ -1320,6 +1387,37 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   /**
+   * 闸门计数（OP-RECALL-2 P2'，单调累计，按签名分域）。
+   * kind 语义：`pass`=闸**实际评估**、放行且有产出（降级关键词/地板空集不计——0 ≠ 未测）；
+   * `drop`=闸拦截（含锚点豁免残余情形）；`fallback_pass`=回退重查救回；
+   * `fallback_drop`=回退未救回。计量面失败不影响检索，但必须可见（warn 一次）。
+   */
+  private bumpGateStat(kind: 'pass' | 'drop' | 'fallback_pass' | 'fallback_drop'): void {
+    try {
+      this.telemetryStmt(
+        'INSERT INTO recall_gate_stats (signature, kind, count) VALUES (?, ?, 1) ON CONFLICT(signature, kind) DO UPDATE SET count = count + 1',
+      ).run(this.embeddingSignature ?? '', kind);
+    } catch (err) {
+      this.warnTelemetryFailureOnce(err);
+    }
+  }
+
+  /**
+   * 被丢 top1 样本落盘（F1 常量定标数据源）：沿用 recall_telemetry 姿态
+   * （query 截 200 字、每类 ≤1000 条、30 天 TTL）。
+   * 注意：样本记**所有**被丢判决（含锚点残余形态，query 或带标识符）；
+   * 做 ε 定标时注意该混入（n5）。
+   */
+  private recordLandscapeDropSample(
+    kind: 'landscape_drop' | 'landscape_fallback_drop',
+    text: string,
+    top1: number | null,
+  ): void {
+    if (top1 === null || !Number.isFinite(top1)) return;
+    this.recordRecallTelemetry(kind, [{ query: text, similarity: top1, floor: null }]);
+  }
+
+  /**
    * 召回遥测汇总（steward 报告面；只读）。
    *
    * @param opts.sinceMs - 只计该时刻之后的样本（分布桶为全量累计）
@@ -1354,6 +1452,46 @@ export class SqliteMemoryStore implements MemoryStore {
       anchorBypass: count('anchor_bypass'),
       floorPassBuckets,
       writeFailed: this.telemetryWarned,
+    };
+  }
+
+  /**
+   * 闸门计数汇总（OP-RECALL-2 P2'；只读，单调累计）。
+   *
+   * kind 语义：`pass`=闸放行且有产出；`drop`=闸拦截（含锚点豁免残余）；
+   * `fallback_pass`=回退重查救回；`fallback_drop`=回退未救回。
+   * F1 常量定标辅以 `recall_telemetry` 的 `landscape_drop*` 被丢 top1 样本。
+   */
+  recallGateStats(): {
+    pass: number;
+    drop: number;
+    fallbackPass: number;
+    fallbackDrop: number;
+    bySignature: Array<{ signature: string; kind: string; count: number }>;
+    writeFailed: boolean;
+    readFailed: boolean;
+  } {
+    let rows: Array<{ signature: string; kind: string; count: number }> = [];
+    let readFailed = false;
+    try {
+      rows = this.telemetryStmt(
+        'SELECT signature, kind, count FROM recall_gate_stats ORDER BY signature, kind',
+      ).all() as Array<{ signature: string; kind: string; count: number }>;
+    } catch {
+      // 读失败必须与「从未有数据」可区分（0 ≠ 未测）：置 readFailed，不静默归零
+      rows = [];
+      readFailed = true;
+    }
+    const sum = (kind: string): number =>
+      rows.filter((r) => r.kind === kind).reduce((acc, r) => acc + r.count, 0);
+    return {
+      pass: sum('pass'),
+      drop: sum('drop'),
+      fallbackPass: sum('fallback_pass'),
+      fallbackDrop: sum('fallback_drop'),
+      bySignature: rows,
+      writeFailed: this.telemetryWarned,
+      readFailed,
     };
   }
 

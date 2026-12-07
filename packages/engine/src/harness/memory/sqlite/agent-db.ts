@@ -410,6 +410,14 @@ export class AgentDatabase {
         PRIMARY KEY (signature, bucket)
       );
 
+      -- ── 闸门计数（OP-RECALL-2 P2'：放行/拦截/回退，单调累计；按签名分域）──
+      CREATE TABLE IF NOT EXISTS recall_gate_stats (
+        signature TEXT NOT NULL DEFAULT '',
+        kind      TEXT NOT NULL,
+        count     INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (signature, kind)
+      );
+
       -- ── Wisdom 表（maxim）──旧 content 形态在 migrateWisdomSchema 一次性拆除
       CREATE TABLE IF NOT EXISTS wisdom (
         id                    TEXT PRIMARY KEY,

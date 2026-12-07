@@ -26,6 +26,7 @@ import {
   LAYER_DEFAULT_SHARE,
   LAYER_ORDER,
   LAYER_PRIORITY,
+  extractLayerFallbackQuery,
 } from './layer-types.js';
 import { HeuristicTokenEstimator } from './token-estimator.js';
 import type { MemoryStore, ConceptGraphStore } from '../memory/types.js';
@@ -421,6 +422,9 @@ export class MemoryLayer extends BaseLayer {
 
   async assemble(ctx: LayerAssembleContext): Promise<LayerContent | null> {
     if (!ctx.query?.trim()) return null;
+    // 回退材料（OP-RECALL-2 P2'）：≤2 条更早用户意图 + topicHints（任务标题/当前步骤）。
+    // 与主 query 同文不传（薄应答场景主 query 已含任务线索，重查无意义）
+    const fallbackQuery = extractLayerFallbackQuery(ctx.messages, { topicHints: ctx.topicHints });
     const entries = await this.store.retrieve({
       text: ctx.query,
       limit: this.limit,
@@ -429,6 +433,7 @@ export class MemoryLayer extends BaseLayer {
       updateAccess: false,
       // L2 地形闸（OP-RECALL-2）：平坦且非强命中的向量命中不注入；显式检索不开闸
       landscapeGate: true,
+      fallbackQuery: fallbackQuery && fallbackQuery !== ctx.query.trim() ? fallbackQuery : undefined,
       includeShadow: false,
       includeDeleted: false,
       minSimilarity: this.minSimilarity,
