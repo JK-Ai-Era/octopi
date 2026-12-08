@@ -745,6 +745,30 @@ export interface ConceptGraphStore {
   listBirthCandidates(limit?: number): Promise<BirthCandidate[]>;
   /** 清理 TTL 到期仍未满 2 票的出生候选（遗忘）；返回清理数 */
   expireBirthCandidates(now?: number): Promise<number>;
+  /**
+   * 挂载别名（跨名合并 / LLM 裁决 / 人工裁决后）。边界（2026-11-19 拍板）：跨名不自动
+   * 合并——alias 只在裁决动作后挂载，此为唯一挂载入口。
+   *
+   * @param conceptId - 目标概念
+   * @param alias - 别名原文
+   * @param source - 来源标记（审计用）
+   * @returns 概念存在与否
+   */
+  attachAlias(
+    conceptId: string,
+    alias: string,
+    source?: 'merge' | 'adjudicated' | 'manual',
+  ): Promise<boolean>;
+  /** 按别名键查概念（alias_key = normName(alias)；多命中取最早创建） */
+  findByAliasKey(aliasKey: string): Promise<ConceptNode | null>;
+  /**
+   * 存量重嵌（OP-9R 9R-a）：`embedding_version < 1` 的行按 name+description 重嵌。
+   * 可重入幂等；单批 limit 限流；无 embedding provider 零操作。
+   *
+   * @param limit - 单批最大行数
+   * @returns 本批成功重嵌行数
+   */
+  reembedLegacyConcepts(limit?: number): Promise<number>;
   resolveMerge(
     id: string,
     action: 'merge' | 'keep_split' | 'drop',

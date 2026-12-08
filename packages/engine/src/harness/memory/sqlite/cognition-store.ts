@@ -48,6 +48,20 @@ import { AgentDatabase } from './agent-db.js';
 import type { EmbeddingProvider } from './embedding.js';
 import { cosineDistance, parseEmbedding, serializeEmbedding } from './vector-search.js';
 
+/**
+ * 概念嵌入文本（OP-9R 9R-a：写侧仅嵌 name 使短名向量粗，「查询句→名」相关对仅 0.41–0.59）
+ * —— name + description 重嵌。查询侧仍嵌查询句（语义搜索语义不变）；存储侧统一用本文本，
+ * `embedding_version = 1` 标记新格式，存量由 {@link SqliteConceptGraph.reembedLegacyConcepts} 补齐。
+ *
+ * @param name - 概念名
+ * @param description - 义项描述（可空；空则退化为纯名）
+ * @returns 嵌入输入文本
+ */
+export function conceptEmbeddingText(name: string, description?: string | null): string {
+  const d = description?.trim();
+  return d ? `${name.trim()}\n${d}` : name.trim();
+}
+
 export interface SqliteConceptGraphOptions {
   embeddingProvider?: EmbeddingProvider | null;
   /** 强同义距离：≤ 此值的近邻候选在 fingerprintDiff 落 `strong_near`（供裁决优先）；不再触发自动合并（跨名一律候选） */
@@ -227,11 +241,11 @@ export class SqliteConceptGraph implements ConceptGraphStore {
   async admitConcept(input: AdmitConceptInput): Promise<AdmitConceptResult> {
     const isDefinition = input.birthChannel === 'definition';
     // 同名已出生概念（同 kind）收新票 = 合并支撑，不是延迟出生——候选区只为未出生者。
-    // 口径与下方 existing 查找一致（SQL LOWER 谓词，避免 JS/SQLite 双归一化漏判——M-3）。
     const nameKey = normName(input.name);
+    // 口径与下方 existing 查找一致（name_key 物化列，归一单一真源 = JS normName；M-3）
     const sameNameBorn = (
       this.db.raw
-        .prepare('SELECT 1 AS hit FROM concepts WHERE LOWER(name) = ? AND kind = ? LIMIT 1')
+        .prepare('SELECT 1 AS hit FROM concepts WHERE name_key = ? AND kind = ? LIMIT 1')
         .get(nameKey, input.kind) as { hit: number } | undefined
     )?.hit === 1;
     const gate = evaluateConceptGate(input, {
@@ -247,10 +261,10 @@ export class SqliteConceptGraph implements ConceptGraphStore {
       return { action: 'rejected', reason: gate.reason, message: gate.message };
     }
 
-    // 注意：SQLite LOWER() 仅折 ASCII，与 JS toLowerCase 的 Unicode 折叠有别（CJK 无碍）——
-    // 归一根治（name_key 列）见 arch/open-problems OP-9R 遗留
+    // name_key 物化列（OP-9R 9R-a 根治）：归一走 JS 单一真源（normName）——SQLite LOWER()
+    // 仅折 ASCII，与 JS toLowerCase 的 Unicode 折叠有别，双口径会漏判同名
     const existing = this.db.raw
-      .prepare('SELECT * FROM concepts WHERE LOWER(name) = ? ORDER BY created_at ASC, id ASC')
+      .prepare('SELECT * FROM concepts WHERE name_key = ? ORDER BY created_at ASC, id ASC')
       .all(nameKey) as unknown as ConceptRow[];
 
     // 同名多义项：指纹兼容则合并，冲突则新建 + merge_candidate
@@ -268,6 +282,7 @@ export class SqliteConceptGraph implements ConceptGraphStore {
       const aliases = new Set([...(node.aliases ?? []), ...(input.aliases ?? [])]);
       // frequency = 票数派生（与 insertConcept 同口径）；无票调用回退计次，不破坏 supportCount 表意的调用方
       const mergedFreq = memIds.size > 0 ? memIds.size : node.frequency + 1;
+      const descBefore = node.description || null;
       if (input.birthChannel === 'definition' && input.description) {
         // 活口径（R7′）：定义新口径胜，旧口径入版本链（最近旧版在前，cap 5）。
         // 同值重申幂等（F3）：口径未变不入链，不挤掉真实旧版
@@ -287,13 +302,26 @@ export class SqliteConceptGraph implements ConceptGraphStore {
           )
           .run(mergedFreq, JSON.stringify([...memIds]), JSON.stringify([...domains]), JSON.stringify([...aliases]), input.description ?? null, Date.now(), node.id);
       }
+      this.syncAliasKeys(node.id, [...aliases], 'extract');
+      // description 真变了（falsy 归一后比较，防 ''/null 触发无谓重嵌）→ 向量立即失效
+      // （版本归 0，评审 F2）：与 provider 有无解耦；有 provider 行级重嵌（成功置 1，失败留 0）
+      const descAfter =
+        (input.birthChannel === 'definition' && input.description
+          ? input.description
+          : (node.description ?? input.description ?? null)) || null;
+      if (descAfter !== descBefore) {
+        this.db.raw.prepare('UPDATE concepts SET embedding_version = 0 WHERE id = ?').run(node.id);
+        await this.reembedConceptRow(node.id);
+      }
       this.clearBirthCandidate(nameKey, input.kind, node.id);
       return { action: 'merged', id: node.id, reason: 'ok' };
     }
 
     // embedding 近邻
     if (this.embedding) {
-      const vec = await this.embedding.embed(input.name);
+      const vec = await this.embedding.embed(
+        conceptEmbeddingText(input.name, input.description),
+      );
       const near = await this.findSimilarConcept(vec);
       if (near) {
         // 跨名一律退候选、不自动合并（拍板 2026-11-19）：自动合并会静默吞名、无审计、支撑虚高
@@ -455,6 +483,8 @@ export class SqliteConceptGraph implements ConceptGraphStore {
         this.db.raw
           .prepare('UPDATE concepts SET memory_ids = ?, aliases = ? WHERE id = ?')
           .run(JSON.stringify([...memIds]), JSON.stringify([...aliases]), bornId);
+        // alias 物化同步（评审 F6）：候选别名并入列即并入索引，会话内 findByAliasKey 不漏
+        this.syncAliasKeys(bornId, [...aliases], 'extract');
       }
       this.db.raw.prepare('DELETE FROM concept_birth_candidates WHERE id = ?').run(row.id);
     }
@@ -500,25 +530,158 @@ export class SqliteConceptGraph implements ConceptGraphStore {
     const now = Date.now();
     // 出生即 active（R7′/R5′：计票出生与定义出生都是「挣来的记住」，不再是 shadow 永冻）
     const memIds = [...new Set(input.memoryIds ?? [])];
+    const aliases = [...new Set(input.aliases ?? [])];
     this.db.raw
       .prepare(
-        `INSERT INTO concepts (id, name, kind, description, description_history, aliases, frequency, memory_ids, domain, status, embedding, created_at, updated_at)
-         VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, 'active', ?, ?, ?)`,
+        `INSERT INTO concepts (id, name, name_key, kind, description, description_history, aliases, frequency, memory_ids, domain, status, embedding, embedding_version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
       )
       .run(
         id,
         input.name.trim(),
+        normName(input.name),
         input.kind,
         input.description ?? null,
-        JSON.stringify([...new Set(input.aliases ?? [])]),
+        JSON.stringify(aliases),
         Math.max(1, memIds.length),
         JSON.stringify(memIds),
         JSON.stringify([...new Set(input.domain ?? [])]),
         vec ? serializeEmbedding(vec) : null,
+        vec ? 1 : 0,
         now,
         now,
       );
+    this.syncAliasKeys(id, aliases, 'extract');
     return id;
+  }
+
+  /**
+   * 重建某概念的 alias 物化行（真源 = concepts.aliases 列，concept_alias_keys 只是可查索引）。
+   * 已存在行保留原 source（首次来源），新行记本次动作来源；集合差删除失言行。
+   */
+  private syncAliasKeys(conceptId: string, aliases: string[], source: string): void {
+    const keys = [
+      ...new Set(
+        aliases.filter((a) => typeof a === 'string' && a.trim()).map((a) => normName(a)),
+      ),
+    ];
+    const existing = this.db.raw
+      .prepare('SELECT alias_key FROM concept_alias_keys WHERE concept_id = ?')
+      .all(conceptId) as Array<{ alias_key: string }>;
+    const del = this.db.raw.prepare(
+      'DELETE FROM concept_alias_keys WHERE concept_id = ? AND alias_key = ?',
+    );
+    for (const r of existing) {
+      if (!keys.includes(r.alias_key)) del.run(conceptId, r.alias_key);
+    }
+    const ins = this.db.raw.prepare(
+      'INSERT OR IGNORE INTO concept_alias_keys (alias_key, concept_id, source, created_at) VALUES (?, ?, ?, ?)',
+    );
+    const now = Date.now();
+    for (const k of keys) ins.run(k, conceptId, source, now);
+  }
+
+  /**
+   * 挂载别名（跨名合并 / LLM 裁决 / 人工裁决后；提取路径的别名随 admit 写入，不走这里）。
+   * 边界（2026-11-19 拍板）：跨名不自动合并——alias 只在裁决动作后挂载，此处即挂载入口。
+   *
+   * @param conceptId - 目标概念
+   * @param alias - 别名原文（内部归一为 alias_key）
+   * @param source - 来源标记（审计用）
+   * @returns 概念存在与否
+   */
+  async attachAlias(
+    conceptId: string,
+    alias: string,
+    source: 'merge' | 'adjudicated' | 'manual' = 'manual',
+  ): Promise<boolean> {
+    const row = this.db.raw
+      .prepare('SELECT aliases FROM concepts WHERE id = ?')
+      .get(conceptId) as { aliases: string } | undefined;
+    if (!row) return false;
+    let aliases: string[];
+    try {
+      aliases = JSON.parse(row.aliases || '[]');
+      if (!Array.isArray(aliases)) throw new Error('not an array');
+    } catch {
+      // 损坏列 fail-loud（评审 F9）：拒绝覆盖式丢弃原内容——先修复该行再挂载
+      throw new Error(`concepts.aliases corrupt for ${conceptId}: refuse to overwrite`);
+    }
+    const trimmed = alias.trim();
+    if (!trimmed) return false; // 契约对齐：空别名拒绝（与 InMemory 实现一致）
+    const merged = new Set(aliases.filter((a): a is string => typeof a === 'string'));
+    merged.add(trimmed);
+    this.db.raw
+      .prepare('UPDATE concepts SET aliases = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify([...merged]), Date.now(), conceptId);
+    this.syncAliasKeys(conceptId, [...merged], source);
+    return true;
+  }
+
+  /** 按别名键查概念（alias_key = normName(alias)；多命中取最早创建） */
+  async findByAliasKey(aliasKey: string): Promise<ConceptNode | null> {
+    const row = this.db.raw
+      .prepare(
+        'SELECT c.* FROM concept_alias_keys k JOIN concepts c ON c.id = k.concept_id WHERE k.alias_key = ? ORDER BY c.created_at ASC, c.id ASC LIMIT 1',
+      )
+      .get(normName(aliasKey)) as unknown as ConceptRow | undefined;
+    return row ? this.rowToNode(row) : null;
+  }
+
+  /**
+   * 存量重嵌（OP-9R 9R-a）：`embedding_version < 1` 的行按 name+description 文本重嵌。
+   * 可重入（幂等）：中断重跑只处理剩余行；单批 limit 限流。无 embedding provider 时零操作。
+   *
+   * @param limit - 单批最大行数
+   * @returns 本批成功重嵌行数（embedBatch 失败条目留待下批，不静默丢）
+   */
+  async reembedLegacyConcepts(limit = 50): Promise<number> {
+    if (!this.embedding || !Number.isFinite(limit) || limit < 1) return 0;
+    const rows = this.db.raw
+      .prepare(
+        // updated_at 升序 = 轮转队列：失败条目被 bump 到队尾（见下），毒条目不会阻塞头部（评审 F4）
+        'SELECT id, name, description FROM concepts WHERE embedding_version < 1 ORDER BY updated_at ASC, id ASC LIMIT ?',
+      )
+      .all(limit) as Array<{ id: string; name: string; description: string | null }>;
+    if (rows.length === 0) return 0;
+    const vecs = await this.embedding.embedBatch(
+      rows.map((r) => conceptEmbeddingText(r.name, r.description)),
+    );
+    const upd = this.db.raw.prepare(
+      'UPDATE concepts SET embedding = ?, embedding_version = 1, updated_at = ? WHERE id = ?',
+    );
+    const bump = this.db.raw.prepare('UPDATE concepts SET updated_at = ? WHERE id = ?');
+    const now = Date.now();
+    let done = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const v = vecs[i];
+      if (!v || v.length === 0) {
+        // 失败条目移出本批头部（updated_at → now），下批先走其余行；留 version<1 继续重试
+        bump.run(now, rows[i]!.id);
+        continue;
+      }
+      upd.run(serializeEmbedding(v), now, rows[i]!.id);
+      done++;
+    }
+    return done;
+  }
+
+  /** 单行重嵌（合并/定义覆盖使 description 变化后调用）；失败归 version=0 交批任务补齐 */
+  private async reembedConceptRow(id: string): Promise<void> {
+    if (!this.embedding) return;
+    const row = this.db.raw
+      .prepare('SELECT name, description FROM concepts WHERE id = ?')
+      .get(id) as { name: string; description: string | null } | undefined;
+    if (!row) return;
+    try {
+      const vec = await this.embedding.embed(conceptEmbeddingText(row.name, row.description));
+      this.db.raw
+        .prepare('UPDATE concepts SET embedding = ?, embedding_version = 1, updated_at = ? WHERE id = ?')
+        .run(serializeEmbedding(vec), Date.now(), id);
+    } catch {
+      // 吞嵌入失败（不阻断合并）：version 归 0，reembedLegacyConcepts 下批补齐——不留旧向量充新
+      this.db.raw.prepare('UPDATE concepts SET embedding_version = 0 WHERE id = ?').run(id);
+    }
   }
 
   private insertMergeCandidate(
@@ -854,9 +1017,9 @@ export class SqliteConceptGraph implements ConceptGraphStore {
       | ConceptRow
       | undefined;
     if (!right && row.right_id.startsWith('pending:')) {
-      const pendingName = row.right_id.slice('pending:'.length).toLowerCase();
+      const pendingName = normName(row.right_id.slice('pending:'.length));
       const candidates = this.db.raw
-        .prepare('SELECT * FROM concepts WHERE LOWER(name) = ? ORDER BY created_at ASC, id ASC')
+        .prepare('SELECT * FROM concepts WHERE name_key = ? ORDER BY created_at ASC, id ASC')
         .all(pendingName) as unknown as ConceptRow[];
       // 同名多义项：取非 left 的第一个
       right = candidates.find((c) => c.id !== row.left_id);
@@ -903,6 +1066,13 @@ export class SqliteConceptGraph implements ConceptGraphStore {
       db.prepare(
         'UPDATE concepts SET frequency = frequency + ?, memory_ids = ?, domain = ?, aliases = ?, description = COALESCE(description, ?), description_history = ?, updated_at = ? WHERE id = ?',
       ).run(right.frequency, JSON.stringify([...memIds]), JSON.stringify([...domains]), JSON.stringify([...mergedAliases]), right.description ?? null, JSON.stringify(mergedHistory), Date.now(), left.id);
+      // COALESCE 补空 = description 变更 → 向量立即失效（版本归 0，评审 F2）；COMMIT 后行级重嵌
+      const descFilled = !left.description && !!right.description;
+      if (descFilled) {
+        db.prepare('UPDATE concepts SET embedding_version = 0 WHERE id = ?').run(left.id);
+      }
+      // alias 物化同步（评审 F1）：合并裁决是「裁决后挂载」的生产路径，索引必须同事务更新
+      this.syncAliasKeys(left.id, [...mergedAliases], 'merge');
       if (options?.canonicalKind && left.kind !== options.canonicalKind) {
         db.prepare('UPDATE concepts SET kind = ?, updated_at = ? WHERE id = ?').run(
           options.canonicalKind,
@@ -928,10 +1098,14 @@ export class SqliteConceptGraph implements ConceptGraphStore {
       db.prepare('DELETE FROM concept_edges WHERE source_id = target_id').run();
 
       db.prepare('DELETE FROM concepts WHERE id = ?').run(right.id);
+      // 生命周期对齐（评审 F7）：被并方的 alias 物化行随概念删除，不留孤儿
+      db.prepare('DELETE FROM concept_alias_keys WHERE concept_id = ?').run(right.id);
       db.prepare(
         'UPDATE concept_merge_candidates SET status = ?, resolved_at = ?, resolved_action = ? WHERE id = ?',
       ).run('merged', Date.now(), 'merge', id);
       db.exec('COMMIT');
+      // 向量跟口径走：补空行级重嵌（有 provider 成功置 1；失败留 version=0 交下批补齐）
+      if (descFilled) await this.reembedConceptRow(left.id);
     } catch (err) {
       db.exec('ROLLBACK');
       throw err instanceof Error
@@ -1052,6 +1226,8 @@ export class SqliteConceptGraph implements ConceptGraphStore {
       if (!connected.has(n.id) && safeJsonArray(n.memory_ids).length === 0) {
         this.db.raw.prepare('DELETE FROM concept_edges WHERE source_id = ? OR target_id = ?').run(n.id, n.id);
         this.db.raw.prepare('DELETE FROM concepts WHERE id = ?').run(n.id);
+        // 生命周期对齐（评审 F7）：GC 删概念即清 alias 物化行，不留孤儿
+        this.db.raw.prepare('DELETE FROM concept_alias_keys WHERE concept_id = ?').run(n.id);
         gcNodes += 1;
       }
     }

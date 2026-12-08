@@ -17,6 +17,7 @@ import { mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { ensureMemoryVecTable, loadSqliteVecOrDegrade } from './sqlite-vec.js';
+import { normName } from '../cognition-seeds.js';
 
 export interface AgentDatabaseOptions {
   /** 数据库文件路径（默认 ':memory:'） */
@@ -189,6 +190,17 @@ export class AgentDatabase {
           for (const c of missing) {
             this.db.exec(`ALTER TABLE concepts ADD COLUMN ${c} TEXT NOT NULL DEFAULT '[]'`);
           }
+          // name_key / embedding_version（OP-9R 9R-a）：物化归一列 + 向量格式版本
+          const missingKeys = ['name_key', 'embedding_version'].filter(
+            (c) => !cols.some((col) => col.name === c),
+          );
+          for (const c of missingKeys) {
+            this.db.exec(
+              c === 'name_key'
+                ? 'ALTER TABLE concepts ADD COLUMN name_key TEXT'
+                : 'ALTER TABLE concepts ADD COLUMN embedding_version INTEGER NOT NULL DEFAULT 0',
+            );
+          }
         }
         // concept_edges_aux.description：候选期保留边释义（M1），纯增量列同规则补列
         const auxCols = this.db
@@ -196,6 +208,18 @@ export class AgentDatabase {
           .all() as Array<{ name: string }>;
         if (auxCols.length > 0 && !auxCols.some((col) => col.name === 'description')) {
           this.db.exec(`ALTER TABLE concept_edges_aux ADD COLUMN description TEXT`);
+        }
+        // name_key 回填（OP-9R 9R-a）：物化 normName(name)——SQLite LOWER() 折不了非 ASCII，
+        // 归一必须走 JS 单一真源（cognition-seeds.normName）。幂等：只补 NULL 行。
+        // 表存在才回填（新库此处 concepts 尚未创建——CREATE 将带列建空表，无需回填）。
+        if (cols.length > 0) {
+          const orphans = this.db
+            .prepare('SELECT id, name FROM concepts WHERE name_key IS NULL')
+            .all() as Array<{ id: string; name: string }>;
+          if (orphans.length > 0) {
+            const upd = this.db.prepare('UPDATE concepts SET name_key = ? WHERE id = ?');
+            for (const r of orphans) upd.run(normName(r.name), r.id);
+          }
         }
       } catch (e) {
         // PRAGMA/ALTER 失败必须显式冒泡：吞掉会让缺列库在首次定义覆盖时才炸
@@ -207,6 +231,7 @@ export class AgentDatabase {
     this.db.exec(`
       DROP TABLE IF EXISTS concept_edges_aux;
       DROP TABLE IF EXISTS concept_merge_candidates;
+      DROP TABLE IF EXISTS concept_alias_keys;
       DROP TABLE IF EXISTS concept_edges;
       DROP TABLE IF EXISTS concepts;
     `);
@@ -284,6 +309,7 @@ export class AgentDatabase {
       CREATE TABLE IF NOT EXISTS concepts (
         id          TEXT PRIMARY KEY,
         name        TEXT NOT NULL,
+        name_key    TEXT,
         kind        TEXT NOT NULL DEFAULT 'construct',
         description TEXT,
         description_history TEXT NOT NULL DEFAULT '[]',
@@ -293,6 +319,7 @@ export class AgentDatabase {
         domain      TEXT NOT NULL DEFAULT '[]',
         status      TEXT NOT NULL DEFAULT 'shadow',
         embedding   TEXT,
+        embedding_version INTEGER NOT NULL DEFAULT 0,
         created_at  INTEGER NOT NULL,
         updated_at  INTEGER NOT NULL
       );
@@ -352,7 +379,19 @@ export class AgentDatabase {
         UNIQUE(name_key, kind)
       );
 
+      -- ── 概念别名展开表（concept_aliases 物化索引；真源 = concepts.aliases 列）──
+      -- 跨名合并/人工裁决挂载的别名在此可查（alias_key = normName(alias)）；来源可审计
+      CREATE TABLE IF NOT EXISTS concept_alias_keys (
+        alias_key   TEXT NOT NULL,
+        concept_id  TEXT NOT NULL,
+        source      TEXT NOT NULL DEFAULT 'extract',
+        created_at  INTEGER NOT NULL,
+        UNIQUE(alias_key, concept_id)
+      );
+
       CREATE INDEX IF NOT EXISTS idx_concepts_name ON concepts(name);
+      CREATE INDEX IF NOT EXISTS idx_concepts_name_key ON concepts(name_key);
+      CREATE INDEX IF NOT EXISTS idx_alias_keys_concept ON concept_alias_keys(concept_id);
       CREATE INDEX IF NOT EXISTS idx_concepts_status ON concepts(status);
       CREATE INDEX IF NOT EXISTS idx_concepts_kind ON concepts(kind);
       CREATE INDEX IF NOT EXISTS idx_edges_source ON concept_edges(source_id);
@@ -496,6 +535,48 @@ export class AgentDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_memory_backfill_status ON memory_backfill(status);
     `);
+
+    // concept_alias_keys 展开回填（OP-9R 9R-a）：真源 = concepts.aliases 列，此表只是可查
+    // 索引。幂等：INSERT OR IGNORE + UNIQUE(alias_key, concept_id)；必须在建表 exec 之后
+    // 跑（migrate 阶段此表尚不存在）。单事务批量（评审 F8）：消除逐条自动提交的启动开销。
+    // 这也是各写路径漏同步时的自愈兜底（下次启动补齐）——漏同步的会话内缺口由写路径自身负责。
+    const aliasRows = this.db
+      .prepare('SELECT id, aliases FROM concepts')
+      .all() as Array<{ id: string; aliases: string }>;
+    const insAlias = this.db.prepare(
+      "INSERT OR IGNORE INTO concept_alias_keys (alias_key, concept_id, source, created_at) VALUES (?, ?, 'extract', ?)",
+    );
+    const aliasNow = Date.now();
+    let corruptAliasRows = 0;
+    this.db.exec('BEGIN');
+    try {
+      for (const r of aliasRows) {
+        let aliases: unknown;
+        try {
+          aliases = JSON.parse(r.aliases || '[]');
+        } catch {
+          corruptAliasRows++; // 损坏 JSON 列可观测（评审 F9）：计数 + warn，不静默
+          continue;
+        }
+        if (!Array.isArray(aliases)) {
+          corruptAliasRows++;
+          continue;
+        }
+        for (const a of aliases) {
+          if (typeof a !== 'string' || !a.trim()) continue;
+          insAlias.run(normName(a), r.id, aliasNow);
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw new Error(`concept_alias_keys backfill failed: ${(err as Error).message}`);
+    }
+    if (corruptAliasRows > 0) {
+      console.warn(
+        `[memory-db] concepts.aliases 损坏 ${corruptAliasRows} 行（alias 展开缺失，可查性受损；请修复该列 JSON）`,
+      );
+    }
   }
 
   /**

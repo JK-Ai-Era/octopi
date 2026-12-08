@@ -287,6 +287,37 @@ export class InMemoryConceptGraph implements ConceptGraphStore {
     return removed;
   }
 
+  async attachAlias(
+    conceptId: string,
+    alias: string,
+    _source: 'merge' | 'adjudicated' | 'manual' = 'manual',
+  ): Promise<boolean> {
+    const node = this.nodes.get(conceptId);
+    if (!node) return false;
+    const trimmed = alias.trim();
+    if (!trimmed) return false;
+    const aliases = node.aliases ?? (node.aliases = []);
+    if (!aliases.includes(trimmed)) {
+      aliases.push(trimmed);
+      node.updatedAt = Date.now(); // 契约对齐 SQLite：挂载是变更，动 updatedAt
+    }
+    return true;
+  }
+
+  async findByAliasKey(aliasKey: string): Promise<ConceptNode | null> {
+    const key = normName(aliasKey);
+    // 多命中取最早创建（契约对齐 SQLite 版 ORDER BY created_at ASC, id ASC）
+    const hits = [...this.nodes.values()]
+      .filter((n) => (n.aliases ?? []).some((a) => normName(a) === key))
+      .sort((a, b) => a.createdAt - b.createdAt);
+    return hits[0] ?? null;
+  }
+
+  async reembedLegacyConcepts(): Promise<number> {
+    // 内存图无 embedding provider——接口承诺的降级语义（无 provider 零操作），非占位假数据
+    return 0;
+  }
+
   /** 义项指纹冲突：仅 kind 不同。domain 是多值标签不参与义项判定（同名同 kind 合并且 domain 取并集） */
   private fingerprintConflict(
     existing: ConceptNode,

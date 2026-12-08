@@ -358,9 +358,18 @@ async function handler(
     config,
   );
 
-  // 2. 衰减 + 无支撑 GC + 出生候选 TTL 遗忘（R7′：压缩不了就忘）
+  // 2. 衰减 + 无支撑 GC + 出生候选 TTL 遗忘（R7′：压缩不了就忘）+ 存量重嵌补批（OP-9R 9R-a：
+  //    name+description 新格式向量，每 tick 限量补到 embedding_version=1，跑完自然空转）
   const decay = await store.applyDecay();
   const birthExpired = await store.expireBirthCandidates();
+  // 重嵌降级（评审 F3）：provider 整体失败不吞并确定性巩固——3/4 照跑，失败显式进遥测
+  let reembedded = 0;
+  let reembedError: string | null = null;
+  try {
+    reembedded = await store.reembedLegacyConcepts(50);
+  } catch (err) {
+    reembedError = err instanceof Error ? err.message : String(err);
+  }
 
   // 3. 晋升：memoryIds 支撑 ≥ promoteMinSupport 的 shadow 节点（裁决合并后重新计支撑）
   const graph = await store.getFullGraph();
@@ -401,7 +410,9 @@ async function handler(
           role: 'system',
           content:
             `cognition.steward.consolidated decayed=${decay.decayedEdges} gcNodes=${decay.gcNodes} ` +
-            `birthExpired=${birthExpired} ` +
+            `birthExpired=${birthExpired} reembedded=${reembedded}` +
+            (reembedError ? ` reembed=failed reason=${reembedError}` : '') +
+            ` ` +
             `promoted=${toPromote.length} ${adjudicationLine} ` +
             `capacity=${capacity} nodes=${stats.nodes} edges=${stats.edges} ` +
             `skipped=[${SKIPPED_STEPS.join(',')}]`,
