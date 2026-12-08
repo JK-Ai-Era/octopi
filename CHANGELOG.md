@@ -6,7 +6,54 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.138.10 (2026-12-08)
+## v0.138.11 (2026-12-09)
+
+### PulseScheduler persistent phase + overdue catch-up (OP-9R 9R-b)
+
+Pulse ticks were driven by in-process `setInterval`, so any `intervalMs`
+longer than the gateway's uptime starved structurally — every restart reset
+the phase and the tick never came (the `runOnStart` first hop of v0.118.33
+was only a stopgap). This lands the root fix:
+
+- **Persistent phase**: each pulse key's `lastFireAt` is kept in
+  `OCTOPI_HOME/pulse-phase.json` via the new `PulsePhaseStore` port
+  (`JsonPulsePhaseStore`: atomic tmp+rename; corrupt file = loud warn +
+  empty table). An **arm-time anchor** is recorded on first sight, so keys
+  that have never fired still carry a phase — cold keys survive restart
+  loops too.
+- **Overdue catch-up**: on first sight of a key, an overdue phase
+  (`now − last ≥ intervalMs`) fires exactly one catch-up hop and the timer
+  re-arms from there. `PulseSpec.catchUp` (`'skip' | 'fire_once'`, value
+  domain aligned with `ScheduleCatchUp`) defaults to `fire_once` — pulses
+  are idempotent governance ticks, so catching up is safe; session
+  schedules keep their `skip` default to avoid surprising user tasks. No
+  producer sets `catchUp` yet, so all existing pulses run the default.
+  `runOnStart` keys keep first-hop semantics (at most one hop per key at
+  startup, no double fire).
+- **Fire accounting on dispatch** (success and failure alike): a failing
+  tick must not re-arm an immediate catch-up retry loop; the debt is left
+  for the next period. `stop()` keeps the phase (shutdown-restart continuity).
+- **Grace-pruned phase**: `pulseInventory` reports an unreachable instance
+  as a plain absence (`Promise.allSettled` skips it), so a single absence
+  is *not* an unsubscribe — phase entries are dropped only after 3
+  consecutive resync absences (also prunes orphans left by offline
+  removals). Subsystem `config.yaml` comments updated to match (the
+  "no catch-up / timers reset on restart" notes were stale).
+- Tests: 11 new cases (cold-key catch-up across restart, absence grace,
+  skip/`runOnStart` merge, failed-fire accounting, store failure
+  degradation, catch-up normalization); `tests/bootstrap-replicas.test.ts`
+  now isolates `OCTOPI_HOME` (it previously wrote state files into the
+  developer's real home).
+
+Also riding in this working batch (not part of the scheduler fix): the
+internal `arch/open-problems.md` ledger review pass (internal handoff
+ledger, not tracked in git) — OP-6 archived (decay type curves landed;
+continuous model / lazy decay parked behind real demand), decisions
+recorded for OP-2 / OP-5 / OP-9 / OP-9R / OP-10, and 9R-b marked landed
+above (its `trigger.source` side-item is explicitly parked: the audit
+write point could not be located and is not being changed blind).
+
+
 
 ### Stream guard: pseudo tool_call interception against gateway stream pollution
 

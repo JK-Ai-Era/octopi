@@ -5,7 +5,7 @@ description: 记忆库治理：连续衰减、重复合并、软删除、保护�
 sense:
   source: schedule
   # 治理门槛全是天/周/月级（保护窗 24h/衰减 90d/shadow TTL 14d）——日批匹配时间尺度；
-  # runOnStart 抗重启饿死（interval 计时器随进程清零，OP-9R 记账）
+  # runOnStart = 启动首跳兜底（相位持久 + 逾期补跳已根治重启饿死，OP-9R）
   interval: 86400000
   runOnStart: true
   # 首跳序 1/5（数据流链首）：先于 consolidate 跑完，下游吃到刚产出的合并结果

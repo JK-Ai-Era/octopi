@@ -4,13 +4,13 @@
  * - serve start 提示信息解析 run 实例行（readRunInstanceLines）
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
 import type { ModelProvider } from '@octopi-agent/core/interfaces/model-provider.js';
 import type { AgentDefinition } from '@octopi-agent/engine/harness/shared/types/agent-definition.js';
 import { InMemorySessionStore } from '@octopi-agent/engine/integration/storage/memory.js';
 import { readRunInstanceLines } from '../src/cli/daemon.js';
-import { writeFileSync, mkdtempSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -41,9 +41,20 @@ function makeAgent(id: string): AgentDefinition {
 
 describe('启动收敛：replicasPerVersion 自举 N 副本', () => {
   const gateways: Gateway[] = [];
+  // home 隔离（评审 P2-3）：Gateway.start() 会落 OCTOPI_HOME 状态文件
+  // （pulse-phase.json / schedules.db / registry.db…），不得污染开发者真实 home
+  const prevHome = process.env.OCTOPI_HOME;
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'octopi-bootstrap-replicas-'));
+    process.env.OCTOPI_HOME = home;
+  });
   afterEach(async () => {
     for (const g of gateways) await g.stop();
     gateways.length = 0;
+    if (prevHome === undefined) delete process.env.OCTOPI_HOME;
+    else process.env.OCTOPI_HOME = prevHome;
+    rmSync(home, { recursive: true, force: true });
   });
 
   it('replicasPerVersion=2 → 自举 2 个 run 实例（run-0 / run-1，各带 pid+port）', async () => {

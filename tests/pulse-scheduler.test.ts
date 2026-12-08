@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PulseScheduler, type PulseFleet } from '../packages/gateway/src/gateway/pulse-scheduler.js';
+import { PulseScheduler, type PulseFleet, type PulsePhaseStore } from '../packages/gateway/src/gateway/pulse-scheduler.js';
 import type { PulseSpec } from '../packages/engine/src/harness/activation/run-protocol.js';
 
 interface FakeFleet extends PulseFleet {
@@ -42,6 +42,19 @@ function makeFleet(inventory: Array<{ instanceId: string; spec: PulseSpec }>): F
 }
 
 const keys = (fleet: FakeFleet): string[] => fleet.fired.map((f) => f.key);
+
+/** 内存相位 store（验证 PulsePhaseStore 契约；持久实现见 pulse-phase-store.test.ts） */
+function makePhase(initial: Record<string, number> = {}) {
+  const state: Record<string, number> = { ...initial };
+  return {
+    state,
+    load: (): Record<string, number> => ({ ...state }),
+    save: (s: Readonly<Record<string, number>>): void => {
+      for (const k of Object.keys(state)) delete state[k];
+      Object.assign(state, s);
+    },
+  } satisfies PulsePhaseStore & { state: Record<string, number> };
+}
 
 describe('PulseScheduler', () => {
   beforeEach(() => {
@@ -240,5 +253,183 @@ describe('PulseScheduler', () => {
     await scheduler.resync(); // 闸门挡：不得重建 timer/首跳
     await vi.advanceTimersByTimeAsync(300_000);
     expect(keys(fleet).filter((k) => k === 'a:gate')).toHaveLength(1); // 仅 start 的首跳，无 tick
+  });
+
+  // ── OP-9R：持久相位 + 逾期补跳 ──
+
+  it('逾期补跳：持久相位显示欠账时缺省 fire_once 补一跳后重排', async () => {
+    const fleet = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:due', intervalMs: 1000 } }]);
+    const phase = makePhase({ 'a:due': Date.now() - 5000 });
+    const scheduler = new PulseScheduler({ fleet, phaseStore: phase });
+    await scheduler.start();
+    expect(keys(fleet)).toEqual(['a:due']); // 逾期补一跳
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(keys(fleet)).toEqual(['a:due', 'a:due']); // 补跳后从补跳时刻重排
+    scheduler.stop();
+  });
+
+  it('逾期 skip：顺延不补（对齐 ScheduleCatchUp 的 skip 语义）', async () => {
+    const fleet = makeFleet([
+      { instanceId: 'run-0', spec: { key: 'a:due', intervalMs: 1000, catchUp: 'skip' } },
+    ]);
+    const phase = makePhase({ 'a:due': Date.now() - 5000 });
+    const scheduler = new PulseScheduler({ fleet, phaseStore: phase });
+    await scheduler.start();
+    expect(keys(fleet)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(keys(fleet)).toEqual(['a:due']);
+    scheduler.stop();
+  });
+
+  it('未逾期不补；runOnStart 逾期只走首跳不双发', async () => {
+    const fleet = makeFleet([
+      { instanceId: 'run-0', spec: { key: 'a:fresh', intervalMs: 1000 } },
+      { instanceId: 'run-0', spec: { key: 'a:start', intervalMs: 1000, runOnStart: true } },
+    ]);
+    const now = Date.now();
+    const phase = makePhase({ 'a:fresh': now - 100, 'a:start': now - 5000 });
+    const scheduler = new PulseScheduler({ fleet, phaseStore: phase });
+    await scheduler.start();
+    expect(keys(fleet)).toEqual(['a:start']); // fresh 未逾期不补；start 逾期仅首跳一次
+    scheduler.stop();
+  });
+
+  it('点火即记账（失败同记，防补跳重试风暴）；stop 保留相位', async () => {
+    const fleet = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:bad', intervalMs: 1000 } }]);
+    fleet.failKeys.add('a:bad');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const phase = makePhase();
+    const scheduler = new PulseScheduler({ fleet, phaseStore: phase });
+    await scheduler.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fleet.fired).toHaveLength(0); // pulse 失败
+    expect(phase.state['a:bad']).toBe(Date.now()); // 记账照写
+    scheduler.stop();
+    expect(phase.state['a:bad']).toBeDefined(); // stop 不清相位（停机重启要接续）
+    warn.mockRestore();
+  });
+
+  it('重启接续：同 phaseStore 重建后未逾期不补跳', async () => {
+    const phase = makePhase();
+    const fleet1 = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:keep', intervalMs: 1000 } }]);
+    const s1 = new PulseScheduler({ fleet: fleet1, phaseStore: phase });
+    await s1.start();
+    await vi.advanceTimersByTimeAsync(1000); // fire → 记账
+    s1.stop();
+
+    const fleet2 = makeFleet([{ instanceId: 'run-1', spec: { key: 'a:keep', intervalMs: 1000 } }]);
+    const s2 = new PulseScheduler({ fleet: fleet2, phaseStore: phase });
+    await s2.start(); // 刚 fire 过 → 未逾期，不补
+    expect(keys(fleet2)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(keys(fleet2)).toEqual(['a:keep']);
+    s2.stop();
+  });
+
+  it('缺席宽限：相位保留至连续 3 轮缺席（误拆不丢账），到期清理孤儿（P1-2/P2-1）', async () => {
+    const fleet = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:gone', intervalMs: 1000 } }]);
+    const phase = makePhase({ 'a:gone': Date.now() - 5000 });
+    const scheduler = new PulseScheduler({ fleet, phaseStore: phase });
+    await scheduler.start(); // 逾期补跳 → 记账
+    expect(phase.state['a:gone']).toBeDefined();
+    fleet.inventory = [];
+    await scheduler.resync(); // 缺席 1 轮：调度即刻拆除，相位保留（可能只是实例不可达/换代）
+    expect(phase.state['a:gone']).toBeDefined();
+    await scheduler.resync(); // 2 轮仍保留
+    expect(phase.state['a:gone']).toBeDefined();
+    await scheduler.resync(); // 3 轮到期：真删除/孤儿 → 清
+    expect(phase.state['a:gone']).toBeUndefined();
+    scheduler.stop();
+  });
+
+  it('误拆保护：缺席 1 轮后重现，按保留相位判逾期补跳（P1-2）', async () => {
+    const fleet = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:blip', intervalMs: 1000 } }]);
+    const phase = makePhase();
+    const scheduler = new PulseScheduler({ fleet, phaseStore: phase });
+    await scheduler.start(); // arm 锚点记账，未逾期不 fire
+    expect(keys(fleet)).toEqual([]);
+    fleet.inventory = [];
+    await scheduler.resync(); // 缺席 1 轮：调度拆除，相位保留
+    expect(phase.state['a:blip']).toBeDefined();
+    await vi.advanceTimersByTimeAsync(1500); // 离锚已 1.5 个周期
+    fleet.inventory = [{ instanceId: 'run-0', spec: { key: 'a:blip', intervalMs: 1000 } }];
+    await scheduler.resync(); // 重现 = 新见 key，按保留相位判逾期 → 补跳
+    expect(keys(fleet)).toEqual(['a:blip']);
+    scheduler.stop();
+  });
+
+  it('P1-1：从未点火的 key 跨重启按 arm 锚点补跳（首火前不再饿死）', async () => {
+    const phase = makePhase();
+    const fleet1 = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:cold', intervalMs: 1000 } }]);
+    const s1 = new PulseScheduler({ fleet: fleet1, phaseStore: phase });
+    await s1.start(); // arm 锚点，未逾期 → 不 fire
+    expect(keys(fleet1)).toEqual([]);
+    expect(phase.state['a:cold']).toBeDefined(); // 首火前已有账
+    s1.stop();
+    await vi.advanceTimersByTimeAsync(2500); // 进程死了 2.5 个周期，一跳都没 fire 过
+    const fleet2 = makeFleet([{ instanceId: 'run-1', spec: { key: 'a:cold', intervalMs: 1000 } }]);
+    const s2 = new PulseScheduler({ fleet: fleet2, phaseStore: phase });
+    await s2.start();
+    expect(keys(fleet2)).toEqual(['a:cold']); // 从未 fire 过也按锚点补跳
+    s2.stop();
+  });
+
+  it('save 失败 fail-loud warn、调度不中断（P2-4）', async () => {
+    const fleet = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:x', intervalMs: 1000 } }]);
+    const phase = makePhase();
+    phase.save = () => {
+      throw new Error('disk full');
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const scheduler = new PulseScheduler({ fleet, phaseStore: phase });
+    await scheduler.start(); // 锚点 persist 失败 → warn
+    expect(warn).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(keys(fleet)).toEqual(['a:x']); // 调度照跑
+    scheduler.stop();
+    warn.mockRestore();
+  });
+
+  it('load 抛错 fail-loud warn + 从空相位起排（P2-4）', async () => {
+    const fleet = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:x', intervalMs: 1000 } }]);
+    const phase = makePhase();
+    phase.load = () => {
+      throw new Error('io');
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const scheduler = new PulseScheduler({ fleet, phaseStore: phase });
+    await scheduler.start();
+    expect(warn).toHaveBeenCalled();
+    expect(keys(fleet)).toEqual([]); // 空表 = 无逾期判定，正常起排
+    scheduler.stop();
+    warn.mockRestore();
+  });
+
+  it('catchUp 归一：显式 fire_once 与缺省等价，不触发 timer 重建（P2-6）', async () => {
+    const fleet = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:k', intervalMs: 1000 } }]);
+    const scheduler = new PulseScheduler({ fleet, phaseStore: makePhase() });
+    await scheduler.start();
+    await vi.advanceTimersByTimeAsync(500);
+    fleet.inventory = [
+      { instanceId: 'run-0', spec: { key: 'a:k', intervalMs: 1000, catchUp: 'fire_once' } },
+    ];
+    await scheduler.resync(); // 归一等价 → 不重建 timer
+    await vi.advanceTimersByTimeAsync(500);
+    expect(keys(fleet)).toEqual(['a:k']); // 相位未被打断：t=1000 恰好一跳（重建则会延后）
+    scheduler.stop();
+  });
+
+  it('spec 变更重建 timer 不误补跳（逾期判定只对新见 key）', async () => {
+    const fleet = makeFleet([{ instanceId: 'run-0', spec: { key: 'a:k', intervalMs: 1000 } }]);
+    const phase = makePhase({ 'a:k': Date.now() - 200 }); // 新鲜
+    const scheduler = new PulseScheduler({ fleet, phaseStore: phase });
+    await scheduler.start();
+    expect(keys(fleet)).toEqual([]);
+    fleet.inventory = [
+      { instanceId: 'run-0', spec: { key: 'a:k', intervalMs: 500 } },
+    ];
+    await scheduler.resync(); // interval 变更 → 重建，不补
+    expect(keys(fleet)).toEqual([]);
+    scheduler.stop();
   });
 });

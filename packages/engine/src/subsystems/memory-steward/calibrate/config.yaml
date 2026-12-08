@@ -5,7 +5,7 @@ description: 召回地板校准维护：陈旧判定触发重算 + near-miss/旁
 sense:
   source: schedule
   # 校准触发器全是 14 天/1.5× 量级；日批作惰性触发（检索路径）之外的兜底，
-  # runOnStart 抗重启饿死（interval 计时器随进程清零，OP-9R 记账）
+  # runOnStart = 启动首跳兜底（相位持久 + 逾期补跳已根治重启饿死，OP-9R）
   interval: 86400000
   runOnStart: true
   startupDelayMs: 0

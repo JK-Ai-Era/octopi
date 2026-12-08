@@ -115,6 +115,7 @@ import { AgentRuntime, ExplicitRouter } from '@octopi-agent/engine/harness/activ
 import type { InProcessAgentHandle } from '@octopi-agent/engine/harness/run/run-host.js';
 import { RemoteRunBackend } from './remote-run-backend.js';
 import { PulseScheduler } from './pulse-scheduler.js';
+import { JsonPulsePhaseStore } from './pulse-phase-store.js';
 import { FleetRunBackend, type InstanceBackend } from './supervise/fleet-backend.js';
 import { FleetOps, type SpawnOutcome } from './supervise/ops.js';
 import type { InstanceRecord } from './supervise/registry.js';
@@ -1470,6 +1471,8 @@ export class Gateway {
         resolvePulseOwner: (key) => this.fleet.resolvePulseOwner(key),
         clearPulseOwner: (key) => this.fleet.clearPulseOwner(key),
       },
+      // 相位持久（OP-9R 根治）：点火时刻跨重启接续，长 interval 不再因重启清零饿死
+      phaseStore: new JsonPulsePhaseStore(join(getOctopiHome(), 'pulse-phase.json')),
     });
     await this.pulseScheduler.start();
     for (const agent of this.agents.values()) {

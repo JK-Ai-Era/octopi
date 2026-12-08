@@ -185,6 +185,12 @@ export interface PulseSpec {
   runOnStart?: boolean;
   /** 首跳延迟（毫秒）——多子系统按数据流依赖序错峰（govern 先于下游巩固/归因跑完） */
   startupDelayMs?: number;
+  /**
+   * 重启/重现错过点火策略：`fire_once` 逾期补一跳后从补跳时刻重排；`skip` 顺延不补。
+   * 值域对齐 `harness/session/schedules` 的 `ScheduleCatchUp`（缺省 `fire_once`——pulse 是
+   * 幂等治理型周期任务，补跳安全；schedules 面向用户任务，缺省 `skip` 防误补打扰）。
+   */
+  catchUp?: 'skip' | 'fire_once';
 }
 
 /**
