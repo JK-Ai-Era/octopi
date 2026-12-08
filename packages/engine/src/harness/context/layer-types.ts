@@ -133,6 +133,8 @@ export interface LayerContent {
   layerId: ContextLayerId;
   /** 已格式化的注入正文（含标题时由层自行决定） */
   text: string;
+  /** 语义补位命中的条目 id（OP-5 记录制；wisdom 层用）——随 manifest 传 runner 落归因窗口 */
+  semanticHitIds?: string[];
   /** 正文估算 token（层负责填，Assembler 可覆写校准） */
   tokens: number;
   /** 层内截断/丢弃说明（可观测；不进入 system prompt） */
@@ -200,6 +202,8 @@ export interface LayerManifestEntry {
   /** 装配位置（E8）；缺省 system */
   placement?: LayerPlacement;
   included: boolean;
+  /** 语义补位命中的条目 id（OP-5 记录制；wisdom 层用）——runner 落归因窗口 semanticHitIds */
+  semanticHitIds?: string[];
   tokens: number;
   /** 本层硬顶 token（仅 layerShares 配置过的层）；无单层上限时缺省 */
   budgetTokens?: number;

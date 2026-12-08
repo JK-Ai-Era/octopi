@@ -25,6 +25,12 @@ export interface WisdomRunWindowInfo {
   agentId?: string;
   /** run 收尾原因（completed/aborted/error…）——仅作判官上下文 */
   outcome: string;
+  /**
+   * 注入时经语义补位命中的条目 id（OP-5 记录制）：语义命中依赖向量状态、无法
+   * 确定性重算，随窗口落账——归因路由据此判 scenario 必判（评审 F1：重算制会让
+   * 语义命中落 sampled，窗口一关证据即丢）。
+   */
+  semanticHitIds?: string[];
   /** 本轮任务/查询文本 */
   query: string;
   /** 本轮注入的 wisdom id（装配 manifest sources） */
@@ -137,6 +143,7 @@ export async function recordWisdomRunWindow(
     query: info.query,
     outcome: info.outcome,
     injectedIds: entries.map((e) => e.id),
+    semanticHitIds: info.semanticHitIds?.filter((id) => byId.has(id)),
     citations: extractCitations(info.assistantTexts, entries),
   });
 }
@@ -144,8 +151,9 @@ export async function recordWisdomRunWindow(
 /**
  * 候选路由：cited / scenario 命中必判；core 常驻只抽样。
  *
- * 注入时的命中可由 (entry, window.query) 确定性重算（同一 matcher、同一 query），
- * 无需在窗口里冗余记录 bucket。终态条目（retired/superseded/candidate）不进候选。
+ * 字面命中可由 (entry, window.query) 确定性重算；**语义命中不可重算**（依赖向量
+ * 状态）——由注入侧随窗口落 `semanticHitIds`（记录制，评审 F1）。终态条目
+ * （retired/superseded/candidate）不进候选。
  *
  * @param windows - 未判决窗口
  * @param entries - 条目全集（含终态，内部过滤）
@@ -155,13 +163,16 @@ export async function recordWisdomRunWindow(
 export function selectAttributionCandidates(
   windows: WisdomAttributionWindow[],
   entries: WisdomEntry[],
-  options?: { sampleMax?: number },
+  options?: {
+    sampleMax?: number;
+  },
 ): AttributionCandidate[] {
   const byId = new Map(entries.map((e) => [e.id, e]));
   const sampleMax = options?.sampleMax ?? 2;
   const mandatory: AttributionCandidate[] = [];
   const sampled: AttributionCandidate[] = [];
   for (const w of windows) {
+    const semanticHitIds = new Set(w.semanticHitIds ?? []);
     for (const id of w.injectedIds) {
       const entry = byId.get(id);
       if (!entry) continue;
@@ -169,7 +180,9 @@ export function selectAttributionCandidates(
         continue;
       }
       const cited = w.citations.some((c) => c.wisdomId === id);
-      const scenarioHit = scenarioMatchDetail(entry, w.query).score > 0;
+      // 语义命中（记录制）与字面重算同权：scenario 命中必判
+      const scenarioHit =
+        semanticHitIds.has(id) || scenarioMatchDetail(entry, w.query).score > 0;
       if (cited) mandatory.push({ window: w, entry, route: 'cited' });
       else if (scenarioHit) mandatory.push({ window: w, entry, route: 'scenario' });
       else sampled.push({ window: w, entry, route: 'sampled' });
@@ -190,7 +203,10 @@ export function selectAttributionCandidates(
 export function planAttributionBatch(
   windows: WisdomAttributionWindow[],
   entries: WisdomEntry[],
-  options?: { sampleMax?: number; maxPairs?: number },
+  options?: {
+    sampleMax?: number;
+    maxPairs?: number;
+  },
 ): AttributionBatch {
   const cands = selectAttributionCandidates(windows, entries, {
     sampleMax: options?.sampleMax,

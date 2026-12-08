@@ -774,6 +774,8 @@ export class WisdomLayer extends BaseLayer {
     return this.content(truncated, {
       dropped,
       sources: kept.map((p) => p.entry.id),
+      // 语义补位命中（OP-5 记录制，评审 F1）：随 manifest → runner 落归因窗口
+      semanticHitIds: kept.filter((p) => p.semanticHit).map((p) => p.entry.id),
     });
   }
 }

@@ -1226,6 +1226,7 @@ export class SessionAwareRunner {
     let observerEndReason: string | undefined;
     /** Wisdom 归因窗口素材（装配时抓 sources/query，收尾时切本轮 assistant 文本） */
     let wisdomInjectedIds: string[] = [];
+    let wisdomSemanticHitIds: string[] = [];
     let runQueryText = '';
     let runMessagesBase = 0;
     /**
@@ -1865,6 +1866,9 @@ export class SessionAwareRunner {
             // 归因窗口素材（学习环，非观测）：本轮 wisdom sources + query + 消息基线
             wisdomInjectedIds =
               assembled.manifest.layers.find((l) => l.id === 'wisdom')?.sources ?? [];
+            // 语义补位命中（OP-5 记录制）：随窗口落账，归因路由据此判 scenario 必判
+            wisdomSemanticHitIds =
+              assembled.manifest.layers.find((l) => l.id === 'wisdom')?.semanticHitIds ?? [];
             runQueryText = layerQuery;
             runMessagesBase = session.messages.length;
             this.emitObserved({
@@ -3046,6 +3050,7 @@ export class SessionAwareRunner {
             outcome: runEndReason,
             query: runQueryText,
             injectedIds: wisdomInjectedIds,
+            semanticHitIds: wisdomSemanticHitIds,
             assistantTexts: collectRunAssistantTexts(observerFinalMessages, runMessagesBase),
           });
         } catch (err) {

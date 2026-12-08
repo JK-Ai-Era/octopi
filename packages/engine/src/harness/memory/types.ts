@@ -362,6 +362,8 @@ export interface WisdomInjectPick {
   entry: WisdomEntry;
   /** core = 常备小核心；scenario = 本轮匹配；trial = 轮转试用名额 */
   bucket: 'core' | 'scenario' | 'trial';
+  /** 本轮命中是否含语义补位（OP-5：embedding 主判）——归因窗口按此记 semanticHitIds */
+  semanticHit?: boolean;
   /** 场景匹配分（core 为 1；trial 轮转为弱相关场景分 >0——R4 match>0 搭车） */
   score: number;
 }
@@ -394,6 +396,11 @@ export interface WisdomAttributionWindowInput {
   agentId?: string;
   /** 本轮任务/查询文本（判官 digest 证据） */
   query: string;
+  /**
+   * 注入时经语义补位命中的条目 id（OP-5 记录制）：语义命中依赖向量状态、无法
+   * 确定性重算，必须随窗口落账——归因路由据此判 scenario 必判，不靠重算。
+   */
+  semanticHitIds?: string[];
   /** run 收尾原因（completed/aborted/error…）——仅作判官上下文，不作判决 */
   outcome: string;
   /** 本轮注入的 wisdom id（装配 manifest sources） */

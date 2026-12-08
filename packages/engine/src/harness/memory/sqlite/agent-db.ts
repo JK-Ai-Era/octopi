@@ -506,6 +506,7 @@ export class AgentDatabase {
         outcome      TEXT NOT NULL DEFAULT '',
         injected_ids TEXT NOT NULL DEFAULT '[]',
         citations    TEXT NOT NULL DEFAULT '[]',
+        semantic_hit_ids TEXT NOT NULL DEFAULT '[]',
         created_at   INTEGER NOT NULL,
         judged_at    INTEGER
       );
@@ -535,6 +536,16 @@ export class AgentDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_memory_backfill_status ON memory_backfill(status);
     `);
+
+    // wisdom_attribution_windows.semantic_hit_ids（OP-5 评审 F1 记录制）：旧库补列，幂等
+    const winCols = this.db
+      .prepare('PRAGMA table_info(wisdom_attribution_windows)')
+      .all() as Array<{ name: string }>;
+    if (winCols.length > 0 && !winCols.some((col) => col.name === 'semantic_hit_ids')) {
+      this.db.exec(
+        "ALTER TABLE wisdom_attribution_windows ADD COLUMN semantic_hit_ids TEXT NOT NULL DEFAULT '[]'",
+      );
+    }
 
     // concept_alias_keys 展开回填（OP-9R 9R-a）：真源 = concepts.aliases 列，此表只是可查
     // 索引。幂等：INSERT OR IGNORE + UNIQUE(alias_key, concept_id)；必须在建表 exec 之后

@@ -34,7 +34,13 @@ import {
   resolveInitialWisdomStatus,
 } from '../wisdom-gates.js';
 import { foldOutcomeEvents, planConfidenceUpdate } from '../wisdom-policy.js';
-import { pickForInjection } from '../wisdom-formation.js';
+import {
+  collectSemanticScores,
+  createEmbeddingScenarioMatcher,
+  pickForInjection,
+  type ScenarioSemanticMatcher,
+} from '../wisdom-formation.js';
+import type { EmbeddingProvider } from './embedding.js';
 import { AgentDatabase } from './agent-db.js';
 
 interface WisdomRow {
@@ -60,16 +66,26 @@ interface WisdomRow {
 export interface SqliteWisdomStoreOptions {
   /** admit 硬顶（存活面）；默认 80 */
   hardCap?: number;
+  /** 嵌入提供方（OP-5 场景匹配语义化）：注入则语义匹配生效；null/缺省 = 纯字面判定 */
+  embeddingProvider?: EmbeddingProvider | null;
+  /** 语义阈值覆盖（OP-5 配置面；缺省 SEMANTIC_MATCH/FULL_HIT 常量） */
+  semanticThresholds?: { matchThreshold?: number; fullHitThreshold?: number };
 }
 
 export class SqliteWisdomStore implements WisdomStore {
   readonly name = 'sqlite-wisdom';
   private db: AgentDatabase;
   private readonly hardCapLimit: number;
+  private readonly semanticMatcher: ScenarioSemanticMatcher | null;
+  private readonly semanticThresholds?: { matchThreshold?: number; fullHitThreshold?: number };
 
   constructor(db: AgentDatabase, options?: SqliteWisdomStoreOptions) {
     this.db = db;
     this.hardCapLimit = options?.hardCap ?? 80;
+    this.semanticMatcher = options?.embeddingProvider
+      ? createEmbeddingScenarioMatcher(options.embeddingProvider)
+      : null;
+    this.semanticThresholds = options?.semanticThresholds;
   }
 
   async admit(
@@ -186,6 +202,11 @@ export class SqliteWisdomStore implements WisdomStore {
       trialMaxItems: query.trialMaxItems,
       includeTrial: query.includeTrial,
       exposure,
+      // OP-5 语义匹配：共享口径收集（无 provider/嵌入失败 = 纯字面判定兜底）
+      semanticScores: this.semanticMatcher
+        ? await collectSemanticScores(this.semanticMatcher, entries, query.text ?? '')
+        : undefined,
+      thresholds: this.semanticThresholds,
     });
   }
 
@@ -305,8 +326,8 @@ export class SqliteWisdomStore implements WisdomStore {
     this.db.raw
       .prepare(
         `INSERT INTO wisdom_attribution_windows
-           (id, session_id, agent_id, query, outcome, injected_ids, citations, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, session_id, agent_id, query, outcome, injected_ids, citations, semantic_hit_ids, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -316,6 +337,7 @@ export class SqliteWisdomStore implements WisdomStore {
         input.outcome,
         JSON.stringify(input.injectedIds),
         JSON.stringify(input.citations),
+        JSON.stringify(input.semanticHitIds ?? []),
         Date.now(),
       );
     return id;
@@ -364,6 +386,7 @@ export class SqliteWisdomStore implements WisdomStore {
       // 坏行不得毒化整批（手工损坏/半写 JSON 跳过字段而非抛错）
       injectedIds: safeParse<string[]>(String(r.injected_ids ?? ''), []),
       citations: safeParse<WisdomAttributionCitation[]>(String(r.citations ?? ''), []),
+      semanticHitIds: safeParse<string[]>(String(r.semantic_hit_ids ?? ''), []),
       createdAt: Number(r.created_at),
       judgedAt: r.judged_at == null ? undefined : Number(r.judged_at),
     };

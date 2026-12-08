@@ -24,13 +24,31 @@ import type {
 import { WISDOM_STATUSES } from './types.js';
 import { evaluateWisdomGate, resolveInitialWisdomStatus } from './wisdom-gates.js';
 import { foldOutcomeEvents, planConfidenceUpdate } from './wisdom-policy.js';
-import { pickForInjection } from './wisdom-formation.js';
+import {
+  collectSemanticScores,
+  createEmbeddingScenarioMatcher,
+  pickForInjection,
+  type ScenarioSemanticMatcher,
+} from './wisdom-formation.js';
+import type { EmbeddingProvider } from './sqlite/embedding.js';
 
 export class InMemoryWisdomStore implements WisdomStore {
   readonly name = 'in-memory-wisdom';
   private entries = new Map<string, WisdomEntry>();
   private windows = new Map<string, WisdomAttributionWindow>();
   private seq = 0;
+  private readonly semanticMatcher: ScenarioSemanticMatcher | null;
+  private readonly semanticThresholds?: { matchThreshold?: number; fullHitThreshold?: number };
+
+  constructor(options?: {
+    embeddingProvider?: EmbeddingProvider | null;
+    semanticThresholds?: { matchThreshold?: number; fullHitThreshold?: number };
+  }) {
+    this.semanticMatcher = options?.embeddingProvider
+      ? createEmbeddingScenarioMatcher(options.embeddingProvider)
+      : null;
+    this.semanticThresholds = options?.semanticThresholds;
+  }
   /** per-entry 曝光计数（R4 轮转排序源；测试可直接填） */
   readonly exposure = new Map<string, number>();
 
@@ -108,6 +126,11 @@ export class InMemoryWisdomStore implements WisdomStore {
       trialMaxItems: query.trialMaxItems,
       includeTrial: query.includeTrial,
       exposure: this.exposure,
+      // OP-5 语义匹配：共享口径收集（契约对齐 SQLite 版；无 matcher/失败 = 纯字面兜底）
+      semanticScores: this.semanticMatcher
+        ? await collectSemanticScores(this.semanticMatcher, entries, query.text ?? '')
+        : undefined,
+      thresholds: this.semanticThresholds,
     });
   }
 

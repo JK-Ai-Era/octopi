@@ -351,6 +351,7 @@ export class DefaultContextAssembler implements ContextAssembler {
         reason,
         dropped: hit?.content.dropped ?? item?.content?.dropped,
         sources: hit?.content.sources ?? item?.content?.sources,
+        semanticHitIds: hit?.content.semanticHitIds ?? item?.content?.semanticHitIds,
         preview:
           this.includeLayerPreview && previewSource
             ? previewSource.slice(0, Math.max(0, this.layerPreviewChars))

@@ -1111,6 +1111,9 @@ export interface HarnessConfig {
       /** trial 轮转试用名额（缺省 1——弱相关搭车轮转，R4；0 = 关闭轮转） */
       trialMaxItems?: number;
       trialVisible?: boolean;
+      /** 语义场景匹配阈值（OP-5；缺省 0.40 / 0.60，随部署 embedding 模型可调） */
+      semanticMatchThreshold?: number;
+      semanticFullHitThreshold?: number;
     };
   };
   /** Knowledge 检索/召回（全局缺省；agents[].knowledge.recall 可覆盖） */

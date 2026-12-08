@@ -314,6 +314,9 @@ export const WisdomConfigSchema = z.object({
     .object({
       coreMaxItems: z.number().int().positive().max(32).optional(),
       scenarioMaxItems: z.number().int().positive().max(32).optional(),
+      // 语义场景匹配阈值（OP-5；缺省 0.40 / 0.60——初值待观察池标定，随部署 embedding 模型可调）
+      semanticMatchThreshold: z.number().min(0).max(1).optional(),
+      semanticFullHitThreshold: z.number().min(0).max(1).optional(),
       // 0 = 关闭 trial 轮转试用名额（缺省 1——弱相关搭车轮转，R4）
       trialMaxItems: z.number().int().min(0).max(32).optional(),
       trialVisible: z.boolean().optional(),

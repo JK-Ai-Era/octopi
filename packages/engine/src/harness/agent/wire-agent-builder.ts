@@ -595,7 +595,17 @@ async function wireContextStores(
 
     const wis = input.wisdomConfig;
     if (wis?.enabled !== false) {
-      builder.wisdomStore(new SqliteWisdomStore(db, { hardCap: wis?.capacity?.hardCap }));
+      builder.wisdomStore(
+        new SqliteWisdomStore(db, {
+          hardCap: wis?.capacity?.hardCap,
+          // OP-5 场景匹配语义化：语义主判 + 字面旁路（无 provider = 纯字面判定）
+          embeddingProvider: embRuntime?.provider ?? null,
+          semanticThresholds: {
+            matchThreshold: wis?.injection?.semanticMatchThreshold,
+            fullHitThreshold: wis?.injection?.semanticFullHitThreshold,
+          },
+        }),
+      );
       if (wis?.injection) builder.wisdomInjection(wis.injection);
     }
 

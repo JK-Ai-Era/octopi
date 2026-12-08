@@ -625,6 +625,9 @@ export class AgentBuilder {
     scenarioMaxItems?: number;
     trialMaxItems?: number;
     trialVisible?: boolean;
+    /** 语义场景匹配阈值（OP-5；缺省 0.40 / 0.60） */
+    semanticMatchThreshold?: number;
+    semanticFullHitThreshold?: number;
   };
   /** 认知图谱（注入 system prompt CognitionLayer） */
   private _cognitionStore?: import('../memory/types.js').ConceptGraphStore;
@@ -1005,6 +1008,9 @@ export class AgentBuilder {
     scenarioMaxItems?: number;
     trialMaxItems?: number;
     trialVisible?: boolean;
+    /** 语义场景匹配阈值（OP-5；缺省 0.40 / 0.60） */
+    semanticMatchThreshold?: number;
+    semanticFullHitThreshold?: number;
   }): this {
     this._wisdomInjection = cfg;
     return this;
