@@ -279,7 +279,15 @@ describe('OP-9R 9R-a：name_key 归一 / 重嵌 / alias 物化', () => {
     const store = new SqliteConceptGraph(db, { embeddingProvider: emb });
     const l1 = await store.admitConcept({ name: '概念L', kind: 'construct', supportCount: 2 });
     const l2 = await store.admitConcept({ name: '概念M', kind: 'construct', supportCount: 2 });
-    db.raw.prepare('UPDATE concepts SET embedding_version = 0').run();
+    // 钉住轮转队列顺序：两次 admit 可能落同一毫秒且 id 为随机 UUID 切片，
+    // updated_at 相同则捞取序（ORDER BY updated_at ASC, id ASC）的 tiebreak 变随机——
+    // L1/L2 的先发角色互换即红（实测 flaky）。显式拉开时间戳使「L1 先入队」确定。
+    db.raw
+      .prepare('UPDATE concepts SET embedding_version = 0, updated_at = ? WHERE id = ?')
+      .run(1_000, l1.id!);
+    db.raw
+      .prepare('UPDATE concepts SET embedding_version = 0, updated_at = ? WHERE id = ?')
+      .run(2_000, l2.id!);
     expect(await store.reembedLegacyConcepts(1)).toBe(0); // 捞 L1（最老）→ 失败 → bump 出队首
     expect(await store.reembedLegacyConcepts(1)).toBe(1); // 捞 L2 → 成功
     const rows = db.raw

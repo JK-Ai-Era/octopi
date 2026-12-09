@@ -6,6 +6,27 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.141.2 (2026-12-09)
+
+### test(memory): de-flaky the poison-entry rotation case (9R-a follow-up)
+
+`cognition-name-key-alias.test.ts` 「毒条目不阻塞队列」went red on CI and
+passed on rerun — a coin-flip test, not a product regression. Root cause:
+the case relied on admission order to fix the rotation-queue order, but
+back-to-back `admitConcept` calls land in the same `Date.now()` millisecond
+and concept ids are random UUID slices (`AgentDatabase.generateId`), so
+`ORDER BY updated_at ASC, id ASC` tiebreaks on a random id — L1/L2's
+first-in-queue role swaps ~50% of the time and the final assertion
+(L1 stays at `embedding_version = 0`) fails when L1 gets processed second
+and succeeds. The product path (failures rotate to the queue tail, retried
+next batch) behaved correctly in both orders.
+
+Fix: the fixture pins the two rows' `updated_at` explicitly, making the
+queue order deterministic. Verified: 5 consecutive runs green
+(previously 1 local + 1 CI failure observed), `tests/memory` 508 green.
+
+---
+
 ## v0.141.1 (2026-12-09)
 
 ### chore(schema): commit regenerated octopi.schema.json missed by the v0.139/v0.141 batches
