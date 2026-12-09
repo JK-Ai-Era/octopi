@@ -171,6 +171,14 @@ export interface AgentEventMap {
     reason?: string;
     [k: string]: unknown;
   };
+  /** 模型输出出口闸处置（audit/redact/block；channel:'model_output'，非停止闸门） */
+  'security.model_output.gated': {
+    channel?: string;
+    action?: string;
+    types?: string[];
+    count?: number;
+    [k: string]: unknown;
+  };
 
   // ── Session / Task ──
   'session.lifecycle.updated': {
@@ -405,6 +413,7 @@ export const AgentEvents = {
   SENSITIVE_DATA_DETECTED: 'sensitive_data.detected',
   SECURITY_BLOCKED: 'security.blocked',
   SECURITY_BEHAVIOR_BLOCKED: 'security.behavior_blocked',
+  SECURITY_MODEL_OUTPUT_GATED: 'security.model_output.gated',
 
   BUDGET_EXCEEDED: 'budget.exceeded',
   RUN_GUARD_STOPPED: 'run_guard.stopped',

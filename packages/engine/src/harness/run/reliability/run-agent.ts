@@ -53,6 +53,7 @@ import { redactSecretValues } from '../../governance/credentials/secret-registry
 import type { UsageLedgerSnapshot } from '../../governance/accounting/usage-ledger.js';
 import { nominalTotalTokens } from '@octopi-agent/core/types/step.js';
 import { getRunScope } from '../run-scope.js';
+import { gateModelOutput } from '../../governance/security/model-output-gate.js';
 import { resolveHitlDecision } from '../../governance/human-in-the-loop/decision-cache.js';
 import { shouldAbortWithoutRetry } from '../../extension/plugin-ecosystem/hooks/policy-error.js';
 import type { EventBus } from '@octopi-agent/core/primitives/event-bus.js';
@@ -215,7 +216,7 @@ interface ReliabilityState {
   };
   /** SecurityGuard 拦截：在 generator 主循环 yield（beforeToolCall 不能 yield） */
   pendingSecurityEvents: Array<{
-    type: 'security_blocked';
+    type: 'security_blocked' | 'security.model_output.gated';
     timestamp: number;
     data: Record<string, unknown>;
   }>;
@@ -997,6 +998,38 @@ export async function* runAgentWithReliability(
       // no-op 判定必须针对定稿后的真实回复，否则 Finalize 补空/改写会误触重试或漏检。
       if (config.onStepComplete) {
         await config.onStepComplete(ctx);
+      }
+
+      // ── SecurityGuard 模型输出出口闸（F1 接线；处置单一实现见 model-output-gate）──
+      // 本接线位覆盖纯文本步的定稿消息与 step 摘要；工具调用步的 assistant_message 在
+      // onStepComplete 之前已 yield，由 runner 侧第二接线位在适配前处置（双位幂等）。
+      // 基线经 getRunScope().systemPrompt 显式传入（run 作用域）。llm_stream_delta
+      // 流式预览已流出的 token 无法收回（已知边界）。
+      if (harness.security) {
+        const security = harness.security;
+        const gate = gateModelOutput(ctx.message.content, (text) =>
+          security.checkModelOutput(text, getRunScope()?.systemPrompt),
+        );
+        if (gate.violations.length > 0) {
+          // 独立事件类型（勿复用 security_blocked——那是工具调用拦截语义：会置
+          // stopReason/终止 TUI 处理态；模型输出的 audit/redact/run 未拦截不适用）。
+          // violations 只带 type/severity——description 内嵌命中文本，不得进事件面
+          state.pendingSecurityEvents.push({
+            type: 'security.model_output.gated',
+            timestamp: Date.now(),
+            data: {
+              sessionId: getRunScope()?.sessionId,
+              agentId: getRunScope()?.agentId,
+              channel: 'model_output',
+              action: gate.action,
+              types: [...new Set(gate.violations.map((v) => v.type))],
+              count: gate.violations.length,
+            },
+          });
+        }
+        if (gate.action !== 'pass') {
+          ctx.message.content = gate.content as typeof ctx.message.content;
+        }
       }
 
       const hasToolCalls = ctx.toolResults.length > 0;
@@ -1793,6 +1826,9 @@ function truncateForOutputScan(text: string): string {
  * @returns 最重违规
  */
 function worstOutputViolation<T extends OutputViolationLike>(violations: T[]): T {
+  // 契约：调用方已判 isClean=false（非空）；空表是第三方实现的违约形状——
+  // 防御性回退 low（warn 档，不拦截），不得抛错中断 run（P2-5）
+  if (violations.length === 0) return { severity: 'low' } as T;
   const order: Record<OutputViolationLike['severity'], number> = {
     critical: 4,
     high: 3,

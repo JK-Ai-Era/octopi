@@ -94,6 +94,21 @@ export type RunGuardMetricsEvent = {
   };
 };
 
+/** 模型输出出口闸处置（audit/redact/block；非停止闸门，不置 stopReason） */
+export type ModelOutputGatedEvent = {
+  type: 'security.model_output.gated';
+  timestamp: number;
+  data: {
+    sessionId?: string;
+    agentId?: string;
+    channel?: string;
+    action?: string;
+    types?: string[];
+    count?: number;
+    [k: string]: unknown;
+  };
+};
+
 /** SecurityGuard 拦截工具调用（Observer security 通道） */
 export type SecurityBlockedEvent = {
   type: 'security_blocked';
@@ -151,6 +166,7 @@ export type HarnessLoopExtension =
   | RunGuardStoppedEvent
   | RunGuardMetricsEvent
   | SecurityBlockedEvent
+  | ModelOutputGatedEvent
   | ModelRetryEvent;
 
 /** reliability 包装后的完整事件流 */

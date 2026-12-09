@@ -40,6 +40,7 @@ const MAP_KEYS = [
   'ops.config.security_changed',
   'security.blocked',
   'security.behavior_blocked',
+  'security.model_output.gated',
   'task.created',
   'task.started',
   'task.completed',

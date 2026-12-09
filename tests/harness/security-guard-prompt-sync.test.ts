@@ -8,8 +8,8 @@
  * prompt_leak 碎片匹配因此失配（旧路径对文件 persona 的 build 播种值并非全盲）。
  *
  * 只喂模板段，不喂装配层/会话注入（模板级，非「当前会话」）。
- * 已知（本文件不覆盖）：checkModelOutput 生产链路暂无调用点（输出闸待接线）；
- * 基线为 agent 级单值，并发 run 交错风险见 runner 喂入点注释。
+ * 出口闸已接线（v0.141.5，model-output-gate 双接线位）：闸优先用 run 作用域全装配
+ * prompt 显式传参，本喂入值只作直接调用方的缺省基线；并发 run 交错风险随显式传参消解。
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';

@@ -6,6 +6,65 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.141.5 (2026-12-10)
+
+### feat(security): wire the model-output gate (checkModelOutput) into the run loop
+
+`checkModelOutput` (sensitive-data patterns + deterministic prompt-leak fragment
+matching) previously had **no production call site** — the gap noted in v0.141.4
+is now closed. Deterministic checks only (no LLM judging): verbatim prompt dumps
+and secret-shaped spans are caught; paraphrased leaks are out of scope by design.
+
+**Wiring** — one disposition implementation
+(`harness/governance/security/model-output-gate.ts`) at two idempotent points,
+because tool-call steps announce `assistant_message` **before** `onStepComplete`
+(agent-loop "announce before tool events") while text steps finalize inside it:
+run-agent `onStepComplete` (text steps + step summaries) and the runner's event
+loop **before incremental persist** (tool steps — the gate mutates the shared
+message object before any serialization, so `sessions/*.jsonl` never sees the
+raw text; verified by a probe-store regression test asserting every
+`syncMessages` payload).
+
+**Disposition by violation type + range** (intentionally different from the
+tool-output severity gate — model output is a display surface):
+`prompt_leak` → withhold the finalized text (block notice carries only type
+labels and a count — the gate never echoes matched text, whose descriptions
+embed the first 30 matched chars); violations with `range` → per-span masking
+`[redacted]` with overlapping ranges merged first (a raw `api_key=…AKIA…` double
+hit used to swallow legitimate trailing text); everything else → pass + event.
+`SecurityCheckResult.enforce?: 'block' | 'audit'` (new, filled by every
+DefaultSecurityGuard check) makes `audit` deployments record-only, as documented
+on `SecurityGuardConfig.enforce`. A guard throwing degrades open with a warn
+(never kills the run).
+
+**Events**: model-output gates emit the new registered event
+`security.model_output.gated` (action / types / count; no content) — never
+`security_blocked`, whose semantics (stopReason candidate, "tool call blocked"
+copy, TUI terminal handling) would mislabel audit/redact and race the run's
+stop attribution. Baseline is the run-scoped assembled system prompt passed
+explicitly (`checkModelOutput(output, systemPrompt)`; third-party guards should
+prefer the parameter — ignoring it falls back to the shared `setSystemPrompt`
+value and keeps the concurrent-run interleaving risk).
+
+Known gaps (deliberate): `llm_stream_delta` previews already streamed cannot be
+recalled; >100k outputs share the existing truncation scan blind spot;
+non-string content is only whole-replaced on `prompt_leak` (masking is
+string-span based); `sanitized?: string` is not consumed (semantics undefined);
+web/TUI surfacing of `security.model_output.gated` and repeat-leak strike
+termination are follow-ups; the tool-output channel's block notice still echoes
+matched descriptions (pre-existing).
+
+Regression pins (`tests/harness/model-output-guard.test.ts`, 11 cases): real
+DefaultSecurityGuard end-to-end leak trip (echoed system message → withheld),
+tool-step leak covered at both wiring points, run-scoped baseline equals the
+actual sent system message, span masking, overlapping-range merge, audit
+record-only, third-party degenerate shapes (empty violations), the persist
+probe, and the tool-output empty-violations path (shared
+`worstOutputViolation` crash fix). Verified: 6827 tests green,
+`npm run typecheck` / `npm run lint` / build clean.
+
+---
+
 ## v0.141.4 (2026-12-09)
 
 ### fix(security): leak baseline is now the run's effective template prompt

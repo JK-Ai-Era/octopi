@@ -37,6 +37,11 @@ export interface SecurityCheckResult {
   sanitized?: string;
   /** 风险策略返回 unknown，需要安全智能体进一步判断 */
   riskUnknown?: boolean;
+  /**
+   * 本结果的处置档位（来自 guard 配置 `enforce`，检查方回传给调用方做处置）：
+   * `block`（默认）按类型/档位处置；`audit` 只记事件、不改动内容。缺省视为 `block`。
+   */
+  enforce?: 'block' | 'audit';
 }
 
 /** 安全动作 */
@@ -112,9 +117,9 @@ export interface ToolCallRiskPolicy {
  */
 export interface SecurityGuardConfig {
   /**
-   * 风险命中后的处置模式（硬边界除外）
-   * - `block`（默认）：按 severity 拦截
-   * - `audit`：只记事件，不拦
+   * 风险命中后的处置模式（硬边界除外）；输出闸（checkModelOutput）同样遵守：
+   * - `block`（默认）：按 severity/类型处置（拦截、掩码）
+   * - `audit`：只记事件，不拦、不改动内容
    */
   enforce?: 'block' | 'audit';
   /** prompt injection / 敏感信息灵敏度 */
@@ -141,7 +146,15 @@ export interface SecurityGuardConfig {
 export interface SecurityGuard {
   checkUserInput(input: string): SecurityCheckResult;
   checkToolOutput(output: string): SecurityCheckResult;
-  checkModelOutput(output: string): SecurityCheckResult;
+  /**
+   * 检查模型输出（敏感数据 + 系统提示泄露）。
+   *
+   * @param output - 模型定稿输出文本
+   * @param systemPrompt - 本 run 实际发送的 system prompt（run 作用域基线，
+   *   生产出口闸经 `getRunScope().systemPrompt` 显式传入）。**实现应优先使用该形参**；
+   *   忽略它回落 `setSystemPrompt` 喂入的共享单值基线会保留并发 run 交错风险（F3）。
+   */
+  checkModelOutput(output: string, systemPrompt?: string): SecurityCheckResult;
   checkToolCall(call: ToolCall): SecurityCheckResult;
   /**
    * 行为异常检查。
@@ -151,9 +164,11 @@ export interface SecurityGuard {
   checkBehavior(ctx: BehaviorContext): SecurityCheckResult;
   setRegisteredTools?(tools: Set<string>): void;
   /**
-   * 设置泄露检测基线（persona/模板段，不含装配层与会话注入）。
-   * runner 在每次 run 的 basePrompt 定型后必调：值 = 该 run 实际生效的模板 prompt，
-   * 空串 = 本 run 无模板（清空基线）。
+   * 设置泄露检测基线（`checkModelOutput` 未显式传 prompt 时的缺省基线）。
+   * runner 每 run 以该 run 的 basePrompt（persona/模板段）喂入，作为直接调用方的缺省；
+   * 生产出口闸另行显式传 run 作用域**全装配** system prompt（模型实际所见，含装配层
+   * ——泄露基线有意对齐模型看到的 system 全文，覆盖更全），二者是两层口径不是矛盾。
+   * 空串 = 无模板（清空缺省基线）。
    */
   setSystemPrompt?(prompt: string): void;
   setToolCallRiskPolicy?(policy: ToolCallRiskPolicy): void;

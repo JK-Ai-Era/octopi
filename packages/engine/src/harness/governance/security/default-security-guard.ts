@@ -285,9 +285,14 @@ export class DefaultSecurityGuard {
 
   /**
    * 检查模型输出（敏感数据 + 系统提示泄露，始终开启）
+   *
+   * @param output - 模型定稿输出文本
+   * @param systemPrompt - run 作用域基线（本 run 实际发送的 system prompt）；
+   *   缺省回落 `setSystemPrompt` 喂入的基线（接口 jsdoc 同契约）
    */
-  checkModelOutput(output: string): SecurityCheckResult {
+  checkModelOutput(output: string, systemPrompt?: string): SecurityCheckResult {
     const violations: SecurityViolation[] = [];
+    const baseline = systemPrompt ?? this.config.systemPrompt;
 
     // 1. 检查敏感信息泄露
     for (const pattern of this.config.sensitivePatterns) {
@@ -310,8 +315,8 @@ export class DefaultSecurityGuard {
     }
 
     // 2. 检查系统提示泄露
-    if (this.config.systemPrompt && this.config.systemPrompt.length > 50) {
-      const leakCheck = this.checkPromptLeak(output, this.config.systemPrompt);
+    if (baseline && baseline.length > 50) {
+      const leakCheck = this.checkPromptLeak(output, baseline);
       if (leakCheck) {
         violations.push(leakCheck);
       }
@@ -328,6 +333,7 @@ export class DefaultSecurityGuard {
     return {
       isClean: violations.length === 0,
       violations,
+      enforce: this.config.enforce,
     };
   }
 
@@ -510,7 +516,7 @@ export class DefaultSecurityGuard {
           description: 'RiskPolicy 不可用，写类调用保守告警（enforce=block 时 medium 不拦写，由 unknown 路径升级）',
         });
       }
-      return { isClean: violations.length === 0, violations, riskUnknown: true };
+      return { isClean: violations.length === 0, violations, riskUnknown: true, enforce: this.config.enforce };
     }
 
     if (decision.level === 'unknown') {
@@ -590,7 +596,7 @@ export class DefaultSecurityGuard {
       });
     }
 
-    return { isClean: violations.length === 0, violations };
+    return { isClean: violations.length === 0, violations, enforce: this.config.enforce };
   }
 
   // ── BehaviorGuard ──
@@ -635,7 +641,7 @@ export class DefaultSecurityGuard {
       });
     }
 
-    return { isClean: violations.length === 0, violations };
+    return { isClean: violations.length === 0, violations, enforce: this.config.enforce };
   }
 
   // ── 内部方法 ──
@@ -715,6 +721,7 @@ export class DefaultSecurityGuard {
     return {
       isClean: violations.length === 0,
       violations,
+      enforce: this.config.enforce,
     };
   }
 }
