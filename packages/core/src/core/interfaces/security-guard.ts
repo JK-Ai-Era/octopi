@@ -122,6 +122,11 @@ export interface SecurityGuardConfig {
   sensitivePatterns?: RegExp[];
   /** 绝对路径额外允许范围；空 = 不额外限制 */
   allowedPaths?: string[];
+  /**
+   * 泄露检测基线（persona/模板段）的 **build 时种子**。
+   * runner 每 run 以该 run 实际生效的模板 prompt 覆盖（`setSystemPrompt`）——
+   * 此值不是 per-run override，只在构建期与 runner 尚未喂入时生效。
+   */
   systemPrompt?: string;
 }
 
@@ -145,6 +150,11 @@ export interface SecurityGuard {
    */
   checkBehavior(ctx: BehaviorContext): SecurityCheckResult;
   setRegisteredTools?(tools: Set<string>): void;
+  /**
+   * 设置泄露检测基线（persona/模板段，不含装配层与会话注入）。
+   * runner 在每次 run 的 basePrompt 定型后必调：值 = 该 run 实际生效的模板 prompt，
+   * 空串 = 本 run 无模板（清空基线）。
+   */
   setSystemPrompt?(prompt: string): void;
   setToolCallRiskPolicy?(policy: ToolCallRiskPolicy): void;
 }

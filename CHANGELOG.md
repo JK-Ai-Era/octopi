@@ -6,6 +6,48 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.141.4 (2026-12-09)
+
+### fix(security): leak baseline is now the run's effective template prompt
+
+`SecurityGuard.setSystemPrompt` — the prompt-leak baseline consumed by
+`checkPromptLeak` — was only synced inside the persona-resolver branch of
+`SessionAwareRunner.handle`. Runs driven by `RunConfig.systemPrompt` (delegated
+child runs: persona + orchestration directive + parent marker) skip that branch,
+so their baseline stayed at the build-time seed: persona hot-edits went stale and
+the composed delegation segment was never covered at all.
+
+The baseline is now fed from **one point after `basePrompt` is final** and equals
+the run's effective template segment (`RunConfig.systemPrompt` / resolver persona
+/ build fallback — every branch, value-verified against the resolver path).
+Explicitly **not** fed: assembler layers and session injections (template-level,
+not "current session"). Empty template clears the baseline (`''`); note
+DefaultSecurityGuard only runs leak detection for baselines > 50 chars (existing
+threshold).
+
+Contract clarification (behavior change for embedders):
+`SecurityGuardConfig.systemPrompt` is now documented as a **build-time seed**,
+not a per-run override — the per-run feed overwrites it (the resolver path
+already did so for file-persona agents; now consistent for all paths). A fixed
+baseline requires injecting a custom guard via `builder.security()`.
+
+Known gaps (documented at the feed site, deliberately out of this change):
+`checkModelOutput` has **no production call site** — the output gate is not
+wired into the run loop (`arch/overview.md` OutputGuard row overstates this), so
+prompt-leak detection cannot fire yet regardless of baseline; and the baseline
+is agent-scoped single-value state on a harness shared across sessions —
+concurrent runs with differing templates can interleave (harmless while the gate
+is unwired; needs run-scoped baseline when wiring it).
+
+Regression pins (`tests/harness/security-guard-prompt-sync.test.ts`, spy guard
+via `builder.security()`): delegation-shaped `RunConfig.systemPrompt` feed (built
+with the production `buildChildSystemPrompt` composer), file persona, inline
+persona, resolver-failure fallback, never-had persona build fallback — each
+asserting the exact feed sequence (single call) and run completion. Verified:
+6816 tests green, `npm run typecheck` / `npm run lint` clean.
+
+---
+
 ## v0.141.3 (2026-12-09)
 
 ### fix(delegation): delegated child runs now carry the child agent's own persona

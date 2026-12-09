@@ -1763,15 +1763,13 @@ export class SessionAwareRunner {
           const previouslyHadPersona = (this.lastCleanPersonaPrompt ?? '') !== '';
           this.lastCleanPersonaPrompt = resolved;
           if (resolved) {
-            // 有 persona：同步到 Agent / SecurityGuard（模板级，非「当前会话」）
+            // 有 persona：同步到 Agent（SecurityGuard 基线在 basePrompt 定型后统一喂入）
             this.agent.setSystemPrompt(resolved);
-            this.harness.security?.setSystemPrompt?.(resolved);
             basePrompt = resolved;
             personaFromResolver = true;
           } else if (previouslyHadPersona) {
             // 热删除：曾有内容、现被删空 → 显式清空
             this.agent.setSystemPrompt('');
-            this.harness.security?.setSystemPrompt?.('');
             basePrompt = '';
             personaFromResolver = true;
           } else {
@@ -1798,6 +1796,16 @@ export class SessionAwareRunner {
       if (!basePrompt && !personaFromResolver) {
         basePrompt = effectiveRunConfig.systemPrompt || this.agent.context.systemPrompt || '';
       }
+      // 泄露基线单一喂入点：基线 = 本 run 的 basePrompt（persona/模板段——runConfig 显式
+      // prompt / resolver 现读 persona / build fallback）；最终 system prompt 另含装配层
+      // （协议块/宪法/skill 索引等）与会话注入，均不进基线（模板级，非「当前会话」）。
+      // 无模板喂 ''（基线 ≠ 实际模板即漏报面；短模板注意 DefaultSecurityGuard 有
+      // length>50 才触发泄露检测的既有门槛）。
+      // 已知限制：harness 跨 session 共享，基线是 agent 级单值——同 agent 并发 run 各带
+      // 不同模板（如不同父标记的委派）会交错；且 checkModelOutput 目前无生产调用点
+      // （输出闸待接线，见 arch/overview.md OutputGuard 行），暂无实际影响，接线时需把
+      // 基线改为 run 作用域。
+      this.harness.security?.setSystemPrompt?.(basePrompt);
 
       // ── Run 级模型快照：每 run 只 resolve 一次（必须在 system assembler 之前）──
       const modelRef = this.readRunModelRef(session, effectiveRunConfig);

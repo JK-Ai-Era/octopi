@@ -2253,13 +2253,13 @@ export class AgentBuilder {
       });
     });
 
-    // 构建可靠性 harness（systemPrompt 用于泄露检测；文件式 persona 每轮由 runner 同步）
+    // 构建可靠性 harness（systemPrompt 用于泄露检测；实际模板 prompt 每轮由 runner 统一同步）
     // 统一 EventBus 实例（security / budget 共用）
     const events = this._events ?? new DefaultEventBus();
     this._events = events;
     const security = this._security ?? new DefaultSecurityGuard(events, {
       ...this._securityConfig,
-      systemPrompt: this._securityConfig?.systemPrompt ?? systemPrompt,
+      systemPrompt: this._securityConfig?.systemPrompt ?? systemPrompt, // 显式配置仅 build 种子（SecurityGuardConfig.systemPrompt jsdoc）；runner 每 run 以实际模板 prompt 覆盖
     });
     // 风险策略永远接线（安全不可绕过）：未显式注入时用 workspace cwd 的默认实现
     if (security.setToolCallRiskPolicy) {
