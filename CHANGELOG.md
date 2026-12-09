@@ -6,6 +6,27 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.142.3 (2026-12-10)
+
+### test(interjection): pipeline dump on waitFor timeout — turn the CI flake into evidence
+
+CI failed the MAJ-1 redelivery anchor (`interjection-inbox.test.ts` 判据①') with
+a bare `waitFor timeout` — no way to tell which hop stalled. Analysis shows the
+failure is not attributable to the 0.142.x jobs batch (the diff on every shared
+file is pure-additive — 511 insertions, 0 deletions — and 35/35 local runs pass
+under isolation, CPU saturation and parallel contention; the anchor itself
+takes ~350ms against a 15s budget). The failure shape (old answer delivered
+correctly; redelivered answer never arrives) matches a timing-dependent
+consume-vs-queue branch in the interjection machinery, adjacent to the
+documented §2.1-1 residual. Rather than inflate timeouts, the two redelivery
+waits now dump the full pipeline state (channel replies, LLM call count,
+broadcast event types) on timeout so the next occurrence identifies the exact
+stall point. Assertions untouched.
+
+Verified: interjection-inbox 4/4 green, lint clean.
+
+---
+
 ## v0.142.2 (2026-12-10)
 
 ### fix(jobs): run transcript reuses the workspace conversation rendering

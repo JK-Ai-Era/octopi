@@ -138,10 +138,22 @@ function releaseHeld(): void {
   state.heldRelease?.();
 }
 
-async function waitFor(cond: () => boolean, timeoutMs: number): Promise<void> {
+/**
+ * 等待条件成立；超时抛错并附取断面（chan 回执 / 流式播 / LLM 请求）。
+ * 取证目的：CI 上偶发的重投缺失只看 'waitFor timeout' 无法定位卡哪一跳——
+ * dump 直接给出管线现场（等待失败是证据，不是谜面）。
+ */
+async function waitFor(
+  cond: () => boolean,
+  timeoutMs: number,
+  diagnose?: () => string,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!cond()) {
-    if (Date.now() > deadline) throw new Error('waitFor timeout');
+    if (Date.now() > deadline) {
+      const dump = diagnose ? `\n--- pipeline dump ---\n${diagnose()}` : '';
+      throw new Error(`waitFor timeout${dump}`);
+    }
     await new Promise((r) => setTimeout(r, 100));
   }
 }
@@ -307,6 +319,12 @@ describe('活跃插话跨进程注入（§2.1-1）', () => {
     await waitFor(
       () => chan.sent.some((r) => r.replyToId === 'mb' && r.content === 'ANSWER_FOR_INTERJECT'),
       15_000,
+      () =>
+        [
+          `replies: ${JSON.stringify(chan.sent.map((r) => ({ to: r.replyToId, content: r.content })))}`,
+          `llmCalls: ${state.bodies.length}`,
+          `broadcasts: ${JSON.stringify(chan.broadcasts.map((b) => b.event.type))}`,
+        ].join('\n'),
     );
     expect(chan.sent.filter((r) => r.replyToId === 'mb').map((r) => r.content)).toEqual([
       'ANSWER_FOR_INTERJECT',
@@ -336,6 +354,12 @@ describe('活跃插话跨进程注入（§2.1-1）', () => {
     await waitFor(
       () => chan.sent.some((r) => r.replyToId === 'mb' && r.content === 'ANSWER_FOR_B'),
       15_000,
+      () =>
+        [
+          `replies: ${JSON.stringify(chan.sent.map((r) => ({ to: r.replyToId, content: r.content })))}`,
+          `llmCalls: ${state.bodies.length}`,
+          `broadcasts: ${JSON.stringify(chan.broadcasts.map((b) => b.event.type))}`,
+        ].join('\n'),
     );
     const mbAnswers = chan.sent
       .filter((r) => r.replyToId === 'mb' && !r.content.includes('[Gateway Error]'))
