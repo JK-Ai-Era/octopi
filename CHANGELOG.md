@@ -73,6 +73,10 @@ opens only after manual spot-check of verdict quality.
 | v0.140 | [changelog/v0.140.md](./changelog/v0.140.md) |
 | v0.139 | [changelog/v0.139.md](./changelog/v0.139.md) |
 | v0.138 | [changelog/v0.138.md](./changelog/v0.138.md) |
+| v0.137 | [changelog/v0.137.md](./changelog/v0.137.md) |
+| v0.136 | [changelog/v0.136.md](./changelog/v0.136.md) |
+| v0.135 | [changelog/v0.135.md](./changelog/v0.135.md) |
+| v0.134 | [changelog/v0.134.md](./changelog/v0.134.md) |
 | v0.133 | [changelog/v0.133.md](./changelog/v0.133.md) |
 | v0.132 | [changelog/v0.132.md](./changelog/v0.132.md) |
 | v0.131 | [changelog/v0.131.md](./changelog/v0.131.md) |
