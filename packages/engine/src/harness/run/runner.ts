@@ -18,7 +18,7 @@ import type { AgentEventMap } from '../shared/events/agent-event-map.js';
 import type { ToolContextProvider } from '../agent/builder.js';
 import * as pluginToolPolicyAdapter from '../extension/plugin-ecosystem/tools/plugin-tool.js';
 import { tightenSessionRights } from '../governance/session-acl/rights.js';
-import { gateModelOutput } from '../governance/security/model-output-gate.js';
+import { gateModelOutputTracked } from '../governance/security/model-output-gate.js';
 import type { SessionStore } from '@octopi-agent/core/interfaces/session-store.js';
 import type { SessionData } from '../session/types.js';
 
@@ -412,9 +412,20 @@ export function adaptLoopEvent(
         data: { ...(event.data as Record<string, unknown>) },
       };
     case 'security.model_output.gated':
-      // 模型输出出口闸事件（audit/redact/block 均走此型）：只是拦截/处置事实，
-      // 不是停止闸门——不置 stopReason/stopMessage（勿与工具调用拦截
-      // security_blocked 混用：后者语义会污染 run 终止口径与 TUI 处理态）
+      // 模型输出出口闸事件（audit/redact/block 均走此型）：单次处置不是停止闸门，
+      // 不置 stopReason/stopMessage（勿与工具调用拦截 security_blocked 混用：后者
+      // 语义会污染 run 终止口径与 TUI 处理态）。仅**熔断终态**（泄露拦截累计达阈值，
+      // shouldStopAfterStep 同步收口）带出中止说明——与 security_blocked 的 terminal
+      // 分支同构：stopMessage 覆盖先前单次处置的泛化文案。
+      if (event.data.terminal) {
+        state.stopReason = 'security_stopped';
+        state.stopMessage =
+          (event.data.userMessage as string | undefined) ??
+          '安全熔断：模型输出泄露拦截累计达阈值，任务已中止。';
+        state.stopDetail =
+          (event.data.detail as string | undefined) ??
+          `模型输出泄露拦截 ×${event.data.strike ?? '?'} 熔断`;
+      }
       return {
         type: 'security.model_output.gated',
         timestamp: event.timestamp,
@@ -2471,31 +2482,21 @@ export class SessionAwareRunner {
         // 增量 persist **之前**——工具调用步的 assistant_message 在 onStepComplete 之前
         // 已 yield（agent-loop.ts「先宣告后发工具事件」），下一迭代开头 persist 就会把
         // 消息序列化进 sessions/*.jsonl；先处置同一消息对象，事件面（step.end.data.content）
-        // 与增量/全量持久化才都拿处置后文本。纯文本步已在 run-agent onStepComplete
-        // 先处置（此处幂等空扫）；action=pass 的违规（audit）也由彼处记事件，此处不重复。
+        // 与增量/全量持久化才都拿处置后文本。
+        //
+        // 双位幂等靠消息记号（gateModelOutputTracked 的 WeakMap）：本位先扫先处置，
+        // run-agent onStepComplete 重扫即净但记号保留违规事实——**事件与 strike 记账
+        // 单点在 onStepComplete**（每步恰一次），本位不发事件（此处 emitObserved 只到
+        // observer/EventBus、不进 handle 流，web/TUI 看不到；且 audit 档内容不改动会双发）。
         if (loopEvent.type === 'assistant_message' && this.harness.security) {
           const security = this.harness.security;
           // 基线用实时 runContext.systemPrompt（= runScope.systemPrompt 同值；接上
           // prepareNextStep 后二者可能分叉，run-agent 位用 RunScope 快照——快照语义）
-          const gate = gateModelOutput(loopEvent.message.content, (text) =>
+          const gate = gateModelOutputTracked(loopEvent.message, loopEvent.message.content, (text) =>
             security.checkModelOutput(text, runContext.systemPrompt),
           );
           if (gate.action !== 'pass') {
             loopEvent.message.content = gate.content as typeof loopEvent.message.content;
-          }
-          if (gate.violations.length > 0) {
-            this.emitObserved({
-              type: 'security.model_output.gated',
-              timestamp: Date.now(),
-              agentId: _agentId,
-              sessionId,
-              data: {
-                channel: 'model_output',
-                action: gate.action,
-                types: [...new Set(gate.violations.map((v) => v.type))],
-                count: gate.violations.length,
-              },
-            });
           }
         }
         // 消息数组增长 = 有新消息定形/入列（流式 delta 不 push 消息，不触发）。

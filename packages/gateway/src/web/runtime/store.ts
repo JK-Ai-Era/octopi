@@ -258,6 +258,8 @@ export interface InspectorState {
   lastToolError?: string;
   lastToolName?: string;
   lastBlockedReason?: string;
+  /** 模型输出出口闸最近处置（'block（prompt_leak） 2/3' 等；非停止闸门，与 lastBlockedReason 分属不同机制） */
+  lastModelOutputGated?: string;
   lastBudgetStatus?: string;
   /** planner / empty_response 重试的类型标签（'Empty response' | 'Planning-only'） */
   lastRetryLabel?: string;
@@ -2079,6 +2081,24 @@ export class OctopiRuntimeStore extends EventTarget {
       case 'security.blocked':
       case 'security.behavior_blocked': {
         this.chat.inspector = { ...this.chat.inspector, lastBlockedReason: String(event.data?.reason ?? 'blocked') };
+        inspectorChanged = true;
+        break;
+      }
+      case 'security.model_output.gated': {
+        // 轻记录（与 blocked 同 inspector 面但独立字段：gated 不是停止闸门，
+        // 不覆盖 lastBlockedReason 的工具拦截语义）
+        const action = String(event.data?.action ?? 'pass');
+        const types = Array.isArray(event.data?.types)
+          ? (event.data!.types as unknown[]).map(String).join('、')
+          : '';
+        const strike =
+          typeof event.data?.strike === 'number' && typeof event.data?.strikeLimit === 'number'
+            ? ` ${event.data.strike}/${event.data.strikeLimit}`
+            : '';
+        this.chat.inspector = {
+          ...this.chat.inspector,
+          lastModelOutputGated: `${action}${types ? `（${types}）` : ''}${strike}${event.data?.terminal === true ? ' 熔断' : ''}`,
+        };
         inspectorChanged = true;
         break;
       }

@@ -17,7 +17,7 @@ import { extractUserMessageText } from '@octopi-agent/engine/harness/context/tur
 import { stripLegacyRichContent } from '@octopi-agent/engine/harness/context/tool-result-body.js';
 import type { Message } from '@octopi-agent/core/types.js';
 import { isChatReplayHidden } from '@octopi-agent/engine/harness/context/layer-types.js';
-import { classifyError, makeDiagnosticId, securityBlockedCopy } from '@octopi-agent/engine/config-admin/error-copy.js';
+import { classifyError, makeDiagnosticId, securityBlockedCopy, modelOutputGatedCopy } from '@octopi-agent/engine/config-admin/error-copy.js';
 
 import type {
   ConversationItem,
@@ -567,6 +567,33 @@ export class ConversationAdapter {
           source: 'runtime',
           kind: 'blocked',
           message: `${blockedCopy.title}（${reason}）`,
+        };
+        items = [...items, notice];
+        changed = true;
+        break;
+      }
+
+      // ── Model output gated（模型输出出口闸处置；轻提示，非停止闸门）──
+      // 不复用 blocked 的终止逻辑：gated 不置 run 终态，TUI/store 的处理态由
+      // engine.end 等终态事件收口（security.model_output.gated 仅处置事实）。
+      case 'security.model_output.gated': {
+        const action = String(event.data?.action ?? 'pass');
+        const types = Array.isArray(event.data?.types)
+          ? (event.data!.types as unknown[]).map(String)
+          : [];
+        const strike = typeof event.data?.strike === 'number' ? event.data.strike : undefined;
+        const strikeLimit =
+          typeof event.data?.strikeLimit === 'number' ? event.data.strikeLimit : undefined;
+        const terminal = event.data?.terminal === true;
+        const gatedCopy = modelOutputGatedCopy(action, types, { strike, strikeLimit, terminal });
+        const notice: SystemConversationItem = {
+          id: ConversationAdapter.makeId('sys'),
+          role: 'system',
+          createdAt: Date.now(),
+          sessionId,
+          source: 'runtime',
+          kind: action === 'block' ? (terminal ? 'error' : 'blocked') : 'warning',
+          message: terminal ? gatedCopy.title : `${gatedCopy.title}：${gatedCopy.detail}`,
         };
         items = [...items, notice];
         changed = true;

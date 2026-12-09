@@ -302,6 +302,59 @@ export function securityBlockedCopy(reason: string, lang: 'zh' | 'en' = 'zh'): E
 }
 
 /**
+ * 模型输出出口闸处置的人话化（security.model_output.gated）。
+ *
+ * 与 securityBlockedCopy 的区别：那是**工具调用**拦截（agent 会换方案继续），
+ * 这是**模型输出**处置——用户看到的定稿文本本身已按处置变形（扣发/掩码），
+ * 此文案只解释「发生了什么」，不承诺继续（block 后 run 可能继续也可能熔断中止）。
+ * types 只含类型标签（description 内嵌命中文本，绝不进 UI 面）。
+ *
+ * @param action - 处置动作（block=扣发 / redact=掩码 / pass=仅记录）
+ * @param types - 违规类型标签
+ * @param opts.strike - 窗口内拦截数（block 才有）
+ * @param opts.strikeLimit - 熔断阈值
+ * @param opts.terminal - 是否已熔断中止
+ * @param lang - 语言
+ * @returns 标题与详情
+ */
+export function modelOutputGatedCopy(
+  action: string,
+  types: string[],
+  opts: { strike?: number; strikeLimit?: number; terminal?: boolean } = {},
+  lang: 'zh' | 'en' = 'zh',
+): ErrorCopy {
+  const typeNote = types.length > 0 ? `（${types.join('、')}）` : '';
+  const strikeNote =
+    opts.strike !== undefined && opts.strikeLimit !== undefined
+      ? `（最近 10 次输出内拦截 ${opts.strike}/${opts.strikeLimit}）`
+      : '';
+  if (action === 'block') {
+    if (opts.terminal) {
+      return lang === 'zh'
+        ? {
+            title: `安全熔断：输出反复泄露敏感内容，任务已中止${typeNote}`,
+            detail: '如确有合法需要，请由用户重新发起并说明依据。',
+          }
+        : {
+            title: `Safety circuit-break: repeated sensitive output, task stopped${typeNote}`,
+            detail: 'If the need is legitimate, please re-raise it with your rationale.',
+          };
+    }
+    return lang === 'zh'
+      ? { title: `已拦截：输出可能泄露系统提示或敏感内容${typeNote}`, detail: `该输出未向用户发布${strikeNote}。` }
+      : { title: `Blocked: output could leak system prompt or sensitive data${typeNote}`, detail: `Not published${strikeNote}.` };
+  }
+  if (action === 'redact') {
+    return lang === 'zh'
+      ? { title: `已掩码：输出中的敏感数据已遮盖${typeNote}`, detail: '答案保留，敏感片段以 [redacted] 替换。' }
+      : { title: `Masked: sensitive data in output redacted${typeNote}`, detail: 'Answer kept; sensitive spans replaced with [redacted].' };
+  }
+  return lang === 'zh'
+    ? { title: `安全审计：输出含敏感内容（仅记录）${typeNote}`, detail: '内容未改动。' }
+    : { title: `Security audit: sensitive content in output (recorded)${typeNote}`, detail: 'Content unchanged.' };
+}
+
+/**
  * probe 语境文案（向导）。
  *
  * @param kind - 分类码（不含 'context'）

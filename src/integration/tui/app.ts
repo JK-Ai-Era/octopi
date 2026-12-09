@@ -28,6 +28,7 @@ import { expandFileReferences } from './attach.js';
 import { reconnectDelay, DEFAULT_RECONNECT_PLAN } from './reconnect.js';
 import type { Message } from '@octopi-agent/core/types/messages.js';
 import type { AgentEvent } from '@octopi-agent/core/primitives/event-bus.js';
+import { modelOutputGatedCopy } from '@octopi-agent/engine/config-admin/error-copy.js';
 import { GatewayChatClient } from '@octopi-agent/gateway/gateway/client.js';
 
 // ── Types ──
@@ -496,6 +497,26 @@ export class TuiApp {
         this.streamedContent = '';
         this.isProcessing = false;
         this.setStatus('');
+        this.tui.requestRender();
+        break;
+      }
+
+      case 'security.model_output.gated': {
+        // 轻提示，不复用 blocked 的终止逻辑：gated 不是停止闸门——run 可能继续
+        // （redact/单次 block），isProcessing/streamedContent 由后续定稿与 engine.end
+        // 正常收口；此处只补一句「发生了什么」，避免文本凭空变形无解释。
+        const d = event.data as any;
+        const copy = modelOutputGatedCopy(
+          String(d?.action ?? 'pass'),
+          Array.isArray(d?.types) ? (d.types as unknown[]).map(String) : [],
+          {
+            strike: typeof d?.strike === 'number' ? d.strike : undefined,
+            strikeLimit: typeof d?.strikeLimit === 'number' ? d.strikeLimit : undefined,
+            terminal: d?.terminal === true,
+          },
+          'en',
+        );
+        this.chatLog.addSystem(`🛡️ ${copy.title}${copy.detail ? ` ${copy.detail}` : ''}`);
         this.tui.requestRender();
         break;
       }

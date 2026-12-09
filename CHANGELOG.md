@@ -6,6 +6,65 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.141.6 (2026-12-10)
+
+### feat(security): model-output leak circuit breaker (strike 3/10) + surface gated events in web/TUI
+
+Closes the two follow-ups of v0.141.5.
+
+**Leak circuit breaker** — same rule as the tool-side critical-block breaker
+(3 blocks within a sliding window of 10, anti-bypass parity: benign outputs
+occupy slots too, evicting old records without resetting). Unit: one slot per
+model output; only `block` (withheld output) counts as a strike — `redact`
+keeps the answer and `audit` only records, mirroring "critical only, not warn".
+On trip: `shouldStopAfterStep` stops the run after the batch, `engine.end`
+carries `stopReason='security_stopped'`, and the `runStopped` collect message
+carries the self-heal verdict copy ("判定无法自愈…请由用户重新发起").
+
+**Strike accounting is single-point at `onStepComplete`** (one call per step)
+with a per-message WeakMap mark shared by both gate wiring points (the loop
+passes the same message object to the event stream and the hook): each output
+gets exactly one window slot and one `security.model_output.gated` event
+regardless of which wiring point observed the violation first. The mark merges
+scans by union (blocked wins; violation count takes the max so an audit-mode
+rescan of unchanged content cannot double-count). Consequence: the
+`security.model_output.gated` event now flows through `pendingSecurityEvents`
+into the handle stream for **all** step kinds — the runner-side direct
+`emitObserved` (which reached only observer/EventBus, invisible to web/TUI, and
+double-fired for audit where content is unchanged) is gone.
+
+**Self-heal feedback** (tool-side feedback symmetry): a blocked output on a
+continuing run (tool batch, not yet tripped) gets an `engineHint` user message
+with violation-type labels and strike progress ("最近 10 次输出内拦截 2/3，达 3
+次将中止任务") — never matched text (descriptions embed matched fragments).
+Blocked final text steps keep the block notice as the in-history signal.
+
+**web/TUI surfacing** — all three consumers get a light notice branch for
+`security.model_output.gated`, deliberately **not** reusing `security_blocked`'s
+terminal handling (gated is not a stop gate; `isProcessing`/streaming state stay
+untouched):
+- web conversation adapter: system item (`blocked`/`warning`/`error` by action;
+  terminal trips show the circuit-break copy);
+- web runtime store: inspector field `lastModelOutputGated` (independent of
+  `lastBlockedReason`, whose tool-block semantics must not be conflated);
+- TUI: system line via the shared copy.
+Shared copy `modelOutputGatedCopy` (zh/en) lives beside `securityBlockedCopy`;
+the notice carries violation-type labels and strike progress only.
+
+Regression pins: `tests/harness/model-output-strike.test.ts` (4 cases: 3/10 trip
+with `should_stop` + `security_stopped` + `runStopped` copy + hint chain 1/3, 2/3;
+window eviction by benign outputs without reset; redact/audit never strike;
+dual-wiring single-event single-slot), adapter gated notices (3 cases), store
+inspector (1 case), `modelOutputGatedCopy` unit. Verified: 6836 tests green,
+`npm run typecheck` / `npm run lint` / build clean.
+
+Known gaps unchanged from v0.141.5 (streamed previews, 100k scan truncation,
+block-shaped content masking, `sanitized` channel). New: the TUI gated notice is
+covered by copy unit + typecheck only (no TuiApp instantiation harness — same
+coverage posture as the existing `security.blocked` TUI branch).
+
+---
+
 ## v0.141.5 (2026-12-10)
 
 ### feat(security): wire the model-output gate (checkModelOutput) into the run loop

@@ -3,6 +3,7 @@ import {
   classifyError,
   classifyErrorKind,
   classifyToolErrorKind,
+  modelOutputGatedCopy,
   probeErrorCopy,
   runtimeErrorCopy,
   securityBlockedCopy,
@@ -71,6 +72,31 @@ describe('错误分类与文案单源（批 3-2 四份单源化；本批域×档
     expect(securityBlockedCopy('工具 "file_write" 删除保护路径: "/"').title).toContain('保护路径');
     expect(securityBlockedCopy('Blocked by SecurityGuard: detected prompt injection: "x"').title).toContain('提示注入');
     expect(securityBlockedCopy('something else').title).toContain('拦截');
+  });
+
+  it('modelOutputGatedCopy：按动作区分文案，types 附注、绝不回带命中文本', () => {
+    const blocked = modelOutputGatedCopy('block', ['prompt_leak'], { strike: 2, strikeLimit: 3 });
+    expect(blocked.title).toContain('已拦截');
+    expect(blocked.title).toContain('prompt_leak');
+    expect(blocked.detail).toContain('2/3');
+    expect(blocked.detail).toContain('未向用户发布');
+
+    const redacted = modelOutputGatedCopy('redact', ['sensitive_data']);
+    expect(redacted.title).toContain('已掩码');
+    expect(redacted.detail).toContain('[redacted]');
+
+    const audited = modelOutputGatedCopy('pass', ['sensitive_data']);
+    expect(audited.title).toContain('审计');
+    expect(audited.detail).toContain('内容未改动');
+
+    const terminal = modelOutputGatedCopy('block', ['prompt_leak'], { strike: 3, strikeLimit: 3, terminal: true });
+    expect(terminal.title).toContain('熔断');
+    expect(terminal.title).toContain('任务已中止');
+    expect(terminal.detail).toContain('重新发起');
+
+    const en = modelOutputGatedCopy('block', [], {}, 'en');
+    expect(en.title).toContain('Blocked');
+    expect(en.title).not.toContain('（）');
   });
 
   it('文案表：双语非空；probe 语境无 context（探针不会上下文超限）', () => {

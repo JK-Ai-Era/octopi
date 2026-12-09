@@ -177,6 +177,15 @@ export interface AgentEventMap {
     action?: string;
     types?: string[];
     count?: number;
+    /** 泄露熔断记账（block 才计）：strike=窗口内拦截数，terminal=达阈值已中止 */
+    strike?: number;
+    strikeLimit?: number;
+    windowSize?: number;
+    windowUsed?: number;
+    total?: number;
+    terminal?: boolean;
+    userMessage?: string;
+    detail?: string;
     [k: string]: unknown;
   };
 

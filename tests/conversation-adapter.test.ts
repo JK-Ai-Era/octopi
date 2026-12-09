@@ -643,6 +643,57 @@ describe('ConversationAdapter', () => {
       expect(sys.message).toContain('unsafe content');
     });
 
+    it('creates gated notice for model output block（轻提示，类型附注、不回带命中文本）', () => {
+      const r = adapter.applyEvent(
+        {
+          type: 'security.model_output.gated',
+          data: { action: 'block', types: ['prompt_leak'], count: 1, strike: 2, strikeLimit: 3 },
+        },
+        sid,
+        items,
+      );
+      const sys = r.items.find((i) => i.role === 'system') as SystemConversationItem;
+      expect(sys.kind).toBe('blocked');
+      expect(sys.message).toContain('已拦截');
+      expect(sys.message).toContain('prompt_leak');
+      expect(sys.message).toContain('2/3');
+    });
+
+    it('gated redact → warning notice；gated audit → warning 仅记录', () => {
+      let r = adapter.applyEvent(
+        { type: 'security.model_output.gated', data: { action: 'redact', types: ['sensitive_data'], count: 1 } },
+        sid,
+        items,
+      );
+      let sys = r.items.find((i) => i.role === 'system') as SystemConversationItem;
+      expect(sys.kind).toBe('warning');
+      expect(sys.message).toContain('已掩码');
+
+      items = r.items;
+      r = adapter.applyEvent(
+        { type: 'security.model_output.gated', data: { action: 'pass', types: ['sensitive_data'], count: 1 } },
+        sid,
+        items,
+      );
+      sys = [...r.items].reverse().find((i) => i.role === 'system') as SystemConversationItem;
+      expect(sys.message).toContain('审计');
+    });
+
+    it('gated terminal → error 级提示（熔断中止说明）', () => {
+      const r = adapter.applyEvent(
+        {
+          type: 'security.model_output.gated',
+          data: { action: 'block', types: ['prompt_leak'], count: 3, strike: 3, strikeLimit: 3, terminal: true },
+        },
+        sid,
+        items,
+      );
+      const sys = r.items.find((i) => i.role === 'system') as SystemConversationItem;
+      expect(sys.kind).toBe('error');
+      expect(sys.message).toContain('熔断');
+      expect(sys.message).toContain('任务已中止');
+    });
+
     it('creates tools_changed notice with delta', () => {
       const r = adapter.applyEvent(
         {
