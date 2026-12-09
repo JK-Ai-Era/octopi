@@ -10,6 +10,7 @@ import {
   jobFormToInput,
   type JobFormState,
 } from './JobsJobForm';
+import { transcriptAvailable, workspaceOpenable } from './JobsWorkspace';
 import { parseCron, nextFireTime } from '@octopi-agent/core/primitives/cron.js';
 
 // 与组件内 computePreview 同语义的最小镜像：这里锁的是 core 原语行为（单源不复制实现，
@@ -95,5 +96,22 @@ describe('定时任务表单转换与预览', () => {
     const fast = nextFires('* * * * *');
     // * * * * * 间隔 1 分钟 < 最小间隔闸（表单层据此报错，服务端同校验）
     expect(fast[1]! - fast[0]!).toBe(60_000);
+  });
+});
+describe('执行历史回放可见性判据（归档语义，2026-12-10 馈）', () => {
+  it('ephemeral + autoArchive（含缺省默认）不提供查看会话，只留结果', () => {
+    expect(transcriptAvailable({ session: { mode: 'ephemeral', autoArchive: true } } as never)).toBe(false);
+    expect(transcriptAvailable({ session: { mode: 'ephemeral' } } as never)).toBe(false); // 缺省即归档
+  });
+
+  it('固定会话 / 式关自动归档的 ephemeral 可只读回放', () => {
+    expect(transcriptAvailable({ session: { mode: 'fixed' } } as never)).toBe(true);
+    expect(transcriptAvailable({ session: { mode: 'ephemeral', autoArchive: false } } as never)).toBe(true);
+  });
+
+  it('「在工作台打开」只对固定会话开放（ephemeral 不给交互入口）', () => {
+    expect(workspaceOpenable({ session: { mode: 'fixed' } } as never)).toBe(true);
+    expect(workspaceOpenable({ session: { mode: 'ephemeral', autoArchive: false } } as never)).toBe(false);
+    expect(workspaceOpenable({ session: { mode: 'ephemeral' } } as never)).toBe(false);
   });
 });

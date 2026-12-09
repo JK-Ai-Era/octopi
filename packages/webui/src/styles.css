@@ -2430,6 +2430,15 @@ button.ctx-band {
   flex-wrap: wrap;
   font-size: 13px;
 }
+/* 行内结果摘要：autoArchive 任务的执行结果只在这里可见（会话已封存） */
+.jobs-run-result {
+  white-space: pre-wrap;
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--color-muted);
+  max-height: 8em;
+  overflow-y: auto;
+}
 .jobs-transcript {
   margin-top: 8px;
   border-top: 1px dashed var(--color-border);

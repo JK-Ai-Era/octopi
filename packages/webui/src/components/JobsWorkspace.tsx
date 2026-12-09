@@ -41,6 +41,24 @@ function runStatusKey(status: JobRunDto['status']): MessageKey {
   }
 }
 
+/**
+ * 执行会话可读性判据（arch/jobs.md §3.2 回放规则）：
+ * ephemeral + autoArchive 的会话跑完即封存（不在热库）——不提供「查看会话」，
+ * 展示结果摘要（存在 jobs.db，不受归档影响）；固定会话 / 不自动归档的
+ * ephemeral 会话留在热库，可只读回放。
+ */
+export function transcriptAvailable(job: JobListItemDto['job']): boolean {
+  return job.session?.mode === 'fixed' || job.session?.autoArchive === false;
+}
+
+/**
+ * 「在工作台打开」语义 = 固定会话专属的人工续聊入口（下次点火接着同一会话跑）。
+ * ephemeral 是一次性执行现场，不给交互入口（只读回放已覆盖阅读需求）。
+ */
+export function workspaceOpenable(job: JobListItemDto['job']): boolean {
+  return job.session?.mode === 'fixed';
+}
+
 function shortTime(ts?: number): string {
   if (!ts) return '—';
   return new Date(ts).toLocaleString();
@@ -455,25 +473,32 @@ export function JobsWorkspace(props: JobsWorkspaceProps): React.ReactElement {
                           {run.error ? (
                             <span className="archive-danger">{t('jobs.run.error')}: {run.error}</span>
                           ) : null}
-                          <button
-                            type="button"
-                            className="btn-ghost small"
-                            onClick={() =>
-                              setExpandedRunId((prev) => (prev === run.id ? null : run.id))
-                            }
-                          >
-                            {expandedRunId === run.id
-                              ? t('jobs.run.close')
-                              : run.sessionId
-                                ? t('jobs.run.viewSession')
-                                : t('jobs.run.noSession')}
-                          </button>
+                          {transcriptAvailable(selected.job) && run.sessionId ? (
+                            <button
+                              type="button"
+                              className="btn-ghost small"
+                              onClick={() =>
+                                setExpandedRunId((prev) => (prev === run.id ? null : run.id))
+                              }
+                            >
+                              {expandedRunId === run.id
+                                ? t('jobs.run.close')
+                                : t('jobs.run.viewSession')}
+                            </button>
+                          ) : null}
                         </div>
-                        {expandedRunId === run.id && run.sessionId ? (
+                        {run.resultSummary ? (
+                          <pre className="jobs-run-result">{run.resultSummary}</pre>
+                        ) : null}
+                        {expandedRunId === run.id &&
+                        run.sessionId &&
+                        transcriptAvailable(selected.job) ? (
                           <JobsRunTranscript
                             client={client}
                             sessionId={run.sessionId}
-                            onOpenInWorkspace={props.onOpenSession}
+                            onOpenInWorkspace={
+                              workspaceOpenable(selected.job) ? props.onOpenSession : undefined
+                            }
                           />
                         ) : null}
                       </div>

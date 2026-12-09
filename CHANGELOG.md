@@ -6,6 +6,25 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.142.1 (2026-12-10)
+
+### fix(jobs): run-history transcript affordances follow archive semantics
+
+Real-world test surfaced the run-history viewer offering "查看会话" for
+auto-archived ephemeral jobs — those sessions are sealed after the run and the
+message endpoint answers 404-as-500. The history row now shows the **result
+summary** for every run (it lives in `jobs.db`, unaffected by archiving) and
+offers the read-only transcript only when the session is actually viewable
+(fixed sessions, or ephemeral with `autoArchive: false`). "在工作台打开" is
+now fixed-session-only by definition — its semantics is the human takeover
+entry (continue the conversation that the next fire resumes), which is
+meaningless for one-shot ephemeral runs.
+
+Verified: 6880 tests / 644 files green (3 new pins for the visibility rule),
+build / typecheck / lint clean.
+
+---
+
 ## v0.142.0 (2026-12-10)
 
 ### feat(jobs): config-driven scheduled jobs — jobs/ config source, WebUI management page, unattended-run semantics, result notifications, job_* tools
