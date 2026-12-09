@@ -6,6 +6,21 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.141.1 (2026-12-09)
+
+### chore(schema): commit regenerated octopi.schema.json missed by the v0.139/v0.141 batches
+
+The config-surface additions of the semantic-pipeline batches
+(`semanticMatchThreshold`/`semanticFullHitThreshold` in v0.140.0;
+`warnNodes`/`warnEdges` in v0.141.0) edited Zod in
+`config-schema/substrate.ts` but the regenerated `octopi.schema.json` was
+never included in those commits — the editor-autocomplete/validation schema
+lagged the source of truth. Regenerated via `npm run generate:schema`;
+the delta is exactly those four optional fields (example stays valid —
+no field is required). Found during the changelog archive review.
+
+---
+
 ## v0.141.0 (2026-12-09)
 
 ### Govern semantic conflict sweep (OP-2 three-way verdict) + OP-9 governance hygiene
