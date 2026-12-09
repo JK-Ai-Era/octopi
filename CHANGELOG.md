@@ -6,6 +6,23 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.142.2 (2026-12-10)
+
+### fix(jobs): run transcript reuses the workspace conversation rendering
+
+The run-history viewer was a raw text dump — including the systemPrompt and
+turn envelopes. It now rides the exact workspace pipeline:
+`ConversationAdapter.buildHistoryItems` (systemPrompt is skipped at the
+projection layer; machine-generated summaries render as system notices) into
+`ConversationItemCard`, extracted from `ChatWorkspace` into a shared module so
+the two surfaces cannot drift into separate presentation rules. Same Markdown
+rendering, reasoning fold, tool cards and system notices as the chat view.
+
+Verified: 6880 tests / 644 files green (ChatWorkspace's own suite exercises the
+extracted module unchanged), build / typecheck / lint clean.
+
+---
+
 ## v0.142.1 (2026-12-10)
 
 ### fix(jobs): run-history transcript affordances follow archive semantics
