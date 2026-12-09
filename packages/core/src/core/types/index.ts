@@ -28,7 +28,7 @@ export { modelAcceptsInput } from './agent-definition.js';
 export { DEFAULT_CONTEXT_WINDOW } from './model-info.js';
 
 // ── Session ──
-export type { SessionStatus, SessionMeta, SessionSpawnLink, SessionAgentMatchPick, TenantId } from './session.js';
+export type { SessionStatus, SessionMeta, SessionSpawnLink, JobSessionOrigin, SessionAgentMatchPick, TenantId } from './session.js';
 export { sessionMatchesAgent, DEFAULT_TENANT_ID, PLATFORM_TENANT_ID } from './session.js';
 
 // ── Step ──

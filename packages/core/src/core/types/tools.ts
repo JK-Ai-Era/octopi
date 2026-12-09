@@ -263,6 +263,12 @@ export interface ToolExecutionContext {
    */
   noteHumanWait?: (ms: number) => void;
   /**
+   * 无人值守回合（`arch/jobs.md` §3.5）：定时/计划触发的 Run 没有人在看。
+   * 判据单源：Runner 按 `principal.actorType === 'timer'` 注入。`ask_user` 等
+   * 交互工具应立即 fail-loud 拒绝（挂起等人 = 死锁），确认闸 fail-fast deny。
+   */
+  unattended?: boolean;
+  /**
    * 工具部分输出通道（展示用途；如长命令的中间输出）。
    *
    * 经 Loop `AgentTool.execute` 的 `onUpdate` 转发，最终到达 UI 的

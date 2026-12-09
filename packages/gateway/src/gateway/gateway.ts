@@ -609,6 +609,8 @@ export class Gateway {
   private sessionAcl: SessionAclService;
   /** 会话日程（arch/session-schedules.md）；进程级单例 + schedules.db */
   private sessionSchedules?: import('@octopi-agent/engine/harness/session/schedules/service.js').SessionScheduleService;
+  /** 配置驱动定时任务（arch/jobs.md）；进程级单例 + jobs/ + jobs.db */
+  private jobService?: import('@octopi-agent/engine/harness/activation/jobs/service.js').JobService;
   /** 租户与定义面（arch/multi-tenancy.md，Q12）：registry.db 进程内单例 */
   private registry?: import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService;
   /** registry 托管 agent 运行时桥（T2）：家当物化 + 定义换装；宿主注入（daemon，start 前） */
@@ -1074,6 +1076,11 @@ export class Gateway {
     agentSignal?: boolean;
   }): Promise<void> {
     if (cfg.schedule && cfg.schedule.length > 0) {
+      // 只读兼容（arch/jobs.md §2.4）：旧 agentRuntime.schedule 继续执行，但配置面已由
+      // jobs/ 接管；启动告警引导迁移，不自动改写用户配置文件。
+      console.warn(
+        `[Gateway] agentRuntime.schedule (${cfg.schedule.length} job(s)) is legacy — managed jobs live in ~/.octopi/jobs/ (WebUI "定时任务"); please migrate`,
+      );
       const { ScheduleSource } = await import('@octopi-agent/engine/harness/activation/sources/schedule.js');
       this.runtime.addSource(
         new ScheduleSource({
@@ -1207,6 +1214,8 @@ export class Gateway {
     this.clientTools.stopVisibilityRefresh();
     this.sessionSchedules?.dispose();
     this.sessionSchedules = undefined;
+    this.jobService?.dispose();
+    this.jobService = undefined;
     // 封存服务：停每日保留任务并关注册表句柄（下次 start 懒重建）
     if (this.archiveRetentionTimer) {
       clearTimeout(this.archiveRetentionTimer);
@@ -1332,6 +1341,73 @@ export class Gateway {
           });
       });
       console.log('[Gateway] SessionScheduleService ready (schedules.db)');
+    }
+
+    // 配置驱动定时任务（arch/jobs.md）：jobs/ 明 + jobs.db 影；点火接 AgentRuntime。
+    // 宿主职责：wakeup（dispatch 等收尾）+ ensureSession（ephemeral 新建 / fixed ）。
+    {
+      // start 重试先拆旧实例，避免双 writer / 双 timer
+      this.jobService?.dispose();
+      this.jobService = undefined;
+      const { JobService } = await import(
+        '@octopi-agent/engine/harness/activation/jobs/service.js'
+      );
+      const { getOctopiHome } = await import('@octopi-agent/engine/paths.js');
+      const { join } = await import('node:path');
+      this.jobService = new JobService({
+        jobsDir: join(getOctopiHome(), 'jobs'),
+        dbPath: join(getOctopiHome(), 'jobs.db'),
+        events: this.gatewayBus,
+      });
+      this.jobService.setWakeup(async (trigger, job) => {
+        let mapped: { status: 'ran' | 'accepted' | 'skipped' | 'failed'; error?: string; reason?: string };
+        try {
+          const result = await this.runtime.dispatch(trigger);
+          if (result.status === 'ran' || result.status === 'accepted') {
+            mapped = { status: result.status };
+          } else if (result.status === 'skipped') {
+            mapped = { status: 'skipped', reason: result.reason };
+          } else if ('error' in result) {
+            mapped = { status: 'failed', error: result.error };
+          } else {
+            // fan-out 失败聚合（单 agent 触发不走此分支；保全联合类型）
+            mapped = { status: 'failed', error: 'dispatch failed (fanout)' };
+          }
+        } catch (err) {
+          mapped = { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+        }
+        // 收尾管道（arch/jobs.md §3.2/§4）：结果摘要 → IM 通知 → 归档/压缩，见 handleJobRunSettled。
+        void this.handleJobRunSettled(job, trigger, mapped);
+        return mapped;
+      });
+      this.jobService.setEnsureSession(async ({ job, runId }) => {
+        if (job.session.mode === 'fixed' && job.session.fixedSessionId) {
+          const existing = await this.findSession(job.session.fixedSessionId);
+          if (existing) {
+            // 归属闸（arch/jobs.md §3.2）：fixedSessionId 是声明面可写字段，
+            // 不校验就会把无人值守 Run 注进别的 agent 的会话（跨租户污染/外泄面）。
+            if (existing.meta.agentId !== job.agentId) {
+              throw new Error(
+                `session_binding_forbidden: session ${job.session.fixedSessionId} belongs to another agent`,
+              );
+            }
+            return { sessionId: job.session.fixedSessionId, created: false };
+          }
+          await this.createSession({
+            agentId: job.agentId,
+            sessionId: job.session.fixedSessionId,
+            jobOrigin: { jobId: job.id, runId },
+          });
+          return { sessionId: job.session.fixedSessionId, created: true };
+        }
+        const meta = await this.createSession({
+          agentId: job.agentId,
+          jobOrigin: { jobId: job.id, runId },
+        });
+        return { sessionId: meta.id, created: true };
+      });
+      await this.jobService.open();
+      console.log('[Gateway] JobService ready (jobs/ + jobs.db)');
     }
 
     // 租户与定义面（arch/multi-tenancy.md，Q12）：registry.db 进程内起步，
@@ -2757,6 +2833,8 @@ export class Gateway {
     this.clientTools.stopVisibilityRefresh();
     this.sessionSchedules?.dispose();
     this.sessionSchedules = undefined;
+    this.jobService?.dispose();
+    this.jobService = undefined;
     this.registry?.close();
     this.registry = undefined;
     // 委派运行时持有送达回执订阅（常驻 gatewayBus）：停机回收 + 清缓存，
@@ -4332,6 +4410,8 @@ export class Gateway {
     metadata?: Record<string, unknown>;
     /** 归属租户（arch/multi-tenancy.md）；缺省 DEFAULT_TENANT_ID（未接身份层的创建路径） */
     tenantId?: import('@octopi-agent/core/types.js').TenantId;
+    /** 定时任务会话标记（arch/jobs.md §3.2）：工作台历史隐藏 */
+    jobOrigin?: { jobId: string; runId?: string };
   }): Promise<SessionMeta> {
     const agent = this.agents.get(options.agentId);
     if (!agent) {
@@ -4375,6 +4455,7 @@ export class Gateway {
       steps: [],
       metadata: options.metadata ?? {},
       tasks: [],
+      ...(options.jobOrigin ? { jobOrigin: { ...options.jobOrigin } } : {}),
     };
 
     await this.store.save(sessionId, session);
@@ -4589,6 +4670,304 @@ export class Gateway {
       status: next.status,
       nextFireAt: next.nextFireAt,
       runCount: next.runCount,
+    };
+  }
+
+  // ── 配置驱动定时任务（arch/jobs.md）──
+
+  private requireJobService(): NonNullable<
+    import('@octopi-agent/engine/harness/activation/jobs/service.js').JobService
+  > {
+    if (!this.jobService) {
+      throw new Error('JobService not ready');
+    }
+    return this.jobService;
+  }
+
+  /** 任务列表（声明 + 运行投影：nextFireAt / lastRun / consecutiveFailures） */
+  listJobs(): ReturnType<NonNullable<typeof this.jobService>['list']> {
+    return this.requireJobService().list();
+  }
+
+  /** 任务详情（含 hash，供乐观锁编辑） */
+  getJob(id: string): { job: Record<string, unknown>; hash: string } {
+    const record = this.requireJobService().get(id);
+    if (!record) {
+      throw new Error(`Job not found: ${id}`);
+    }
+    return record as unknown as { job: Record<string, unknown>; hash: string };
+  }
+
+  /** 新建任务（声明面；WebUI/REST 来源记 'user' 溯源） */
+  createJob(input: {
+    name: string;
+    agentId: string;
+    model?: string;
+    schedule: Record<string, unknown>;
+    session?: Record<string, unknown>;
+    prompt: string;
+    notify?: Record<string, unknown>;
+    catchUp?: string;
+  }): { job: Record<string, unknown>; hash: string } {
+    return this.requireJobService().create({
+      ...input,
+      createdBy: 'user',
+    }) as unknown as {
+      job: Record<string, unknown>;
+      hash: string;
+    };
+  }
+
+  /**
+   * 更新任务（hash 乐观锁）：patch 整组替换已知声明字段，未知键保留；
+   * 冲突抛 JobConflictError（409），校验失败抛 JobValidationError（400）。
+   */
+  updateJob(
+    id: string,
+    patch: Record<string, unknown>,
+    expectedHash?: string,
+  ): { job: Record<string, unknown>; hash: string } {
+    const known = [
+      'name',
+      'enabled',
+      'agentId',
+      'model',
+      'schedule',
+      'session',
+      'prompt',
+      'notify',
+      'catchUp',
+    ];
+    const cleanPatch = Object.fromEntries(
+      Object.entries(patch).filter(([key]) => known.includes(key)),
+    );
+    return this.requireJobService().update(
+      id,
+      (raw) => ({ ...raw, ...cleanPatch, updatedAt: Date.now() }),
+      expectedHash,
+    ) as unknown as { job: Record<string, unknown>; hash: string };
+  }
+
+  /** 删除任务（hash 乐观锁可选；执行历史保留） */
+  deleteJob(id: string, expectedHash?: string): void {
+    this.requireJobService().delete(id, expectedHash);
+  }
+
+  /** 立即执行（不 arm 改配置，不改 nextFireAt；快速 ack，结算落 job_runs） */
+  runJobNow(id: string): Record<string, unknown> {
+    return this.requireJobService().runNow(id).run as unknown as Record<string, unknown>;
+  }
+
+  /** 执行历史（新→旧，分页） */
+  listJobRuns(
+    id: string,
+    opts?: { limit?: number; offset?: number },
+  ): Array<Record<string, unknown>> {
+    return this.requireJobService().listRuns(id, opts) as unknown as Array<
+      Record<string, unknown>
+    >;
+  }
+
+  /** 声明加载错误（非法 job 文件，供管理页 fail-loud 展示） */
+  listJobErrors(): Array<{ path: string; error: string }> {
+    return this.requireJobService().getErrors();
+  }
+
+  /** IM 通知渠道枚举（arch/jobs.md §4）：已注册渠道滤掉内置 http/ws；新渠道插件自动出现 */
+  listJobNotificationChannels(): Array<{ name: string; state: string; detail?: string }> {
+    return this.getChannelStatuses().filter((c) => !['http', 'ws'].includes(c.name));
+  }
+
+  /**
+   * 任务 Run 收尾管道（arch/jobs.md §3.2/§4）：结果摘要回填 → IM 结果通知
+   * （成败都发；失败重试一次后记 notifyError，绝不连坐 Run）→ ephemeral 档 →
+   * fixed 成功后自动压缩（拍板：成功才压；压缩按会话锁 FIFO，下次点火不等压缩直接跑）。
+   * 全程 best-effort：单步失败只 warn + 记账，不抛。
+   */
+  private async handleJobRunSettled(
+    job: import('@octopi-agent/engine/harness/activation/jobs/types.js').JobDefinition,
+    trigger: { sessionId?: string; metadata?: { jobRunId?: string } },
+    outcome: { status: 'ran' | 'accepted' | 'skipped' | 'failed'; error?: string; reason?: string },
+  ): Promise<void> {
+    const runId = trigger.metadata?.jobRunId;
+    try {
+      // 1. 结果摘要：只取**本次 run** 的 assistant 产出。界定靠触发消息标记
+      // （toTrigger 写入 run="<runId>"）——fixed 会话含用户私聊，绝不能把旧内容
+  // 当本次结果外发；找不到标记则宁缺勿错（空摘要 + 通知写"无输出"）。
+      let summary = '';
+      if (trigger.sessionId) {
+        const session = await this.store.load(trigger.sessionId).catch(() => null);
+        const messages = session?.messages ?? [];
+        let startIdx = 0;
+        const marker = runId ? `run="${runId}"` : '';
+        if (marker) {
+          for (let i = messages.length - 1; i >= 0; i -= 1) {
+            const msg = messages[i] as { role?: string; content?: unknown };
+            if (
+              msg.role === 'user' &&
+              this.jobMessageText(msg.content).includes(marker)
+            ) {
+              startIdx = i + 1;
+              break;
+            }
+          }
+        }
+        if (!marker || startIdx > 0) {
+          for (let i = messages.length - 1; i >= startIdx; i -= 1) {
+            const msg = messages[i] as { role?: string; content?: unknown };
+            if (msg.role === 'assistant') {
+              summary = this.jobMessageText(msg.content);
+              break;
+            }
+          }
+        }
+      }
+      if (runId && summary) {
+        this.jobService?.recordRunResult(runId, { resultSummary: summary.slice(0, 4000) });
+      }
+
+      // 2. IM 结果通知（通知中心是基座：run 行本身即通知；IM 为可选推送面）
+      const notifyError = await this.sendJobNotification(job, outcome, summary, runId);
+      if (runId && notifyError) {
+        this.jobService?.recordRunResult(runId, { notifyError });
+      }
+
+      // 3. 档 / 压缩
+      if (trigger.sessionId) {
+        if (job.session.mode === 'ephemeral' && job.session.autoArchive !== false) {
+          await this.archiveSession(trigger.sessionId).catch((err: unknown) => {
+            console.warn(
+              '[Gateway] job run auto-archive failed:',
+              err instanceof Error ? err.message : err,
+            );
+          });
+        } else if (
+          job.session.mode === 'fixed' &&
+          job.session.compactAfterSuccess &&
+          (outcome.status === 'ran' || outcome.status === 'accepted')
+        ) {
+          await this.compactSession(trigger.sessionId, job.agentId).catch((err: unknown) => {
+            console.warn(
+              '[Gateway] job run post-compact failed:',
+              err instanceof Error ? err.message : err,
+            );
+          });
+        }
+      }
+    } catch (err) {
+      console.warn(
+        '[Gateway] job run settled handler failed:',
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  /**
+   * IM 结果通知（arch/jobs.md §4）：brief / full 模板；发送失败重试一次，仍失败
+   * 返回错误串由调用方记 `notifyError`——通知失败不连坐 Run（拍板）。
+   *
+   * @returns 失败原因；成功或无需通知返回 undefined
+   */
+  private async sendJobNotification(
+    job: import('@octopi-agent/engine/harness/activation/jobs/types.js').JobDefinition,
+    outcome: { status: string; error?: string; reason?: string },
+    summary: string,
+    runId?: string,
+  ): Promise<string | undefined> {
+    const channel = job.notify?.channel;
+    const target = job.notify?.target;
+    if (!channel || channel === 'none' || !target) {
+      return undefined;
+    }
+    const ok = outcome.status === 'ran' || outcome.status === 'accepted';
+    // full 模板超长时 fail-loud 标注（arch/jobs.md §4.1：不静默截）；
+    // brief 的 200 字摘要是摘要语义本身，不算截断。
+    const FULL_LIMIT = 4000;
+    const fullText =
+      summary.length > FULL_LIMIT
+        ? `${summary.slice(0, FULL_LIMIT)}\n…（已截断，共 ${summary.length} 字，完整结果见 WebUI）`
+        : summary;
+    const brief = [
+      `[${job.name}] ${ok ? '✓ 成功' : '✗ 败'} · ${job.id}${runId ? ` · ${runId}` : ''}`,
+      ok
+        ? summary.slice(0, 200) || '（本次执行无输出）'
+        : `错误: ${outcome.error ?? outcome.reason ?? outcome.status}`,
+    ].join('\n');
+    const content =
+      job.notify?.template === 'full' && ok ? `${brief}\n\n${fullText || '（本次执行无输出）'}` : brief;
+
+    const sendOnce = async (): Promise<void> => {
+      const adapter = this.channels.get(channel);
+      if (!adapter) {
+        throw new Error(`channel_not_found: ${channel}`);
+      }
+      await adapter.send({ channel, conversationId: target, content });
+    };
+    try {
+      await sendOnce();
+      return undefined;
+    } catch (err) {
+      const first = err instanceof Error ? err.message : String(err);
+      try {
+        await sendOnce();
+        return undefined;
+      } catch (err2) {
+        const second = err2 instanceof Error ? err2.message : String(err2);
+        return `${first} (retry: ${second})`;
+      }
+    }
+  }
+
+  /** 消息文本提取（content: string | block[] → plain text） */
+  private jobMessageText(content: unknown): string {
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((block) => {
+          if (typeof block === 'string') return block;
+          if (block && typeof block === 'object' && 'text' in block) {
+            const text = (block as { text?: unknown }).text;
+            return typeof text === 'string' ? text : '';
+          }
+          return '';
+        })
+        .filter(Boolean)
+        .join('\n');
+    }
+    return '';
+  }
+
+  /** 通知列表（通知中心：job_runs 生视图，arch/jobs.md §4） */
+  listNotifications(opts?: { unreadOnly?: boolean; limit?: number }): Array<
+    Record<string, unknown> & { read: boolean }
+  > {
+    return this.requireJobService().listNotifications(opts) as unknown as Array<
+      Record<string, unknown> & { read: boolean }
+    >;
+  }
+
+  /** 标记单条通知已读 */
+  markNotificationRead(runId: string): void {
+    this.requireJobService().markNotificationRead(runId);
+  }
+
+  /** 标记全部已读 */
+  markAllNotificationsRead(): void {
+    this.requireJobService().markAllNotificationsRead();
+  }
+
+  /** job_* 工具执行器依赖（arch/jobs.md §3.6）：桥到 JobService 唯一写者 */
+  private jobToolDeps(): import(
+    '@octopi-agent/engine/harness/activation/jobs/tools.js'
+  ).JobToolDeps {
+    const svc = this.requireJobService();
+    return {
+      list: () => svc.list() as unknown as unknown[],
+      get: (id: string) => svc.get(id),
+      create: (input) => svc.create(input as never),
+      update: (id, mutate, expectedHash) => svc.update(id, mutate, expectedHash),
+      runNow: (id) => svc.runNow(id),
+      listRuns: (id, opts) => svc.listRuns(id, opts) as unknown as unknown[],
     };
   }
 
@@ -7655,6 +8034,8 @@ export class Gateway {
       this.fleet.setReplyRoute(`approval:${n.approvalId}`, instanceId);
     } else if (n.type === 'client_tool_call') {
       this.fleet.setReplyRoute(`clientTool:${n.callId}`, instanceId);
+    } else if (n.type === 'job_tool_call') {
+      this.fleet.setReplyRoute(`jobTool:${n.callId}`, instanceId);
     } else if (n.type === 'ask_user_request') {
       this.fleet.setReplyRoute(`askUser:${n.askId}`, instanceId);
     }
@@ -7820,6 +8201,44 @@ export class Gateway {
       case 'client_tool_cancel': {
         // run 侧中止联动（m2）：撤销在途执行腿，createClientTool 按 abort 收尾其 pending
         this.clientToolAborts.get(n.callId)?.abort(new Error(n.reason ?? 'run aborted'));
+        return;
+      }
+      case 'job_tool_call': {
+        // job_* 工具执行（arch/jobs.md §3.6）：JobService 执行器（唯一写者）+
+        // agentId 自限闸；结果经 control 'jobToolResult' 解配对。
+        void (async () => {
+          let outcome:
+            | { ok: true; result: unknown }
+            | { ok: false; error: { message: string; name?: string } };
+          try {
+            const { executeJobToolAction } = await import(
+              '@octopi-agent/engine/harness/activation/jobs/tools.js'
+            );
+            const result = await executeJobToolAction(
+              n.action,
+              n.args,
+              { agentId: n.agentId },
+              this.jobToolDeps(),
+            );
+            outcome = { ok: true, result };
+          } catch (err) {
+            outcome = {
+              ok: false,
+              error: {
+                message: err instanceof Error ? err.message : String(err),
+                ...(err instanceof Error && err.name ? { name: err.name } : {}),
+              },
+            };
+          }
+          await this.getRunBackend()
+            .control({ type: 'jobToolResult', callId: n.callId, outcome })
+            .catch((err: unknown) => {
+              console.warn(
+                '[Gateway] jobToolResult reply failed:',
+                err instanceof Error ? err.message : err,
+              );
+            });
+        })();
         return;
       }
       case 'ask_user_request': {

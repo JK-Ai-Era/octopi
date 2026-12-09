@@ -6,7 +6,7 @@
  */
 
 import type { TenantId } from '@octopi-agent/core/types.js';
-import type { Message, Step, SessionMeta, SessionSpawnLink } from '@octopi-agent/core/types.js';
+import type { Message, Step, SessionMeta, SessionSpawnLink, JobSessionOrigin } from '@octopi-agent/core/types.js';
 import type { SessionTask } from './tasks/types.js';
 import type { ContextCompactSnapshot } from '../context/types.js';
 import type { SessionParticipant } from '../governance/session-acl/types.js';
@@ -34,6 +34,7 @@ export interface SessionSwitchRecord extends PrincipalRef {
  * 显式字段才好投影 / 检索 / 审计。
  */
 export type { SessionSpawnLink };
+export type { JobSessionOrigin };
 
 /** Session 生命周期状态（`extracted` 已废除：提炼进度归 memory.steward） */
 export type SessionLifecycleStatus = 'active' | 'recent' | 'archived';
@@ -91,6 +92,14 @@ export interface SessionData {
    * 父 Run 结束后子 Session **继续存在**（决策 C1），故关联必须持久化。
    */
   spawnBy?: SessionSpawnLink;
+  /**
+   * 定时任务来源（`arch/jobs.md` §3.2）。
+   *
+   * 本 Session 由 JobService 火创建时写入；工作台历史列表据此隐藏
+   * （与 spawnBy 同机制），查看入口在「定时任务」页执行历史。与 spawnBy
+   * 同哲学：显式字段才好投影/检索，不塞 metadata。
+   */
+  jobOrigin?: JobSessionOrigin;
   meta: SessionMeta;
   messages: Message[];
   steps: Step[];

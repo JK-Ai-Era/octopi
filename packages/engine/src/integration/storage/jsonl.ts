@@ -160,6 +160,7 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
     preferredAgentId?: string;
     switchAudit?: SessionData['switchAudit'];
     spawnBy?: SessionData['spawnBy'];
+    jobOrigin?: SessionData['jobOrigin'];
     participants?: SessionData['participants'];
     contextDetachIndex?: SessionData['contextDetachIndex'];
     contextCompact?: SessionData['contextCompact'];
@@ -231,6 +232,8 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
       // 委派来源投影（D7）：历史隐藏子会话 / 父子归组（右栏"子会话"）依赖本字段；
       // 权威在 state.json 的 spawnBy（存量条目由 ensureSpawnLinkBackfill 补投影）
       spawnBy: data.spawnBy,
+      // 定时任务会话投影（arch/jobs.md §3.2）：工作台隐藏 / 执行历史归组
+      jobOrigin: data.jobOrigin,
       // 标题是用户数据：权威在 metadata 三键（同 pinnedAt 通道，save 按 titleUpdatedAt 仲裁）；
       // 投影必须覆盖 ...data.meta 展开带出的陈旧 meta.title，不做旧数据回退
       ...readTitleState(data.metadata),
@@ -259,6 +262,7 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
       preferredAgentId?: string;
       switchAudit?: SessionData['switchAudit'];
       spawnBy?: SessionData['spawnBy'];
+      jobOrigin?: SessionData['jobOrigin'];
       participants?: SessionData['participants'];
       contextDetachIndex?: SessionData['contextDetachIndex'];
       contextCompact?: SessionData['contextCompact'];
@@ -292,6 +296,7 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
       preferredAgentId: state.preferredAgentId ?? meta?.preferredAgentId,
       switchAudit: state.switchAudit,
       spawnBy: state.spawnBy,
+      jobOrigin: state.jobOrigin,
       participants: state.participants,
       contextDetachIndex: state.contextDetachIndex,
       contextCompact: state.contextCompact,
@@ -432,6 +437,7 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
         // spawnBy 只增不清：陈旧整包 save（从零构造 SessionData）不得抹掉委派关联（D7），
         // 与 metadata 浅合并 / 标题仲裁同哲学；删关联不做（子会话归属是审计链）
         spawnBy: data.spawnBy ?? prevState?.spawnBy,
+        jobOrigin: data.jobOrigin ?? prevState?.jobOrigin,
         participants: data.participants ?? [],
         contextDetachIndex: data.contextDetachIndex,
         contextCompact: data.contextCompact,
@@ -453,6 +459,7 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
           metadata,
           // 与 state 写同口径：陈旧整包 save 不得抹掉委派关联投影
           spawnBy: data.spawnBy ?? prevState?.spawnBy,
+          jobOrigin: data.jobOrigin ?? prevState?.jobOrigin,
         });
         await this.writeMetaIndex(index);
       });
@@ -501,6 +508,7 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
         preferredAgentId: prev?.preferredAgentId,
         switchAudit: prev?.switchAudit ?? [],
         spawnBy: prev?.spawnBy,
+        jobOrigin: prev?.jobOrigin,
         participants: prev?.participants ?? [],
         contextDetachIndex: prev?.contextDetachIndex,
         contextCompact: prev?.contextCompact,
@@ -522,6 +530,7 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
               pinnedAt: readPinnedAt(metadata.pinnedAt),
               // 委派关联投影同规则（MIN-5：只经历 updateMetadata 的会话也补投影）
               spawnBy: entry.spawnBy ?? prev?.spawnBy,
+              jobOrigin: entry.jobOrigin ?? prev?.jobOrigin,
               // 标题投影同规则（rename / 自动标题即时可见于 list）
               ...readTitleState(metadata),
               updatedAt: Date.now(),

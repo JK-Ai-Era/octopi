@@ -2264,6 +2264,370 @@ button.ctx-band {
   color: var(--color-info);
   text-decoration: underline;
 }
+/* ── 定时任务管理页（JobsWorkspace，arch/jobs.md §5） ── */
+.jobs-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+  height: 100%;
+}
+.jobs-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.jobs-hint {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.jobs-banner {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.jobs-banner.warn {
+  border-color: var(--color-warning-border, var(--color-border));
+  background: var(--color-surface-2);
+}
+.jobs-banner.error {
+  border-color: var(--color-error);
+  color: var(--color-error);
+  background: var(--color-error-bg);
+}
+.jobs-banner code {
+  font-size: 11px;
+  word-break: break-all;
+}
+.jobs-cols {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) 1fr;
+  gap: 14px;
+  align-items: start;
+}
+.jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--color-surface);
+}
+.jobs-filters {
+  display: flex;
+  gap: 8px;
+}
+.jobs-filters input {
+  flex: 1;
+  min-width: 0;
+}
+.jobs-empty {
+  padding: 18px 8px;
+  text-align: center;
+}
+.jobs-list-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--color-surface-2);
+  cursor: pointer;
+}
+.jobs-list-row.selected {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+}
+.jobs-list-row .jobs-hint,
+.jobs-list-row.selected .jobs-hint {
+  color: inherit;
+  opacity: 0.8;
+}
+.jobs-list-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.jobs-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+}
+.jobs-dot.on {
+  background: var(--color-success, #34c759);
+}
+.jobs-dot.off {
+  background: var(--color-muted);
+}
+.jobs-list-meta {
+  font-size: 12px;
+  opacity: 0.85;
+}
+.jobs-detail {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 200px;
+}
+.jobs-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.jobs-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.jobs-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+.jobs-prompt {
+  white-space: pre-wrap;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--color-surface-2);
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+.jobs-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.jobs-run-row {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: var(--color-surface-2);
+}
+.jobs-run-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.jobs-transcript {
+  margin-top: 8px;
+  border-top: 1px dashed var(--color-border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.jobs-transcript-role {
+  font-size: 11px;
+  color: var(--color-muted);
+  text-transform: uppercase;
+}
+.jobs-transcript-body {
+  white-space: pre-wrap;
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+.jobs-form-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  justify-content: flex-end;
+  z-index: 40;
+}
+.jobs-form {
+  width: min(560px, 92vw);
+  height: 100%;
+  overflow-y: auto;
+  background: var(--color-surface);
+  border-left: 1px solid var(--color-border);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.jobs-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.jobs-form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.jobs-form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.jobs-fieldset {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.jobs-radio {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px;
+}
+.jobs-num {
+  width: 80px;
+}
+.jobs-preview {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.jobs-preview.err {
+  color: var(--color-error);
+}
+.jobs-span {
+  grid-column: 1 / -1;
+}
+.jobs-advanced summary {
+  cursor: pointer;
+  color: var(--color-muted);
+}
+.jobs-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+}
+.jobs-confirm {
+  margin: auto;
+  width: min(420px, 92vw);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.jobs-toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface-2);
+  padding: 8px 12px;
+  z-index: 50;
+}
+.jobs-workspace .chip {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-3);
+  color: var(--color-muted);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+}
+.jobs-workspace .chip.muted {
+  opacity: 0.75;
+}
+.jobs-workspace .chip.warn {
+  border-color: var(--color-warning-border, var(--color-border));
+}
+.jobs-workspace .chip.status-ok {
+  color: var(--color-success, #34c759);
+}
+.jobs-workspace .chip.status-failed {
+  color: var(--color-error);
+}
+@media (max-width: 860px) {
+  .jobs-cols {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── 通知中心铃铛（NotificationsBell，arch/jobs.md §4） ── */
+.notifications-bell {
+  position: relative;
+}
+.notifications-badge {
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--color-error);
+  color: #fff;
+  font-size: 11px;
+  padding: 0 6px;
+}
+.notifications-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: min(380px, 92vw);
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 60;
+}
+.notifications-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.notifications-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: var(--color-surface-2);
+  cursor: pointer;
+}
+.notifications-row.unread {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+}
+.notifications-time {
+  font-size: 11px;
+  opacity: 0.8;
+  flex: none;
+}
+.notifications-summary {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* 左栏归档入口：标签与计数徽标各占一行（窄栏不再挤成折断的徽标） */
 .sidebar-archives-entry {
   display: flex;

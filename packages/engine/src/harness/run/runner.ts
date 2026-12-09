@@ -2094,6 +2094,9 @@ export class SessionAwareRunner {
       // 派发面 claim（Trigger.tenantId / 委派继承位）只负责给**新**会话育归属。
       // 渠道锚可比会话粗（ws/宿主面锚=DEFAULT 而会话是租户 REST 所建），
       // claim≠会话不是错误；真正的跨租户防线在 withTenantPrincipal（vs agent 归属）。
+      // 无人值守判据单源（arch/jobs.md §3.5）：timer 主体 = 定时/计划触发的 Run。
+      // 注入 toolRuntime 供 ask_user fail-loud 拒答、确认闸 fail-fast deny。
+      const unattended = effectiveRunConfig.principal?.actorType === 'timer';
       const runScope: RunScope = {
         ...runIdentity,
         runId,
@@ -2120,6 +2123,8 @@ export class SessionAwareRunner {
         toolRuntime: {
           sessionId,
           agentId: _agentId,
+          // 无人值守回合（arch/jobs.md §3.5）：交互闸 fail-fast，不挂起等人
+          unattended,
           messages: session.messages,
           cwd: resolvedToolCwd.cwd,
           isolation: resolvedToolCwd.mode,
@@ -2155,7 +2160,11 @@ export class SessionAwareRunner {
           pathContainment: this.effectPathContainment,
           refuseFinalSymlink: this.effectRefuseFinalSymlink,
           pathDenylist: this.effectPathDenylist,
-          confirmEffect: this.config.confirmEffect,
+          // 无人值守回合确认闸 fail-fast deny（arch/jobs.md §3.5）：定时 Run 没有人
+          // 在看，挂起等确认是死锁；deny 后效应显式报错，run 继续收集结果。
+          confirmEffect: unattended
+            ? async (): Promise<'deny'> => 'deny'
+            : this.config.confirmEffect,
           effectChannel: this.effectChannel,
           escalation: this.effectEscalation,
           dangerousCommands: this.effectDangerousCommands,

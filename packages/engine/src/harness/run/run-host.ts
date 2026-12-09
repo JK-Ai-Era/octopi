@@ -230,6 +230,11 @@ export class RunHost implements RunBackend {
     string,
     (outcome: { ok: true; result: unknown } | { ok: false; error: { message: string; name?: string } }) => void
   >();
+  /** `job_*` 工具跨通道配对（arch/jobs.md §3.6）：notify 'job_tool_call' → control 'jobToolResult' */
+  private readonly pendingJobCalls = new Map<
+    string,
+    (outcome: { ok: true; result: unknown } | { ok: false; error: { message: string; name?: string } }) => void
+  >();
   private visibilitySnapshot: ClientToolVisibilitySnapshot = {
     installed: [],
     live: [],
@@ -480,6 +485,15 @@ export class RunHost implements RunBackend {
             return { ok: false, error: { message: `run_host: unknown callId "${op.callId}"` } };
           }
           this.pendingClientCalls.delete(op.callId);
+          resolve(op.outcome);
+          return { ok: true };
+        }
+        case 'jobToolResult': {
+          const resolve = this.pendingJobCalls.get(op.callId);
+          if (!resolve) {
+            return { ok: false, error: { message: `run_host: unknown jobTool callId "${op.callId}"` } };
+          }
+          this.pendingJobCalls.delete(op.callId);
           resolve(op.outcome);
           return { ok: true };
         }
@@ -1075,6 +1089,62 @@ export class RunHost implements RunBackend {
    * @param spec - 线上工具形状（definition + source）
    * @returns run 侧可执行工具
    */
+  /**
+   * `job_*` 工具桥（arch/jobs.md §3.6）：请求经 notify('job_tool_call') 出港，
+   * gateway 侧 JobService 执行器执行，结果由 control 'jobToolResult' 解配对。
+   * 执行器是宿主服务（快），但仍带上限：run 中止即放弃等待，不挂死。
+   *
+   * @param action - 动作词位
+   * @param args - 工具入参
+   * @param context - 发起调用的会话身份（agentId 供越权闸）
+   * @returns 执行结果
+   */
+  callJobTool(
+    action: 'list' | 'get' | 'create' | 'update' | 'run_now' | 'list_runs',
+    args: Record<string, unknown>,
+    context: { sessionId: string; agentId: string; abortSignal?: AbortSignal },
+  ): Promise<unknown> {
+    const callId = `jobcall_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = (): void => {
+        settled = true;
+        this.pendingJobCalls.delete(callId);
+        context.abortSignal?.removeEventListener('abort', onAbort);
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        cleanup();
+        reject(new Error('job tool call aborted'));
+      };
+      if (context.abortSignal?.aborted) {
+        onAbort();
+        return;
+      }
+      context.abortSignal?.addEventListener('abort', onAbort, { once: true });
+      this.pendingJobCalls.set(callId, (outcome) => {
+        if (settled) return;
+        cleanup();
+        if (outcome.ok) resolve(outcome.result);
+        else reject(new Error(outcome.error.message));
+      });
+      try {
+        this.notify({
+          type: 'job_tool_call',
+          callId,
+          sessionId: context.sessionId,
+          agentId: context.agentId,
+          action,
+          args,
+        });
+      } catch (err) {
+        if (settled) return;
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
   private materializeClientTool(spec: ClientToolWireSpec): RegisteredTool {
     return {
       definition: spec.definition,

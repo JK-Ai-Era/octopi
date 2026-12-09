@@ -197,6 +197,9 @@ export interface SessionSummary {
     parentRunId: string;
     depth?: number;
   };
+  /** 定时任务来源投影（arch/jobs.md §3.2）：Job 创建的执行会话标记；工作台历史隐藏。
+   *  镜像 core `JobSessionOrigin`（本 SDK 依赖自包含；形状变更须与 core 同步，勿静默漂移） */
+  jobOrigin?: { jobId: string; runId?: string };
 }
 
 export interface SessionView {
@@ -228,6 +231,66 @@ export interface SessionTaskView {
   createdAt: number;
   updatedAt: number;
 }
+
+/** 定时任务执行记录（镜像 engine JobRun） */
+export interface JobRunDto {
+  id: string;
+  jobId: string;
+  sessionId?: string;
+  trigger: 'schedule' | 'manual';
+  plannedAt?: number;
+  startedAt?: number;
+  finishedAt?: number;
+  status: 'queued' | 'running' | 'ok' | 'failed' | 'skipped';
+  error?: string;
+  promptHash: string;
+  model?: string;
+  resultSummary?: string;
+  notifyError?: string;
+  createdAt: number;
+}
+
+/** 定时任务声明入参（WebUI 表单面） */
+export interface JobInputDto {
+  name: string;
+  agentId: string;
+  model?: string;
+  schedule: { cron?: string; every?: string };
+  session?: {
+    mode: 'ephemeral' | 'fixed';
+    fixedSessionId?: string;
+    autoArchive?: boolean;
+    compactAfterSuccess?: boolean;
+  };
+  prompt: string;
+  notify?: { channel: string; target?: string; template?: 'brief' | 'full' };
+  catchUp?: 'skip' | 'fire_once';
+}
+
+/** 任务列表项（声明 + 运行投影） */
+export interface JobListItemDto {
+  job: JobInputDto & {
+    id: string;
+    enabled: boolean;
+    createdAt: number;
+    updatedAt: number;
+    createdBy?: string;
+    autoPaused?: { at: number; reason: string };
+  };
+  hash: string;
+  nextFireAt?: number;
+  lastRun?: JobRunDto;
+  consecutiveFailures: number;
+}
+
+/** 任务详情 */
+export interface JobDetailDto {
+  job: JobListItemDto['job'];
+  hash: string;
+}
+
+/** 通知中心条目（执行记录 + 已读态；arch/jobs.md §4） */
+export type JobNotificationDto = JobRunDto & { read: boolean };
 
 /** 会话日程（UI 投影） */
 export interface SessionScheduleView {
@@ -1578,6 +1641,98 @@ export class OctopiClient {
       nextFireAt: number;
       runCount: number;
     };
+  }
+
+  // ── 配置驱动定时任务（arch/jobs.md）──
+  // DTO 镜像 engine `activation/jobs/types.ts`（本 SDK 依赖自包含；形状变更须同步，勿静默漂移）
+
+  /** 任务列表项（声明 + 运行投影） */
+  async listJobs(): Promise<{
+    jobs: JobListItemDto[];
+    errors: Array<{ path: string; error: string }>;
+  }> {
+    const data = await this.getJson('/jobs');
+    return (
+      (data?.data as { jobs: JobListItemDto[]; errors: Array<{ path: string; error: string }> }) ?? {
+        jobs: [],
+        errors: [],
+      }
+    );
+  }
+
+  /** 任务详情（含 hash，供乐观锁编辑） */
+  async getJob(id: string): Promise<JobDetailDto> {
+    const data = await this.getJson(`/jobs/${encodeURIComponent(id)}`);
+    return data?.data as JobDetailDto;
+  }
+
+  /** 新建任务 */
+  async createJob(input: JobInputDto): Promise<JobDetailDto> {
+    const data = await this.postJson('/jobs', input);
+    return data?.data as JobDetailDto;
+  }
+
+  /** 更新任务（hash 乐观锁；冲突 409 / 校验失败 400 problems） */
+  async updateJob(
+    id: string,
+    patch: Partial<JobInputDto> & { enabled?: boolean },
+    expectedHash?: string,
+  ): Promise<JobDetailDto> {
+    const data = await this.patchJson(`/jobs/${encodeURIComponent(id)}`, {
+      ...patch,
+      ...(expectedHash ? { expectedHash } : {}),
+    });
+    return data?.data as JobDetailDto;
+  }
+
+  /** 删除任务（执行历史保留） */
+  async deleteJob(id: string, expectedHash?: string): Promise<void> {
+    const qs = expectedHash ? `?expectedHash=${encodeURIComponent(expectedHash)}` : '';
+    await this.deleteJson(`/jobs/${encodeURIComponent(id)}${qs}`);
+  }
+
+  /** 立即执行 */
+  async runJobNow(id: string): Promise<JobRunDto> {
+    const data = await this.postJson(`/jobs/${encodeURIComponent(id)}/run-now`, {});
+    return data?.data as JobRunDto;
+  }
+
+  /** 执行历史（新→旧） */
+  async listJobRuns(id: string, opts?: { limit?: number; offset?: number }): Promise<JobRunDto[]> {
+    const qs = `?limit=${opts?.limit ?? 50}&offset=${opts?.offset ?? 0}`;
+    const data = await this.getJson(`/jobs/${encodeURIComponent(id)}/runs${qs}`);
+    return (data?.data as JobRunDto[]) ?? [];
+  }
+
+  /** 可用 IM 通知渠道（arch/jobs.md §4：已注册渠道滤掉内置 http/ws） */
+  async listJobChannels(): Promise<Array<{ name: string; state: string; detail?: string }>> {
+    const data = await this.getJson('/jobs/channels');
+    return (
+      (data?.data as Array<{ name: string; state: string; detail?: string }>) ?? []
+    );
+  }
+
+  /** 通知中心列表（arch/jobs.md §4：job_runs 派生视图，无第二真相源） */
+  async listNotifications(opts?: {
+    unreadOnly?: boolean;
+    limit?: number;
+  }): Promise<JobNotificationDto[]> {
+    const params = new URLSearchParams();
+    if (opts?.unreadOnly) params.set('unreadOnly', '1');
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    const data = await this.getJson(`/notifications${qs ? `?${qs}` : ''}`);
+    return (data?.data as JobNotificationDto[]) ?? [];
+  }
+
+  /** 记单条通知已读 */
+  async markNotificationRead(runId: string): Promise<void> {
+    await this.postJson(`/notifications/${encodeURIComponent(runId)}/read`, {});
+  }
+
+  /** 标记全部已读 */
+  async markAllNotificationsRead(): Promise<void> {
+    await this.postJson('/notifications/read-all', {});
   }
 
   async abortSession(sessionId: string): Promise<void> {

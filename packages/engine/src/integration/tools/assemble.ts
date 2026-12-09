@@ -27,6 +27,8 @@ export interface GlobalToolSetContext {
   documentPort: NonNullable<ToolSetConfig['documentPort']> | null;
   /** ask_user 桥（daemon: gateway.askUser；run 节点: 跨通道配对；headless CLI: 不注册 — 无 UI 可应答） */
   askUser: AskUserCallback | undefined;
+  /** `job_*` 工具桥（arch/jobs.md §3.6；daemon: 进程内 JobService；run 节点: 跨通道配对；缺省不注册） */
+  jobs?: import('../../harness/activation/jobs/tools.js').JobToolBridge | undefined;
   /** OCTOPI_HOME（凭证库位置） */
   octopiHome: string;
   /** octopi.json summary 块（形状透传；内部按原装配收窄） */
@@ -221,5 +223,10 @@ export async function assembleGlobalTools(ctx: GlobalToolSetContext): Promise<Re
     requireCredentialBindings: ctx.requireCredentialBindings ?? false,
     askUser: ctx.askUser,
   });
+  // job_* 工具面（arch/jobs.md §3.6）：有桥才注册（宿主未挂 JobService 时不存在此面）
+  if (ctx.jobs) {
+    const { createJobToolDefinitions } = await import('../../harness/activation/jobs/tools.js');
+    all.push(...createJobToolDefinitions(ctx.jobs));
+  }
   return all;
 }

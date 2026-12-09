@@ -49,6 +49,9 @@ export interface Trigger {
     causalRunId?: string;
     /** 委派单 ID（`collaboration/delegation`）；notify 通道透传，供 UI/下游过滤 */
     delegationId?: string;
+    /** 定时任务 id / 本次执行 run id（`activation/jobs`，arch/jobs.md）；供审计与下游过滤 */
+    jobId?: string;
+    jobRunId?: string;
     /** 消息级模型覆盖（`provider/model` 或裸名） */
     modelOverride?: string;
     /** modelOverride 为裸名时的 provider */

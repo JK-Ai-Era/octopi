@@ -1066,6 +1066,8 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     running?: boolean;
     /** 委派来源投影（D7）：子会话在历史中彻底隐藏，收进右栏"子会话" */
     spawnBy?: { parentSessionId: string };
+    /** 时任务来源投影（arch/jobs.md §3.2）：Job 执行会话在工作台历史隐藏 */
+    jobOrigin?: { jobId: string };
   }>>([]);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -1248,7 +1250,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
       }
     }) as EventListener);
     store.addEventListener('sessions', ((e: CustomEvent) => {
-      const list = (e.detail.sessions ?? []) as Array<{ id: string; agentId?: string; lastInteractionAt?: number; spawnBy?: unknown }>;
+      const list = (e.detail.sessions ?? []) as Array<{ id: string; agentId?: string; lastInteractionAt?: number; spawnBy?: unknown; jobOrigin?: unknown }>;
       setSessions(e.detail.sessions);
       // 刷新/首连后自动打开会话，否则回放文件卡片无从恢复。
       // 若 store 已有活动会话（createSession 刚建完）或本组件已选中，禁止抢开旧会话。
@@ -1261,7 +1263,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
         !storeChatId &&
         list.length > 0
       ) {
-        const candidates = list.filter((s) => !s.spawnBy);
+        const candidates = list.filter((s) => !s.spawnBy && !s.jobOrigin);
         const remembered = readLastSession();
         const restored = remembered
           ? candidates.find((s) => s.id === remembered.sessionId)
@@ -2350,7 +2352,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     try {
       const list = await store.refreshSessions(id);
       // 与 sessions 事件自动打开同口径：子会话（spawnBy）历史中彻底隐藏，不作打开候选
-      const candidates = list.filter((s) => !s.spawnBy);
+      const candidates = list.filter((s) => !s.spawnBy && !s.jobOrigin);
       // 该 agent 上次打开的会话优先；已删除 / 不是它的会话时退回最近交互
       const remembered = readLastSessionForAgent(id);
       const restored = remembered
@@ -2708,8 +2710,8 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
   // Derive lists from conversation items
   const toolItems = conversationItems.filter((i): i is ToolConversationItem => i.role === 'tool');
 
-  // 子会话（spawnBy）在历史中彻底隐藏（产品定稿 2026-11-17）：收进右栏"子会话"
-  const agentSessions = sessions.filter(s => !s.spawnBy)
+  // 子会话（spawnBy）与定时任务执行会话（jobOrigin）在历史中彻底隐藏（产品定稿 2026-11-17 / arch/jobs.md §3.2）：收进右栏"子会话" / 「定时任务」页执行历史
+  const agentSessions = sessions.filter(s => !s.spawnBy && !s.jobOrigin)
     .filter(s => agentId ? s.agentId === agentId : true)
     .sort((a, b) => {
       // 置顶优先，组内按最近交互倒序

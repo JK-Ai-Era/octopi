@@ -106,6 +106,12 @@ export type RunControlOp =
       callId: string;
       outcome: { ok: true; result: unknown } | { ok: false; error: RunWireError };
     }
+  /** job_* 工具结果回传（答复 RunHostNotify.job_tool_call；执行器在 gateway JobService） */
+  | {
+      type: 'jobToolResult';
+      callId: string;
+      outcome: { ok: true; result: unknown } | { ok: false; error: RunWireError };
+    }
   /** ask_user 作答回传（答复 RunHostNotify.ask_user_request；失败拒接让工具 fail-loud） */
   | {
       type: 'askUserReply';
@@ -269,6 +275,19 @@ export type RunHostNotify =
    * `abortSession()` 的中止路径（runGuard/budget/引擎内中止等）。
    */
   | { type: 'client_tool_cancel'; callId: string; reason?: string }
+  /**
+   * `job_*` 工具调用（arch/jobs.md §3.6）：gateway 侧 JobService 执行器执行
+   * （唯一写者在 gateway；run 侧不开第二写者），结果走 control 'jobToolResult'。
+   * 与 client_tool_call 的区别：执行方是宿主服务而非客户端 UI，故不随桥携带 messages。
+   */
+  | {
+      type: 'job_tool_call';
+      callId: string;
+      sessionId: string;
+      agentId: string;
+      action: 'list' | 'get' | 'create' | 'update' | 'run_now' | 'list_runs';
+      args: Record<string, unknown>;
+    }
   /** out-of-run 会话事件（compact 进度、ClientToolHost 会话事件等；gateway 转 WS/store） */
   | { type: 'session_event'; sessionId: string; event: AgentEvent }
   /** inbox 未消费项的原 Trigger 重投（原 registerRuntimeAgent.redispatch 的远程形态） */

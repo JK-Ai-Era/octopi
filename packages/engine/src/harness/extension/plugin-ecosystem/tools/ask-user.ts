@@ -81,6 +81,17 @@ export function createAskUserTool(callback: AskUserCallback): RegisteredTool {
         return { answer: null, error: 'aborted before asking user' };
       }
 
+      // 无人值守回合（arch/jobs.md §3.5）：定时 Run 没有人在看，挂起等人即死锁
+      // （无超时设计 + onOverlap skip 会把后续点火全吞）。fail-loud 拒答，让模型把
+      // 问题写进结果继续；二道防线：即便 notify 出港，gateway 拒接同样回错。
+      if (context?.unattended) {
+        return {
+          answer: null,
+          error:
+            'unattended run: no user is available to answer; proceed with your best judgment and record any open question in the result',
+        };
+      }
+
       const abortSignal = context?.abortSignal;
 
       // 等人时长回传预算层（方案A）：等人不计入 wall-clock。abort（run 已终止）

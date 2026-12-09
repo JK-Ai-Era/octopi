@@ -1293,6 +1293,172 @@ export class WebApiRouter {
         }
       }
 
+      // ── 通知中心（arch/jobs.md §4）──
+      const notificationsMatch = relativePath.match(/^\/notifications$/);
+      if (notificationsMatch && method === 'GET') {
+        try {
+          const rows = this.gateway.listNotifications({
+            unreadOnly: url.searchParams.get('unreadOnly') === '1',
+            limit: Math.min(Number(url.searchParams.get('limit') ?? 50) || 50, 200),
+          }) as Array<{ jobId?: string; [k: string]: unknown }>;
+          // A2 式过滤：未认证时 host 模式 agent 的执行摘要不可见
+          const visible = this.approverIdentity
+            ? rows
+            : rows.filter((row) => {
+                const agentId = typeof row.jobId === 'string' ? this.jobAgentId(row.jobId) : undefined;
+                return !agentId || this.gateway.getAgentEffectiveMode(agentId) !== 'host';
+              });
+          return this.json(res, 200, {
+            ok: true,
+            data: visible,
+          });
+        } catch (err) {
+          return this.json(res, 503, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      const notificationsReadAllMatch = relativePath.match(/^\/notifications\/read-all$/);
+      if (notificationsReadAllMatch && method === 'POST') {
+        try {
+          this.gateway.markAllNotificationsRead();
+          return this.json(res, 200, { ok: true, data: { readAll: true } });
+        } catch (err) {
+          return this.json(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      const notificationReadMatch = relativePath.match(/^\/notifications\/([^/]+)\/read$/);
+      if (notificationReadMatch && method === 'POST') {
+        try {
+          this.gateway.markNotificationRead(notificationReadMatch[1]);
+          return this.json(res, 200, { ok: true, data: { runId: notificationReadMatch[1], read: true } });
+        } catch (err) {
+          return this.json(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      // ── 置驱动定时任务（arch/jobs.md §6）──
+      // 通知渠道枚举（必须先于 /jobs/:id 配，否则 'channels' 会被当 id）
+      const jobChannelsMatch = relativePath.match(/^\/jobs\/channels$/);
+      if (jobChannelsMatch && method === 'GET') {
+        try {
+          return this.json(res, 200, {
+            ok: true,
+            data: this.gateway.listJobNotificationChannels(),
+          });
+        } catch (err) {
+          return this.json(res, 503, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      const jobsMatch = relativePath.match(/^\/jobs$/);
+      if (jobsMatch && method === 'GET') {
+        try {
+          const all = this.gateway.listJobs() as unknown as Array<{
+            job?: { agentId?: string };
+            [k: string]: unknown;
+          }>;
+          const errors = this.gateway.listJobErrors();
+          // 隐式过滤（A2 口径）：未认证时 host 模式 agent 的任务不出现
+          const visible = this.approverIdentity
+            ? all
+            : all.filter(
+                (item) =>
+                  typeof item.job?.agentId !== 'string' ||
+                  this.gateway.getAgentEffectiveMode(item.job.agentId) !== 'host',
+              );
+          return this.json(res, 200, { ok: true, data: { jobs: visible, errors } });
+        } catch (err) {
+          return this.json(res, 503, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      if (jobsMatch && method === 'POST') {
+        const body = await this.readBody(req).catch(() => null);
+        const agentId = (body as { agentId?: unknown } | null)?.agentId;
+        if (this.jobHostGate(res, typeof agentId === 'string' ? agentId : undefined)) return true;
+        try {
+          const created = this.gateway.createJob(body as never);
+          return this.json(res, 201, { ok: true, data: created });
+        } catch (err) {
+          return this.jobErrorResponse(res, err);
+        }
+      }
+
+      const jobRunsMatch = relativePath.match(/^\/jobs\/([^/]+)\/runs$/);
+      if (jobRunsMatch && method === 'GET') {
+        if (this.jobHostGate(res, this.jobAgentId(jobRunsMatch[1]))) return true;
+        const limit = Math.min(Number(url.searchParams.get('limit') ?? 50) || 50, 200);
+        const offset = Math.max(Number(url.searchParams.get('offset') ?? 0) || 0, 0);
+        try {
+          return this.json(res, 200, {
+            ok: true,
+            data: this.gateway.listJobRuns(jobRunsMatch[1], { limit, offset }),
+          });
+        } catch (err) {
+          return this.jobErrorResponse(res, err);
+        }
+      }
+
+      const jobRunNowMatch = relativePath.match(/^\/jobs\/([^/]+)\/run-now$/);
+      if (jobRunNowMatch && method === 'POST') {
+        if (this.jobHostGate(res, this.jobAgentId(jobRunNowMatch[1]))) return true;
+        try {
+          const run = await this.gateway.runJobNow(jobRunNowMatch[1]);
+          return this.json(res, 200, { ok: true, data: run });
+        } catch (err) {
+          return this.jobErrorResponse(res, err);
+        }
+      }
+
+      const jobOneMatch = relativePath.match(/^\/jobs\/([^/]+)$/);
+      if (jobOneMatch && method === 'GET') {
+        if (this.jobHostGate(res, this.jobAgentId(jobOneMatch[1]))) return true;
+        try {
+          return this.json(res, 200, { ok: true, data: this.gateway.getJob(jobOneMatch[1]) });
+        } catch (err) {
+          return this.jobErrorResponse(res, err);
+        }
+      }
+      if (jobOneMatch && method === 'PATCH') {
+        const body = await this.readBody(req).catch(() => null);
+        const { expectedHash, ...patch } = (body ?? {}) as Record<string, unknown>;
+        const patchAgentId = typeof patch.agentId === 'string' ? patch.agentId : undefined;
+        if (this.jobHostGate(res, patchAgentId ?? this.jobAgentId(jobOneMatch[1]))) return true;
+        try {
+          const updated = this.gateway.updateJob(
+            jobOneMatch[1],
+            patch,
+            typeof expectedHash === 'string' ? expectedHash : undefined,
+          );
+          return this.json(res, 200, { ok: true, data: updated });
+        } catch (err) {
+          return this.jobErrorResponse(res, err);
+        }
+      }
+      if (jobOneMatch && method === 'DELETE') {
+        if (this.jobHostGate(res, this.jobAgentId(jobOneMatch[1]))) return true;
+        const expectedHash = url.searchParams.get('expectedHash') ?? undefined;
+        try {
+          this.gateway.deleteJob(jobOneMatch[1], expectedHash);
+          return this.json(res, 200, { ok: true, data: { id: jobOneMatch[1], deleted: true } });
+        } catch (err) {
+          return this.jobErrorResponse(res, err);
+        }
+      }
+
       const abortMatch = relativePath.match(/^\/sessions\/([^/]+)\/abort$/);
       if (abortMatch && method === 'POST') {
         this.gateway.abortSession(abortMatch[1]);
@@ -2741,6 +2907,64 @@ export class WebApiRouter {
           ? 403
           : 400;
     return this.json(res, status, { ok: false, error: message });
+  }
+
+  /**
+   * jobs/notifications 的 host 认证闸（arch/jobs.md §6，A2 构）：
+   * 无 console 时触达 host 生效模式 agent 的定时任务读写一律 503 fail-closed。
+   * 判据单源：`gateway.getAgentEffectiveMode`（勿按配置字面量）。
+   *
+   * @returns true = 已拒（响应已写）
+   */
+  private jobHostGate(res: ServerResponse, agentId: string | undefined): boolean {
+    if (this.approverIdentity) return false;
+    if (agentId && this.gateway.getAgentEffectiveMode(agentId) === 'host') {
+      this.json(res, 503, {
+        ok: false,
+        error:
+          'security_host_agent_unauthenticated: scheduled-job access for a host-mode agent requires an authenticated console (configure apiKey)',
+      });
+      return true;
+    }
+    return false;
+  }
+
+  /** jobs 端点错误映射：冲突 409 / 校验 400（带 problems）/ 失 404 / 余 400 */
+  /** 取任务归属 agentId（不存在时 undefined，路由侧走 404） */
+  private jobAgentId(id: string): string | undefined {
+    try {
+      const { job } = this.gateway.getJob(id) as { job: { agentId?: unknown } };
+      return typeof job.agentId === 'string' ? job.agentId : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private jobErrorResponse(res: ServerResponse, err: unknown): boolean {
+    const message = err instanceof Error ? err.message : String(err);
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'JobConflictError') {
+      return this.json(res, 409, {
+        ok: false,
+        error: message,
+        ...(typeof (err as { jobId?: string }).jobId === 'string'
+          ? { jobId: (err as { jobId?: string }).jobId }
+          : {}),
+      });
+    }
+    if (name === 'JobValidationError') {
+      return this.json(res, 400, {
+        ok: false,
+        error: message,
+        ...(Array.isArray((err as { problems?: string[] }).problems)
+          ? { problems: (err as { problems?: string[] }).problems }
+          : {}),
+      });
+    }
+    if (/not found/i.test(message)) {
+      return this.json(res, 404, { ok: false, error: message });
+    }
+    return this.json(res, 400, { ok: false, error: message });
   }
 
   private async readBody(req: IncomingMessage, maxBytesOverride?: number): Promise<any> {

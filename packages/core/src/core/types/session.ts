@@ -38,6 +38,14 @@ export interface SessionSpawnLink {
   depth?: number;
 }
 
+/** 定时任务会话来源（arch/jobs.md §3.2） */
+export interface JobSessionOrigin {
+  /** 明任务 id（jobs/job-*.json） */
+  jobId: string;
+  /** 创建本会话的执行 run id */
+  runId?: string;
+}
+
 /** Session 元数据 */
 export interface SessionMeta {
   id: string;
@@ -100,6 +108,12 @@ export interface SessionMeta {
    * 由 SessionStore 写入索引时投影；供列表侧父子归组（右栏"子会话"）与历史隐藏子会话。
    */
   spawnBy?: SessionSpawnLink;
+  /**
+   * 定时任务来源投影（arch/jobs.md §3.2）：Job 创建的执行会话标记；
+   * 工作台历史列表据此隐藏（与 spawnBy 同机制），查看入口在「定时任务」页执行历史。
+   * 权威数据在 `SessionData.jobOrigin`（state.json），由 SessionStore 入索引时投影。
+   */
+  jobOrigin?: JobSessionOrigin;
 }
 
 /** 标题投影三键（权威在 `session.metadata`；见 {@link SessionMeta.title}） */

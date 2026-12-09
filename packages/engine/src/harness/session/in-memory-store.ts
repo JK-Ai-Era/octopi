@@ -61,6 +61,7 @@ export class InMemorySessionStore implements SessionStore<SessionData> {
       id: sessionId,
       metadata,
       spawnBy: data.spawnBy ?? prev?.spawnBy,
+      jobOrigin: data.jobOrigin ?? prev?.jobOrigin,
     });
   }
 
@@ -110,6 +111,8 @@ export class InMemorySessionStore implements SessionStore<SessionData> {
             : s.meta.pinnedAt,
         // 与 JsonlSessionStore.buildIndexEntry 同规则：委派来源投影（D7）
         spawnBy: s.spawnBy,
+        // 与 JsonlSessionStore.buildIndexEntry 同规则：定时任务会话投影（arch/jobs.md §3.2）
+        jobOrigin: s.jobOrigin,
         // 与 JsonlSessionStore.buildIndexEntry 同规则：标题权威在 metadata 三键（无旧数据回退）
         ...readTitleState(s.metadata),
       }));

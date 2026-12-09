@@ -392,6 +392,10 @@ async function main(): Promise<void> {
         question,
         ...(options === undefined ? {} : { options }),
       }),
+    // job_* 工具面（arch/jobs.md §3.6）：跨通道配对回 gateway JobService 执行器
+    jobs: {
+      call: (action, args, context) => host.callJobTool(action, args, context),
+    },
   });
 
   const assembly: RunAssembly = new RunAssembly({

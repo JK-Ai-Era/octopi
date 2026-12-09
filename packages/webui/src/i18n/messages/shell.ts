@@ -9,6 +9,7 @@ export const zh = {
   'app.panelToggle': '面板',
   'app.panelToggleTitle': '显示/隐藏右侧面板（会话物料 · 工作进度 · 环境；专家模式含运行透视）',
   'app.navPlayground': '工作台',
+  'app.navJobs': '定时任务',
   'app.navKnowledge': '知识库',
   'app.navArchives': '归档',
   'app.navSettings': '设置',
@@ -26,6 +27,7 @@ export const en: Record<keyof typeof zh, string> = {
   'app.panelToggleTitle':
     'Show/hide the right panel (session materials · work progress · environment; expert mode adds runtime internals)',
   'app.navPlayground': 'Playground',
+  'app.navJobs': 'Jobs',
   'app.navKnowledge': 'Knowledge',
   'app.navArchives': 'Archives',
   'app.navSettings': 'Settings',

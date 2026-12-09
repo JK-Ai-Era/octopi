@@ -3,6 +3,8 @@ import { useT } from './i18n/react';
 import ChatWorkspace from './components/ChatWorkspace';
 import { KnowledgeAdminPanel } from './components/KnowledgeAdminPanel';
 import { ArchivesWorkspace } from './components/ArchivesWorkspace';
+import { JobsWorkspace } from './components/JobsWorkspace';
+import { NotificationsBell } from './components/NotificationsBell';
 import { PrivilegedBadge } from './components/PrivilegedBadge';
 import { KnowledgeServiceStatus } from './components/KnowledgeServiceStatus';
 import { SettingsWorkspace, type SettingsTab } from './components/SettingsWorkspace';
@@ -25,7 +27,7 @@ import {
 
 initTheme(); // 恢复持久化主题偏好（§5d：prefers-color-scheme 跟随 + 手动切换）
 
-type Surface = 'playground' | 'knowledge' | 'archives' | 'settings';
+type Surface = 'playground' | 'jobs' | 'knowledge' | 'archives' | 'settings';
 
 export default function App() {
   const t = useT();
@@ -146,6 +148,13 @@ export default function App() {
             </button>
             <button
               type="button"
+              className={surface === 'jobs' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
+              onClick={() => setSurface('jobs')}
+            >
+              {t('app.navJobs')}
+            </button>
+            <button
+              type="button"
               className={surface === 'knowledge' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
               onClick={() => setSurface('knowledge')}
             >
@@ -168,6 +177,8 @@ export default function App() {
           </nav>
         </div>
         <div className="app-header-actions">
+          {/* 通知中心铃铛（arch/jobs.md §4）：job_runs 派生视图；零记录时零占位 */}
+          <NotificationsBell onOpenJobs={() => setSurface('jobs')} />
           {/* ops P4 §8.1：常驻 PRIVILEGED 标记（非一次性 toast） */}
           <PrivilegedBadge />
           {/* 自愈可见性（v0.98.14）：知识服务生命周期常驻标记，正常时零占位 */}
@@ -193,6 +204,13 @@ export default function App() {
           onAgentIdChange={setAgentId}
           onOpenArchives={() => setSurface('archives')}
           openSessionRequest={openSessionRequest}
+        />
+      ) : surface === 'jobs' ? (
+        <JobsWorkspace
+          onOpenSession={(id) => {
+            setSurface('playground');
+            setOpenSessionRequest({ id, token: Date.now() });
+          }}
         />
       ) : surface === 'knowledge' ? (
         <KnowledgeAdminPanel agentId={agentId || 'default'} />
