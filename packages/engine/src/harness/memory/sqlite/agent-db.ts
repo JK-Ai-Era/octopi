@@ -122,6 +122,8 @@ export class AgentDatabase {
       ['deleted_by', 'TEXT'],
       ['deleted_reason', 'TEXT'],
       ['deleted_meta', 'TEXT'],
+      // OP-2 语义巡检对立标注（JSON id 数组；对端消亡由 govern 巡检惰性清除）
+      ['conflict_with', 'TEXT'],
       // 向量空间签名（见 embeddingSignature）；NULL = 产自签名出现之前的版本
       ['embedding_signature', 'TEXT'],
     ] as const;
@@ -289,6 +291,7 @@ export class AgentDatabase {
         deleted_by      TEXT,
         deleted_reason  TEXT,
         deleted_meta    TEXT,
+        conflict_with   TEXT,
         embedding_signature TEXT
       );
     `);

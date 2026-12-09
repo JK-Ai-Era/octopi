@@ -444,9 +444,11 @@ export class MemoryLayer extends BaseLayer {
     if (injectable.length === 0) return null;
 
     const body = injectable
-      .map((m: { type: string; content: string; futureUse?: string; createdAt?: number; asOf?: number }) => {
+      .map((m: { type: string; content: string; futureUse?: string; createdAt?: number; asOf?: number; conflictWith?: string[] }) => {
         const when = m.futureUse ? ` (when: ${m.futureUse})` : '';
-        return `- [${m.type}] ${m.content}${when}${formatMemoryTimeSuffix(m)}`;
+        // OP-2 暴露①：语义对立待裁决标注随注入带出（会话内 ask_user 裁决的触发面）
+        const conflict = m.conflictWith?.length ? ' ⚠ 冲突待裁决' : '';
+        return `- [${m.type}] ${m.content}${when}${formatMemoryTimeSuffix(m)}${conflict}`;
       })
       .join('\n');
     const text = `# 相关记忆\n\n${body}`;

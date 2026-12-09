@@ -43,6 +43,7 @@ import {
   licenseEdge,
   normalizeForCue,
 } from '../cognition-gates.js';
+import { mdlMinFor } from '../cognition-gates.js';
 import { createSeedMatcher, normName } from '../cognition-seeds.js';
 import { AgentDatabase } from './agent-db.js';
 import type { EmbeddingProvider } from './embedding.js';
@@ -155,6 +156,8 @@ export class SqliteConceptGraph implements ConceptGraphStore {
   private semanticSeedEmbedTimeoutMs: number;
   /** 已解析向量缓存：key=概念 id，value=updated_at 指纹 + 向量（写入即换指纹，天然失效） */
   private parsedVectorCache = new Map<string, { stamp: string; vec: number[] } | null>();
+  private warnNodes: number;
+  private warnEdges: number;
   private stopNodes: number;
   private stopEdges: number;
   private decayFloor: number;
@@ -167,6 +170,8 @@ export class SqliteConceptGraph implements ConceptGraphStore {
     this.candidateBandHi = options?.candidateBandHi ?? 0.35;
     this.semanticSeedMaxDistance = options?.semanticSeedMaxDistance ?? 0.65;
     this.semanticSeedEmbedTimeoutMs = options?.semanticSeedEmbedTimeoutMs ?? 5000;
+    this.warnNodes = options?.warnNodes ?? 5_000;
+    this.warnEdges = options?.warnEdges ?? 20_000;
     this.stopNodes = options?.stopNodes ?? 10_000;
     this.stopEdges = options?.stopEdges ?? 40_000;
     this.decayFloor = options?.decayFloor ?? DEFAULT_EDGE_DECAY_FLOOR;
@@ -177,6 +182,13 @@ export class SqliteConceptGraph implements ConceptGraphStore {
     const n = (this.db.raw.prepare('SELECT COUNT(*) AS c FROM concepts').get() as { c: number }).c;
     const e = (this.db.raw.prepare('SELECT COUNT(*) AS c FROM concept_edges').get() as { c: number }).c;
     return n >= this.stopNodes || e >= this.stopEdges;
+  }
+
+  /** OP-9 warn 档：增长逼近上限时收紧出生准入（MDL 门槛抬到 3 票） */
+  private get capacityWarn(): boolean {
+    const n = (this.db.raw.prepare('SELECT COUNT(*) AS c FROM concepts').get() as { c: number }).c;
+    const e = (this.db.raw.prepare('SELECT COUNT(*) AS c FROM concept_edges').get() as { c: number }).c;
+    return n >= this.warnNodes || e >= this.warnEdges;
   }
 
   private rowToNode(row: ConceptRow): ConceptNode {
@@ -251,12 +263,14 @@ export class SqliteConceptGraph implements ConceptGraphStore {
     const gate = evaluateConceptGate(input, {
       // 合并不新增节点，不受容量门拦（m-14）
       capacityAdmitStop: this.capacityStop && !sameNameBorn,
+      capacityWarn: this.capacityWarn && !sameNameBorn,
       skipMdl: isDefinition || sameNameBorn,
     });
     if (!gate.ok) {
       // 票不够（非定义直生、且无同名已出生概念）→ 出生候选区投票；满 2 票转正（R7′ 复现计票）
       if (gate.reason === 'mdl_insufficient') {
-        return this.parkOrPromoteBirthCandidate(input);
+        // warn 档（OP-9）：候选区转正门槛与 gate 的 mdlMin 同源（mdlMinFor），防 2 票绕回出生
+        return this.parkOrPromoteBirthCandidate(input, mdlMinFor(this.capacityWarn && !sameNameBorn));
       }
       return { action: 'rejected', reason: gate.reason, message: gate.message };
     }
@@ -383,7 +397,7 @@ export class SqliteConceptGraph implements ConceptGraphStore {
    * 同名不同 kind 各自计票（义项指纹冲突交出生侧 merge_candidate 机制）。
    * TTL 为固定出生窗口（不随投票续期）：到期仍 <2 票即遗忘（压缩不了就忘）。
    */
-  private async parkOrPromoteBirthCandidate(input: AdmitConceptInput): Promise<AdmitConceptResult> {
+  private async parkOrPromoteBirthCandidate(input: AdmitConceptInput, promoteMinVotes = 2): Promise<AdmitConceptResult> {
     const now = Date.now();
     const nameKey = normName(input.name);
     const incoming = new Set(input.memoryIds ?? []);
@@ -407,7 +421,8 @@ export class SqliteConceptGraph implements ConceptGraphStore {
     const domains = new Set([...(row ? safeJsonArray(row.domain) : []), ...(input.domain ?? [])]);
 
     // 满票转正：先出生、成功后才删候选（失败票回写候选，不静默丢票——fail loud）
-    if (memIds.size >= 2) {
+    // 转正门槛与 gate 的 mdlMin 同源（缺省 2 票；warn 档 3 票——见 admitConcept 传导）
+    if (memIds.size >= promoteMinVotes) {
       const result = await this.admitConcept({
         ...input,
         description: input.description ?? row?.description ?? undefined,
@@ -1221,9 +1236,36 @@ export class SqliteConceptGraph implements ConceptGraphStore {
       id: string;
       memory_ids: string;
     }>;
+    // OP-9 anchor:missing GC：支撑命题全部悬空（引用的 memory 行已消亡）= 锚失幽灵 → GC；
+    // 有 Memory 支撑的抽象节点可存活（knowledge-layer.md §源卸载）。部分悬空清洗只留有效引用
+    // （memoryIds 是 MDL 计票/晋升依据，悬空引用虚增支撑）。
+    // 语义映射注记：规格的 anchor:missing 链（源卸载 → Memory anchors 标 missing → 概念随锚死）
+    // 中「anchors 标 missing」写入侧尚未实现，此处取可判据保守子集——支撑行不存在才算锚失；
+    // 软删命题可 undelete、留审计链，算存活支撑（supersede 级联不误杀概念）。
+    const liveMemoryIds = new Set(
+      (this.db.raw.prepare('SELECT id FROM memories').all() as Array<{ id: string }>).map((r) => r.id),
+    );
     let gcNodes = 0;
+    let anchorMissingGc = 0;
+    let danglingSupportsTrimmed = 0;
     for (const n of nodes) {
-      if (!connected.has(n.id) && safeJsonArray(n.memory_ids).length === 0) {
+      const supportIds = safeJsonArray(n.memory_ids);
+      const validSupports = supportIds.filter((id) => liveMemoryIds.has(id));
+      if (supportIds.length > 0 && validSupports.length === 0) {
+        this.db.raw.prepare('DELETE FROM concept_edges WHERE source_id = ? OR target_id = ?').run(n.id, n.id);
+        this.db.raw.prepare('DELETE FROM concepts WHERE id = ?').run(n.id);
+        // 生命周期对齐（评审 F7）：GC 删概念即清 alias 物化行，不留孤儿
+        this.db.raw.prepare('DELETE FROM concept_alias_keys WHERE concept_id = ?').run(n.id);
+        anchorMissingGc += 1;
+        continue;
+      }
+      if (validSupports.length < supportIds.length) {
+        this.db.raw
+          .prepare('UPDATE concepts SET memory_ids = ? WHERE id = ?')
+          .run(JSON.stringify(validSupports), n.id);
+        danglingSupportsTrimmed += 1;
+      }
+      if (!connected.has(n.id) && supportIds.length === 0) {
         this.db.raw.prepare('DELETE FROM concept_edges WHERE source_id = ? OR target_id = ?').run(n.id, n.id);
         this.db.raw.prepare('DELETE FROM concepts WHERE id = ?').run(n.id);
         // 生命周期对齐（评审 F7）：GC 删概念即清 alias 物化行，不留孤儿
@@ -1241,7 +1283,7 @@ export class SqliteConceptGraph implements ConceptGraphStore {
         .run() as { changes: number }
     ).changes;
 
-    return { decayedEdges, gcNodes, gcEdges };
+    return { decayedEdges, gcNodes, gcEdges, anchorMissingGc, danglingSupportsTrimmed };
   }
 
   async spreadingActivate(
@@ -1415,6 +1457,7 @@ export class SqliteConceptGraph implements ConceptGraphStore {
       openMergeCandidates: openMerge,
       causalCandidates: causal,
       birthCandidates: birth,
+      capacityLevel: this.capacityStop ? 'admit_stop' : this.capacityWarn ? 'warn' : 'ok',
     };
   }
 }

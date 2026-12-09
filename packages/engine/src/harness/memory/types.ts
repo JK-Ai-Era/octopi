@@ -76,6 +76,12 @@ export interface MemoryEntry {
   deletedBy?: string;
   deletedReason?: SoftDeleteReason | string;
   deletedMeta?: Record<string, unknown>;
+  /**
+   * 语义对立待裁决标注（OP-2 govern 三态判 `contradiction` 弱通道处置）：
+   * 对端条目 id 列表，双向对称登记；对端消亡后由 govern 巡检惰性清除。
+   * 仅暴露（②检索标注 / ①注入标注），不参与删除裁决。
+   */
+  conflictWith?: string[];
 }
 
 /** 记忆查询 */
@@ -152,6 +158,12 @@ export interface MemoryStore {
   importEntry(entry: MemoryEntry): Promise<void>;
   /** 治理批量读取 */
   listForGovern(filter?: { includeDeleted?: boolean }): Promise<MemoryEntry[]>;
+  /**
+   * 活跃条目向量列举（OP-2 语义巡检漏斗输入）。省略或返回空 = 无向量能力/空库，
+   * 巡检显式跳过（宁缺毋滥：不得退化为纯文本相似度判冲突）。
+   * 只返回当前向量空间签名一致的行（签名不符 = 待重嵌，进回填队列而非漏斗）。
+   */
+  listEmbeddings?(): Promise<Array<{ id: string; embedding: number[] }>>;
   /** 按类型曲线衰减 idle 条目；返回本轮改动条数 */
   decay(options?: {
     typeParams?: Partial<Record<MemoryType, { idleDays?: number; factor?: number; min?: number }>>;
@@ -718,12 +730,21 @@ export interface ConceptGraphStats {
   causalCandidates: number;
   /** 出生候选区在册（未满票、未到期） */
   birthCandidates: number;
+  /**
+   * 容量三态（OP-9）：由 store 自身 warn/stop 阈值判定（与出生闸同一判据——单源，
+   * 报表不得自设第二套阈值）；'warn' 档触发出生 MDL 门槛收紧。
+   */
+  capacityLevel: 'ok' | 'warn' | 'admit_stop';
 }
 
 export interface DecayResult {
   decayedEdges: number;
   gcNodes: number;
   gcEdges: number;
+  /** anchor:missing GC（OP-9）：支撑命题全部悬空（锚失）的节点清理数 */
+  anchorMissingGc: number;
+  /** 部分支撑悬空的节点数（memory_ids 清洗只留有效引用） */
+  danglingSupportsTrimmed: number;
 }
 
 /**

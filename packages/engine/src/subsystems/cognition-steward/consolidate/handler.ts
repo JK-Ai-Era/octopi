@@ -52,6 +52,9 @@ const SKIPPED_STEPS = [
   'causal_candidate_promotion',
   'counter_evidence_scan',
   'wisdom_promotion_signal',
+  // anchor:missing 保守子集已落地（支撑行消亡判据——applyDecay anchorMissingGc），
+  // 但规格全链（源卸载 → Memory anchors 标 missing → 概念随锚死）的 anchors 标记写入侧未实现，
+  // 完成度声明从实：保留 skip 项，子集边界见 cognition-store.applyDecay 注释
   'anchor_missing_gc',
 ] as const;
 
@@ -380,18 +383,20 @@ async function handler(
     await store.promote(toPromote, 'active');
   }
 
-  // 4. 容量水位
+  // 4. 容量水位。三态判据单源 = store 的容量 getter（stats().capacityLevel 与出生闸同一
+  // 阈值）；config 阈值仅作旧实现/mocks 的回落——报表不得自设第二套阈值（OP-9 评审 M4）
   const stats = await store.stats();
   const warnNodes = positiveInt(config.warnNodes, 5000);
   const warnEdges = positiveInt(config.warnEdges, 20_000);
   const stopNodes = positiveInt(config.stopNodes, 10_000);
   const stopEdges = positiveInt(config.stopEdges, 40_000);
   const capacity =
-    stats.nodes >= stopNodes || stats.edges >= stopEdges
+    stats.capacityLevel ??
+    (stats.nodes >= stopNodes || stats.edges >= stopEdges
       ? 'admit_stop'
       : stats.nodes >= warnNodes || stats.edges >= warnEdges
         ? 'warn'
-        : 'ok';
+        : 'ok');
 
   const adjudicationLine =
     `adjudicated autoMerged=${adjudication.autoMerged} merged=${adjudication.merged} ` +
@@ -409,7 +414,7 @@ async function handler(
         {
           role: 'system',
           content:
-            `cognition.steward.consolidated decayed=${decay.decayedEdges} gcNodes=${decay.gcNodes} ` +
+            `cognition.steward.consolidated decayed=${decay.decayedEdges} gcNodes=${decay.gcNodes} anchorMissingGc=${decay.anchorMissingGc} trimmed=${decay.danglingSupportsTrimmed} ` +
             `birthExpired=${birthExpired} reembedded=${reembedded}` +
             (reembedError ? ` reembed=failed reason=${reembedError}` : '') +
             ` ` +

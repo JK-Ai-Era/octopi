@@ -41,6 +41,7 @@ import {
   DESCRIPTION_HISTORY_CAP,
   evaluateConceptGate,
   licenseEdge,
+  mdlMinFor,
 } from './cognition-gates.js';
 import { createSeedMatcher, normName } from './cognition-seeds.js';
 
@@ -68,6 +69,11 @@ export class InMemoryConceptGraph implements ConceptGraphStore {
     return this.nodes.size >= 10_000 || this.edges.size >= 40_000;
   }
 
+  /** OP-9 warn 档：增长逼近上限时收紧出生准入（MDL 门槛抬到 3 票） */
+  private get capacityWarn(): boolean {
+    return this.nodes.size >= 5_000 || this.edges.size >= 20_000;
+  }
+
   async admitConcept(input: AdmitConceptInput): Promise<AdmitConceptResult> {
     const isDefinition = input.birthChannel === 'definition';
     // 同名已出生概念（同 kind）收新票 = 合并支撑，不是延迟出生——候选区只为未出生者
@@ -78,12 +84,14 @@ export class InMemoryConceptGraph implements ConceptGraphStore {
     const gate = evaluateConceptGate(input, {
       // 合并不新增节点，不受容量门拦（m-14）
       capacityAdmitStop: this.capacityStop && !sameNameBorn,
+      capacityWarn: this.capacityWarn && !sameNameBorn,
       skipMdl: isDefinition || sameNameBorn,
     });
     if (!gate.ok) {
       // 票不够（非定义直生、且无同名已出生概念）→ 出生候选区投票；满 2 票转正（R7′ 复现计票）
       if (gate.reason === 'mdl_insufficient') {
-        return this.parkOrPromoteBirthCandidate(input);
+        // warn 档（OP-9）：候选区转正门槛与 gate 的 mdlMin 同源（mdlMinFor），防 2 票绕回出生
+        return this.parkOrPromoteBirthCandidate(input, mdlMinFor(this.capacityWarn && !sameNameBorn));
       }
       return { action: 'rejected', reason: gate.reason, message: gate.message };
     }
@@ -187,7 +195,7 @@ export class InMemoryConceptGraph implements ConceptGraphStore {
    * 复现计票（R7′）：1 票入出生候选区，满 2 票转正出生（与 SqliteConceptGraph 同构）。
    * 候选按 (nameKey, kind) 分桶；TTL 为固定出生窗口，到期仍 <2 票即遗忘。
    */
-  private async parkOrPromoteBirthCandidate(input: AdmitConceptInput): Promise<AdmitConceptResult> {
+  private async parkOrPromoteBirthCandidate(input: AdmitConceptInput, promoteMinVotes = 2): Promise<AdmitConceptResult> {
     const now = Date.now();
     const nameKey = normName(input.name);
     const incoming = new Set(input.memoryIds ?? []);
@@ -209,7 +217,8 @@ export class InMemoryConceptGraph implements ConceptGraphStore {
     const domains = new Set([...(existing?.domain ?? []), ...(input.domain ?? [])]);
 
     // 满票转正：先出生、成功后才删候选（失败票回写候选，不静默丢票——fail loud）
-    if (memIds.size >= 2) {
+    // 转正门槛与 gate 的 mdlMin 同源（缺省 2 票；warn 档 3 票——见 admitConcept 传导）
+    if (memIds.size >= promoteMinVotes) {
       const result = await this.admitConcept({
         ...input,
         description: input.description ?? existing?.description ?? undefined,
@@ -688,7 +697,9 @@ export class InMemoryConceptGraph implements ConceptGraphStore {
         gcEdges += 1;
       }
     }
-    return { decayedEdges, gcNodes, gcEdges };
+    // anchor:missing GC 需要 memories 行存亡视野（跨库判定），InMemory 图无该视野——
+    // 显式计 0（能力缺席，非占位假数据）；悬空支撑清理在 SqliteConceptGraph.applyDecay
+    return { decayedEdges, gcNodes, gcEdges, anchorMissingGc: 0, danglingSupportsTrimmed: 0 };
   }
 
   async spreadingActivate(
@@ -799,6 +810,7 @@ export class InMemoryConceptGraph implements ConceptGraphStore {
       ).length,
       causalCandidates: this.causalCandidates.length,
       birthCandidates: this.birthCandidates.size,
+      capacityLevel: this.capacityStop ? 'admit_stop' : this.capacityWarn ? 'warn' : 'ok',
     };
   }
 }

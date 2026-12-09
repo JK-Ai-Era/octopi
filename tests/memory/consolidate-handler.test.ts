@@ -13,6 +13,7 @@ import {
   InMemoryConceptGraph,
   InMemoryMemoryStore,
   SqliteConceptGraph,
+  SqliteMemoryStore,
 } from '@octopi-agent/engine/harness/memory/index.js';
 import type {
   ConceptGraphStore,
@@ -314,14 +315,33 @@ describe('consolidate merge_llm_adjudication', () => {
   it('同名同 kind 的 legacy 候选免 LLM 确定性合并（B1 身份规则）', async () => {
     const db = await AgentDatabase.create({ dbPath: ':memory:' });
     const store = new SqliteConceptGraph(db);
-    const a = await store.admitConcept({ name: '重复概念', kind: 'method', memoryIds: ['m1'], supportCount: 2 });
+    // 支撑命题必须真实落 memories 表（anchor:missing GC 的世界观：概念先有支撑命题；
+    // 虚构 id 支撑会被支撑悬空 GC 清掉）
+    const memories = new SqliteMemoryStore(db);
+    const m1 = await memories.store({
+      type: 'method',
+      content: '支撑命题一',
+      source: 'test',
+      confidence: 0.5,
+      importance: 0.5,
+      tags: [],
+    });
+    const m2 = await memories.store({
+      type: 'method',
+      content: '支撑命题二',
+      source: 'test',
+      confidence: 0.5,
+      importance: 0.5,
+      tags: [],
+    });
+    const a = await store.admitConcept({ name: '重复概念', kind: 'method', memoryIds: [m1], supportCount: 2 });
     // 模拟 B1 前遗留的拆行对：同名同 kind 双行 + domain_disjoint 候选
     const bId = 'cpt_legacy_b';
     db.raw
       .prepare(
         'INSERT INTO concepts (id, name, kind, description, memory_ids, domain, frequency, status, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?, 1, ?, ?, ?)',
       )
-      .run(bId, '重复概念', 'method', JSON.stringify(['m2']), JSON.stringify(['x']), 'shadow', 1, 2);
+      .run(bId, '重复概念', 'method', JSON.stringify([m2]), JSON.stringify(['x']), 'shadow', 1, 2);
     db.raw
       .prepare(
         'INSERT INTO concept_merge_candidates (id, left_id, right_id, reason, distance, fingerprint_diff, status, created_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?)',

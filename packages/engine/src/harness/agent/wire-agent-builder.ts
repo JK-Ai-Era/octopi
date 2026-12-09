@@ -620,6 +620,9 @@ async function wireContextStores(
           semanticSeedEmbedTimeoutMs: cog?.identity?.semanticSeedEmbedTimeoutMs,
           stopNodes: cog?.capacity?.stopNodes,
           stopEdges: cog?.capacity?.stopEdges,
+          // OP-9 warn 档：出生闸收紧阈值与报表 capacityLevel 同源（store 内部同一判据）
+          warnNodes: cog?.capacity?.warnNodes,
+          warnEdges: cog?.capacity?.warnEdges,
           causesMinIndependentMemories: cog?.relations?.causesMinIndependentMemories,
         }),
       );

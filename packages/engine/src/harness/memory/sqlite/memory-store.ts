@@ -564,7 +564,7 @@ export class SqliteMemoryStore implements MemoryStore {
     const cap = this.candidateCap;
     const minSim = query.minSimilarity ?? this.defaultMinSimilarity;
 
-    let sql = `SELECT id, type, content, source, confidence, importance, access_count, last_accessed_at, created_at, decay_factor, tags, embedding, status, channel, future_use, anchors, evidence, deleted, deleted_at, deleted_by, deleted_reason, deleted_meta, reinforced_at, as_of
+    let sql = `SELECT id, type, content, source, confidence, importance, access_count, last_accessed_at, created_at, decay_factor, tags, embedding, status, channel, future_use, anchors, evidence, deleted, deleted_at, deleted_by, deleted_reason, deleted_meta, conflict_with, reinforced_at, as_of
        FROM memories WHERE embedding IS NOT NULL${vis.sql}${this.signatureFilterSql()}`;
     const params: unknown[] = [...vis.params, ...this.signatureFilterParams()];
 
@@ -1527,6 +1527,9 @@ export class SqliteMemoryStore implements MemoryStore {
     if (patch.deletedMeta !== undefined) {
       set('deleted_meta', patch.deletedMeta ? JSON.stringify(patch.deletedMeta) : null);
     }
+    if (patch.conflictWith !== undefined) {
+      set('conflict_with', patch.conflictWith ? JSON.stringify(patch.conflictWith) : null);
+    }
 
     if (fields.length === 0) return;
 
@@ -1599,8 +1602,8 @@ export class SqliteMemoryStore implements MemoryStore {
       `INSERT OR REPLACE INTO memories (
         id, type, content, source, confidence, importance,
         access_count, last_accessed_at, created_at, decay_factor, tags, embedding,
-        status, channel, future_use, anchors, evidence, deleted, as_of
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        status, channel, future_use, anchors, evidence, deleted, as_of, conflict_with
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       entry.id,
       mapLegacyType(entry.type),
@@ -1621,6 +1624,7 @@ export class SqliteMemoryStore implements MemoryStore {
       entry.evidence ?? null,
       entry.deleted ? 1 : 0,
       entry.asOf ?? null,
+      entry.conflictWith ? JSON.stringify(entry.conflictWith) : null,
     );
   }
 
@@ -1630,6 +1634,24 @@ export class SqliteMemoryStore implements MemoryStore {
       : 'SELECT * FROM memories WHERE deleted = 0';
     const rows = this.db.raw.prepare(sql).all() as any[];
     return rows.map((r) => this.rowToEntry(r));
+  }
+
+  /**
+   * 活跃条目向量列举（OP-2 语义巡检漏斗输入）。
+   *
+   * 只返回当前向量空间签名一致的行——签名不符 = 待重嵌（进回填队列），
+   * 不进漏斗（跨签名向量不可比）。无 embedding provider 时恒空 = 巡检显式跳过。
+   */
+  async listEmbeddings(): Promise<Array<{ id: string; embedding: number[] }>> {
+    if (!this.embedding) return [];
+    const sql = `SELECT id, embedding FROM memories WHERE deleted = 0 AND embedding IS NOT NULL${this.signatureFilterSql()}`;
+    const rows = this.db.raw.prepare(sql).all(...(this.signatureFilterParams() as never[])) as any[];
+    const out: Array<{ id: string; embedding: number[] }> = [];
+    for (const row of rows) {
+      const vec = parseEmbedding(row.embedding);
+      if (vec) out.push({ id: row.id, embedding: vec });
+    }
+    return out;
   }
 
   async decay(options?: {
@@ -1707,6 +1729,7 @@ export class SqliteMemoryStore implements MemoryStore {
       deletedBy: row.deleted_by ?? undefined,
       deletedReason: row.deleted_reason ?? undefined,
       deletedMeta: row.deleted_meta ? JSON.parse(row.deleted_meta) : undefined,
+      conflictWith: row.conflict_with ? JSON.parse(row.conflict_with) : undefined,
     };
   }
 }

@@ -1097,6 +1097,9 @@ export interface HarnessConfig {
     capacity?: {
       stopNodes?: number;
       stopEdges?: number;
+      /** 容量三态 warn 水位（出生闸 warn 档收紧 MDL 门槛触发线；报表同源 stats().capacityLevel） */
+      warnNodes?: number;
+      warnEdges?: number;
     };
   };
   /** Wisdom 判断范式（arch/wisdom-layer-formation.md）；steward 调参面在子系统 config.yaml metadata.config */

@@ -42,7 +42,8 @@ session:
 
 lifecycle:
   maxConcurrent: 1
-  maxDurationMs: 30000
+  # 语义巡检含 LLM 三态裁决（≤ adjudicateMaxBatch 对/轮），30s 不够
+  maxDurationMs: 120000
 
 runtimeInject:
   requires: ['memoryStore']
@@ -68,3 +69,11 @@ metadata:
         method: 100
         norm: 150
       protectTags: ['env', 'security']
+    # OP-2 语义巡检（三态判）。dryRun: true = 只报告不写（缺省）；
+    # LLM 裁决质量人工抽查过后显式置 false 开实删（拍板：dryRun 先行）
+    semanticSweep:
+      enable: true
+      dryRun: true
+      candidateBand: 0.45
+      adjudicateMaxBatch: 10
+      adjudicateMaxTokens: 4096

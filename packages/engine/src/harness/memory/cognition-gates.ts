@@ -84,9 +84,14 @@ export function splitIdentifierMixed(raw: string): { name: string; alias?: strin
  * @param options - capacityAdmitStop 时禁止新生；skipMdl 跳过计票门槛（定义直生或同名已出生合并）
  * @returns 是否准入与 reason code
  */
+/** OP-9 warn 档收紧后的 MDL 计票门槛（gate 与出生候选区转正门槛同源——防脱节） */
+export function mdlMinFor(capacityWarn: boolean): number {
+  return capacityWarn ? 3 : 2;
+}
+
 export function evaluateConceptGate(
   input: AdmitConceptInput,
-  options?: { capacityAdmitStop?: boolean; skipMdl?: boolean },
+  options?: { capacityAdmitStop?: boolean; capacityWarn?: boolean; skipMdl?: boolean },
 ): ConceptGateOutcome {
   const name = (input.name ?? '').trim();
   if (!name) return { ok: false, reason: 'empty_name' };
@@ -114,12 +119,15 @@ export function evaluateConceptGate(
 
   // 复现计票门槛（MDL）：≥2 票（不同命题）才直接出生；1 票走出生候选区，
   // 不限 kind（entity/problem 同权——2026-11-26 R7′：kind 不得成为出生旁路）
+  // OP-9 warn 档收紧：容量三态 warn 抬门槛到 ≥3 票（出生闸不只在 stop 才拦——
+  // warn = 增长已逼近上限，收紧新生质量阈值）；skipMdl 路径（定义直生/同名合并）不受影响
+  const mdlMin = mdlMinFor(Boolean(options?.capacityWarn));
   const support = input.supportCount ?? input.memoryIds?.length ?? 0;
-  if (support < 2 && !options?.skipMdl) {
+  if (support < mdlMin && !options?.skipMdl) {
     return {
       ok: false,
       reason: 'mdl_insufficient',
-      message: `support=${support} kind=${input.kind}`,
+      message: `support=${support} kind=${input.kind} mdlMin=${mdlMin}`,
     };
   }
   // 定义直生（birthChannel='definition'）也必须有证据归属：无票概念会被 decay 无支撑 GC 清掉，出生即死

@@ -297,6 +297,9 @@ export const CognitionConfigSchema = z.object({
     .object({
       stopNodes: z.number().int().positive().optional(),
       stopEdges: z.number().int().positive().optional(),
+      /** 容量三态 warn 水位（出生闸 warn 档收紧 MDL 门槛的触发线；报表同源 stats().capacityLevel） */
+      warnNodes: z.number().int().positive().optional(),
+      warnEdges: z.number().int().positive().optional(),
     })
     .optional(),
 });

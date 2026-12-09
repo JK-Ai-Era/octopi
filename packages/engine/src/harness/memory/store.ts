@@ -212,6 +212,11 @@ export class InMemoryMemoryStore implements MemoryStore {
     );
   }
 
+  /** 无向量能力（InMemory 不注 embedding）：语义巡检漏斗恒空，显式跳过 */
+  async listEmbeddings(): Promise<Array<{ id: string; embedding: number[] }>> {
+    return [];
+  }
+
   async decay(options?: {
     typeParams?: Partial<Record<import('./types.js').MemoryType, { idleDays?: number; factor?: number; min?: number }>>;
   }): Promise<number> {

@@ -208,6 +208,8 @@ export class JournaledMemoryStore implements MemoryStore {
   }
 
   listForGovern: MemoryStore['listForGovern'] = (filter) => this.inner.listForGovern(filter);
+  listEmbeddings: NonNullable<MemoryStore['listEmbeddings']> = () =>
+    this.inner.listEmbeddings?.() ?? Promise.resolve([]);
   decay: MemoryStore['decay'] = (options) => this.inner.decay(options);
   stats: MemoryStore['stats'] = () => this.inner.stats();
 }

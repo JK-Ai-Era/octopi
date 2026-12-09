@@ -267,6 +267,8 @@ export function createMemorySearchTool(store: MemoryStore): RegisteredTool {
           asOf: e.asOf != null ? formatMemoryClock(e.asOf) : undefined,
           createdAt: e.createdAt,
           accessCount: e.accessCount,
+          // OP-2 暴露②：语义对立待裁决标注（对端 id；裁决落地后由 govern 巡检清除）
+          conflictWith: e.conflictWith,
         })),
         total: results.length,
       };

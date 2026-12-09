@@ -6,7 +6,61 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.140.0 (2026-12-09)
+## v0.141.0 (2026-12-09)
+
+### Govern semantic conflict sweep (OP-2 three-way verdict) + OP-9 governance hygiene
+
+The memory deduplication problem ("purpose 规范" living as 5-7 near-duplicate
+propositions) now has a structural cure: `memory.steward.govern` gained a
+semantic conflict sweep — embedding funnel → batched LLM adjudication
+(duplicate / contradiction / ok) → disposition. **dryRun-first**: the sweep
+ships reporting-only (`semanticSweep.dryRun` defaults `true`); real deletion
+opens only after manual spot-check of verdict quality.
+
+- **Duplicate** → LLM merges a canonical proposition; a **new canonical entry**
+  carries it and the whole cluster (connected components, same type only)
+  supersedes to it (`deletedMeta.winnerId`). No in-place content overwrite:
+  provenance survives in the soft-deleted rows, embeddings stay clean, shadow
+  rows never become merge targets.
+- **Contradiction** → strong-channel opposition auto-supersedes (mirrors the
+  write-path correction rule; dual-strong = newest wins); weak-channel pairs
+  derate (×0.8, first marking only — idempotent across runs) and coexist with
+  bidirectional `conflictWith` marks awaiting human adjudication.
+- **Verdict binding (review B1)**: adjudications must cover exactly the sent
+  batch — forged/out-of-batch pairIds (`stray_verdict`) or missing pairs
+  (`incomplete_verdicts`) fail loudly; the plan layer only sees batch
+  endpoints. Mis-merges are irreversible; `宁可 ok 不可错杀` is enforced in
+  code, not just in the prompt.
+- **Exposure ①②**: `conflictWith` flows through `memory_search` results and
+  MemoryLayer injection (`⚠ 冲突待裁决`) so agents can surface conflicts in
+  conversation (ask_user) and the govern report/telemetry carries a full
+  `conflictSweep` section. ③ (WebUI panel) deferred.
+- **Protection & scope**: sweep dispositions only touch active, unprotected
+  entries (`isProtected` single-source); shadow entries are never merge
+  targets. Already-marked pairs are not re-sent (starvation + double-derate
+  both gone). Vector-dimension mismatches skip instead of throwing; any
+  unexpected exception degrades to `sweep_exception` without swallowing the
+  deterministic governance report.
+- **OP-9 warn tier**: the capacity `warn` level now actually tightens birth
+  admission (MDL votes 2→3) via a single-source `mdlMinFor` shared by the gate
+  **and** the birth-candidate promotion threshold (a promotion-side hardcode
+  was the bypass). `warnNodes`/`warnEdges` are real config fields
+  (schema+wire), and `stats().capacityLevel` is the single source both the
+  birth gate and the consolidate report read (no second threshold set).
+- **OP-9 anchor:missing GC (conservative subset)**: concepts whose support
+  propositions have all vanished are garbage-collected; partially dangling
+  `memory_ids` are trimmed (support counts stop lying). Soft-deleted
+  propositions still count as support (supersede chains don't kill concepts).
+  The full spec chain (source unload → anchor marking) is honestly recorded
+  as not implemented in consolidate's SKIPPED_STEPS/SUBSYSTEM.md.
+- Review findings B1/M1-M10 fixed (incl. M1: hybrid retrieval projection was
+  silently dropping `conflict_with`, rendering exposure dead on the sqlite
+  path); minors 1-4/6/8-10 fixed; 5/7 parked in the ledger. Tests: 26 new
+  cases incl. handler-level integration (dryRun default, verdict binding,
+  degradation), sqlite exposure surface, idempotent derating, and the real
+  candidate-promotion branch.
+
+
 
 ### Semantic scenario matching for Wisdom injection (OP-5) + attribution record-based routing
 
