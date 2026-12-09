@@ -6,7 +6,7 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.139.0 (2026-12-09)
+## v0.141.0 (2026-12-09)
 
 ### Govern semantic conflict sweep (OP-2 three-way verdict) + OP-9 governance hygiene
 
