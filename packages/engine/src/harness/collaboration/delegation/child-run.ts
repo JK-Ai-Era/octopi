@@ -320,7 +320,11 @@ function renderForkHeader(parentMessages: unknown[]): string {
 
 /** 委派指令片段（§9.4：模板 persona + 编排指令） */
 export interface DelegationPromptOptions {
-  /** 子 agent 的 persona（来自 `AgentConfig.persona`） */
+  /**
+   * 子 agent 的 persona **内容**（静态回退）。
+   * 生产接线应优先传 `resolvePersona`（子 runner `resolvePersonaNow`，单一来源）；
+   * 此字段仅在无 resolver 时兜底。
+   */
   persona: string;
   /** 附加编排指令（缺省用 `DEFAULT_DELEGATION_DIRECTIVE`） */
   directive?: string;
@@ -353,14 +357,16 @@ export function buildChildSystemPrompt(
  * 把 `ChildRunPort` 适配成 `LocalDelegateExecutor`（供 `InProcessTransport` 使用）
  *
  * @param port - 子 Run 执行端口
- * @param options - systemPrompt 构造选项
- * @param resolvePersona - 从 childAgentId 取 persona（缺省取空串）
+ * @param options - systemPrompt 构造选项（persona 缺省回退）
+ * @param resolvePersona - 从 childAgentId 解析 persona **内容**（可异步）。
+ *   单一事实源 = 子 runner 的 `resolvePersonaNow()`（与正常 run 同源）；
+ *   禁止传配置路径/字面量。缺省取 `options.persona`。
  * @returns transport 可用的执行器
  */
 export function createChildRunExecutor(
   port: ChildRunPort,
   options: DelegationPromptOptions,
-  resolvePersona?: (childAgentId: string) => string,
+  resolvePersona?: (childAgentId: string) => string | Promise<string>,
 ): import('./transport.js').LocalDelegateExecutor {
   return async (request, signal) => {
     const childAgentId = request.to.agentId;
@@ -373,7 +379,7 @@ export function createChildRunExecutor(
       };
     }
 
-    const persona = resolvePersona?.(childAgentId) ?? options.persona;
+    const persona = (await resolvePersona?.(childAgentId)) ?? options.persona;
     const systemPrompt = buildChildSystemPrompt(
       { persona, directive: options.directive },
       request.from.agentId,

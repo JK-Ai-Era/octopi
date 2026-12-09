@@ -6,6 +6,52 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.141.3 (2026-12-09)
+
+### fix(delegation): delegated child runs now carry the child agent's own persona
+
+Delegated child agents were running **without any persona**. Two root causes
+stacked on one pipe:
+
+1. `DelegatableAgent.persona` (string channel) was fed the wrong value at every
+   wiring site: Gateway (`gateway.ts`) and `run-serve-child.ts` passed
+   `typeof agent.persona === 'string' ? … : undefined`, but
+   `resolveAgentDefinition` always produces an `AgentPersona` **object** — so it
+   was `undefined` every time; `config-bridge` passed the persona **directory
+   path**, which `buildChildSystemPrompt` would have spliced verbatim into the
+   prompt.
+2. The orchestration directive (arch/delegation-contract.md §9.4:
+   `systemPrompt = template persona + directive`) occupies `RunConfig.systemPrompt`,
+   which makes `SessionAwareRunner.handle` skip the disk persona resolver
+   (it only resolves when `!basePrompt`). The directive displaced the persona.
+
+Fix (option A — §9.4 composition kept): persona **content** is now resolved
+from the child runner itself (`SessionAwareRunner.resolvePersonaNow()`, the same
+source normal runs use — file persona re-read per call with hot-update
+semantics, inline `systemPrompt` otherwise). The empty-value semantics mirror
+`handle` branch by branch (hot-deleted → empty; never-had → keep the build-time
+fallback). Resolution failures **propagate** and the delegation wiring
+(`resolvePersonaOf`) degrades explicitly to a persona-less child with an
+`agentId`-attributed warning — a persona outage no longer fails the delegation.
+
+**Public API change**: `DelegatableAgent.persona?: string` is **removed**;
+persona derivation is internal (`wiring` reads the attached runner directly),
+so new attach sites cannot forget to wire it. Embedders constructing
+`DelegatableAgent` must drop the `persona` field.
+
+Regression pins (`tests/harness/delegation-persona.test.ts`): file persona
+content + hot edits, inline systemPrompt, hot-delete → `''`, never-had → build
+fallback, resolver failure propagation, `createChildRunExecutor` composition
+(resolved persona + directive + parent marker), and an attach → dispatch bridge
+case covering both the happy path and the degrade path. Verified: 6811 tests
+green, `npm run typecheck` / `npm run lint` clean, `arch/check-sync.sh` green.
+
+Known limitation (pre-existing, unchanged): runs that fall back to the default
+tools prompt as "persona" can claim tools the rights-capped tool face no longer
+offers — equal for normal and delegated runs.
+
+---
+
 ## v0.141.2 (2026-12-09)
 
 ### test(memory): de-flaky the poison-entry rotation case (9R-a follow-up)

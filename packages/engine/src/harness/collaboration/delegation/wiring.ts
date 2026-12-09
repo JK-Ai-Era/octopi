@@ -70,8 +70,6 @@ export interface DelegatableAgent {
    * 委派给 host）。由装配层按全局+本 agent 合并后填入（勿填字面量）。
    */
   effectPolicyMode?: string;
-  /** persona（进子的 systemPrompt） */
-  persona?: string;
   /**
    * 工具注册入口。
    *
@@ -142,9 +140,23 @@ export function createDelegationRuntime(
     },
   });
 
-  const personaOf = (agentId: string): string => byId.get(agentId)?.persona ?? '';
+  // persona 内容单一来源 = 子 runner 的 resolvePersonaNow（与正常 run 同源）。
+  // 不另开可选注入通道：曾以字符串字段传 persona，Gateway 恒传 undefined、
+  // 库嵌入误传目录路径——通道即缺陷面，直接从 runner 派生，新增 attach 点无法漏接
+  const resolvePersonaOf = async (agentId: string): Promise<string> => {
+    try {
+      return (await byId.get(agentId)?.runner.resolvePersonaNow()) ?? '';
+    } catch (err) {
+      // persona 解析失败只降级身份、不整单失败委派：显式空 persona + agentId 归因
+      //（故障面从「委派失败」收回到「子无 persona」，任务仍可交付）
+      console.warn(
+        `[octopi] delegate persona resolve failed (agent=${agentId}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return '';
+    }
+  };
   const transport = new InProcessTransport(
-    createChildRunExecutor(childRunPort, { persona: '' }, personaOf),
+    createChildRunExecutor(childRunPort, { persona: '' }, resolvePersonaOf),
   );
 
   const delegationStore = new DelegationStore(options.events);

@@ -231,8 +231,6 @@ export async function buildFromConfig(
             store: built.store,
             traits: agentConfig.traits,
             delegation: agentConfig.delegation as never,
-            persona:
-              typeof agentConfig.persona === 'string' ? agentConfig.persona : undefined,
             registerTools: built.registerTools,
           };
         }),

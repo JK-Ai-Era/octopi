@@ -1053,6 +1053,34 @@ export class SessionAwareRunner {
   }
 
   /**
+   * 解析本 agent **当前** persona 内容（委派拼子 systemPrompt 用，persona 单一来源）。
+   *
+   * 空值语义与 handle 的 basePrompt 逐分支对齐：
+   * - resolver 读到内容 → 返回内容（同一 resolver 现读，热更新一致）
+   * - resolver 读空：曾有 persona（热删除）→ 空串；从未有 → 保留 build 时 fallback
+   *   （如默认 tools prompt；其工具清单与子 run 权限收窄后的工具面可能不一致，
+   *   正常 run 同等成立，属 builder「prompt 不得宣称调不到的工具」的既有约束）
+   * - 无 resolver（内联 persona）→ `agent.context.systemPrompt`
+   *
+   * 只读快照，不更新 `lastCleanPersonaPrompt`。磁盘读失败**不吞错**：原样抛出，
+   * 由委派接线（wiring `resolvePersonaOf`）带 agentId 归因显式降级。
+   *
+   * @returns persona 文本（agent 无任何 persona 且无 build fallback 时为空串）
+   * @throws persona 磁盘解析失败
+   */
+  async resolvePersonaNow(): Promise<string> {
+    if (!this.systemPromptResolver) {
+      return this.agent.context.systemPrompt || '';
+    }
+    const resolved = await this.systemPromptResolver();
+    if (resolved) return resolved;
+    // 读空两分支与 handle 同语义：曾有（热删除）→ 清空；从未有 → 保留 build 时 fallback
+    return (this.lastCleanPersonaPrompt ?? '') !== ''
+      ? ''
+      : this.agent.context.systemPrompt || '';
+  }
+
+  /**
    * 设置 system prompt 层装配器
    *
    * 每轮在 persona resolve 与 injectedContext 计算完成后调用，
