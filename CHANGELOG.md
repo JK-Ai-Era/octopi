@@ -62,6 +62,10 @@ opens only after manual spot-check of verdict quality.
 
 
 
+---
+
+## v0.140.0 (2026-12-09)
+
 ### Semantic scenario matching for Wisdom injection (OP-5) + attribution record-based routing
 
 Wisdom scenario matching was literal segmentation only (substring + 2-gram
@@ -101,6 +105,10 @@ shape), with LLM never on the per-turn path:
   record-based attribution round trip.
 
 
+
+---
+
+## v0.139.0 (2026-12-09)
 
 ### Concept name_key normalization + name/description re-embedding + alias index (OP-9R 9R-a)
 
@@ -142,6 +150,10 @@ The semantic-pipeline foundation for memory/cognition dedup and recall:
   fixed or explicitly registered before landing.
 
 
+
+---
+
+## v0.138.11 (2026-12-09)
 
 ### PulseScheduler persistent phase + overdue catch-up (OP-9R 9R-b)
 
@@ -223,7 +235,6 @@ hollowed out, prose torn into fragments. deepseek gateways are clean
   (xiaomi thinking-tear, ark fragment spray, deepseek clean control),
   criteria units, boundary cases (64-char names, id-less calls, partial-args
   flush, parallel streams, chat interception, observability).
-
 ---
 
 ## Index
@@ -233,7 +244,6 @@ hollowed out, prose torn into fragments. deepseek gateways are clean
 |---------|----------|
 | v0.141 | this file (current) |
 | v0.138 | [changelog/v0.138.md](./changelog/v0.138.md) |
-| v0.136 | [changelog/v0.136.md](./changelog/v0.136.md) |
 | v0.135 | [changelog/v0.135.md](./changelog/v0.135.md) |
 | v0.134 | [changelog/v0.134.md](./changelog/v0.134.md) |
 | v0.133 | [changelog/v0.133.md](./changelog/v0.133.md) |
