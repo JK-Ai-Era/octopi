@@ -795,16 +795,11 @@ export class Gateway {
         this.memoryRestorers.set(agentId, restorer as never);
       },
       onBuilt: async ({ agent, built }) => {
-        // 会话任务事件 → WebSocket（UI 只读实时面板）
-        const forwardTaskEvent = (event: { sessionId?: string; type: string; data?: unknown; agentId?: string }) => {
-          if (!event.sessionId) return;
-          for (const adapter of this.streamingAdapters) {
-            adapter.broadcastEvent(event.sessionId, event as never, event.agentId);
-          }
-        };
-        for (const type of ['session.task.created', 'session.task.updated', 'session.task.snapshot']) {
-          built.events.on(type, forwardTaskEvent);
-        }
+        // 会话面板事件（任务 / 日程）无需在此显式桥接：gateway 进程的 gatewayBus
+        // 有通用 WS 广播分支（构造器里 gatewayBus.onAll，凡带 sessionId 的非终态
+        // 事件均 broadcastEvent）。run 节点才需要显式桥（run-serve-child 启动时
+        // 经 bridgeSessionPanelEvents 注册一次）——勿在此重复注册，否则同一事件
+        // 双帧上 WS（store 幂等掩盖，但违背可见性契约）。
 
         // Client Tool 会话可见性：无 live client 的 tool 不进该 session 的 LLM tool 面
         built.agent.setToolVisibilityFilter(this.clientTools.createVisibilityFilter());

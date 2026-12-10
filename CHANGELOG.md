@@ -6,6 +6,49 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.142.7 (2026-12-11)
+
+### fix(gateway): session schedule events reach the WebUI live — the schedule panel no longer needs a page refresh
+
+After an agent called `schedule_set`, the right-rail schedule panel only
+updated on a full page refresh. `session.schedule.*` events are emitted by
+`SessionScheduleService` on the build-side local EventBus — they never enter
+the Runner execute stream — and the only bridge to the UI was an explicit
+per-type forwarding list in the host wiring (`session.task.*` on both legs,
+plus `run.scope.llm` on the run node) which never listed the schedule types.
+Refresh "worked" only because openSession REST-fetches
+`/sessions/:id/schedules`; the web store already consumed `session.schedule.*`
+by prefix — the events simply never arrived.
+
+The forwarding seam is now single-source
+(`gateway/gateway/session-bridge-events.ts`): one prefix predicate
+(`session.task.` / `session.schedule.`) mirrored by the store's consumption
+(task matching there was an exact three-type list and is now prefix-based
+too), so new subtypes flow end-to-end without touching a hand-kept type list —
+the two diverging copies of that list are what let this gap open in the first
+place. The run node (run-serve-child, the production execution leg) registers
+the bridge **once** on its local bus at startup; registering it inside the
+per-agent `onBuilt` hook stacked one listener per mounted agent and forwarded
+every event N times (lazy delegation mounts made that grow without bound). The
+gateway in-process seam keeps no explicit bridge at all: its `gatewayBus`
+already has a generic WS broadcast for every sessionId-bearing non-terminal
+event, so the old per-type forwarder there was redundant and produced double
+frames — and that seam is test-only (`buildAgent` has no production caller).
+`run.scope.llm` forwarding on the run node is preserved unchanged (MIN-2).
+
+Verified: 6906 tests green. The new protocol-level e2e anchor
+(run-remote-backend: real forked run node + fake LLM) drives an actual
+`schedule_set` tool call and asserts the host receives `session_event` /
+`session.schedule.created` — the exact wire this bug cut; unit tests pin the
+bridge seam against a real `SessionScheduleService` plus the store's panel
+update. An independent review pass (P1–P5) was checked line-by-line against
+the code and every finding addressed: test coverage of the wiring (P1), the
+per-agent duplicate registration (P2), the redundant gateway-seam broadcast
+(P3), the comment/prefix asymmetry (P4); lint/typecheck and arch/check-sync
+green.
+
+---
+
 ## v0.142.6 (2026-12-11)
 
 ### fix(delegation): configured-but-unbuilt targets are resolvable — "if it's configured, you can delegate to it"

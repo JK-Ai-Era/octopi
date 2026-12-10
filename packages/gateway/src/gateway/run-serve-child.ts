@@ -53,6 +53,7 @@ import type {
 import type { RunRequest } from '@octopi-agent/engine/harness/activation/index.js';
 import type { GatewayConfig } from '../types/gateway-config.js';
 import { RunAssembly, toolApprovalToRequestInput } from './run-assembly.js';
+import { bridgeSessionPanelEvents } from './session-bridge-events.js';
 import { makeKnowledgeAdmissionGate } from './gateway.js';
 
 /** boot 文件 = gateway → run 实例的唯一交接面（纯函数数据，可单测锁 hop） */
@@ -121,6 +122,20 @@ async function main(): Promise<void> {
 
   // ── 执行宿主装配（与 gateway 构造同源；零触发面组件） ──
   const events = new DefaultEventBus();
+  // 会话面板事件（任务 / 日程）+ LLM 观测摘要 → notify（gateway 转 WS/喂 hub；
+  // UI 只读实时面板）。判据单源：session-bridge-events——这些事件只发在本地 bus
+  //（不经 Runner emitObserved/sink），漏桥的症状是面板要刷新页面才更新。
+  // run.scope.llm 同理（MIN-2）：跨进程 LLM 视图（Run 页签 LLM 板）依赖这里转发。
+  // 桥是 bus 级、与 agent 无关——**注册一次**（勿挂回 per-agent onBuilt：多 agent
+  // 挂载会在同一 bus 叠加 listener，同一事件被转发 N 份）。
+  bridgeSessionPanelEvents(
+    events,
+    (event) => {
+      if (!event.sessionId) return;
+      notify({ type: 'session_event', sessionId: event.sessionId, event });
+    },
+    ['run.scope.llm'],
+  );
   // session 检索投影收口（P1-1，§3 表：投影单写者=gateway 门面）。本进程直写
   // 会话文件后只发通知（载荷仅 id），gateway 节流补投影；投影可重建非权威（I2），
   // 通知丢失仅滞后检索。run 侧对 sessions.index.db 只读，不写（多进程单写者纪律）。
@@ -501,26 +516,6 @@ async function main(): Promise<void> {
     onBuilt: async ({ agent, built }) => {
       // Client Tool 会话可见性：无 live client 的 tool 不进该 session 的 LLM tool 面（快照求值）
       built.agent.setToolVisibilityFilter(host.buildVisibilityPredicate());
-
-      // 会话任务事件 + LLM 观测摘要 → notify（gateway 转 WS/喂 hub；UI 只读实时面板）。
-      // run.scope.llm 由 builder 发在本地 bus（不经 Runner emitObserved/sink），
-      // 跨进程 LLM 视图（Run 页签 LLM 板）依赖这里转发（MIN-2）。
-      const forwardTaskEvent = (event: { sessionId?: string; type: string; data?: unknown; agentId?: string }): void => {
-        if (!event.sessionId) return;
-        notify({
-          type: 'session_event',
-          sessionId: event.sessionId,
-          event: event as unknown as AgentEvent,
-        });
-      };
-      for (const type of [
-        'session.task.created',
-        'session.task.updated',
-        'session.task.snapshot',
-        'run.scope.llm',
-      ]) {
-        built.events.on(type, forwardTaskEvent);
-      }
 
       // 委派编排：run 实例内**单** runtime（增量 attach + 停机 dispose）。
       // S1 收口（arch/service-topology.md §9.5）：attach 的 runner 经本进程执行腿

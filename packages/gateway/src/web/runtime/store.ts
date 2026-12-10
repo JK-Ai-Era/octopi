@@ -1938,8 +1938,8 @@ export class OctopiRuntimeStore extends EventTarget {
       this.setViewMode('hybrid');
     }
 
-    // 会话任务事件（只读面板）
-    if (event.type === 'session.task.created' || event.type === 'session.task.updated' || event.type === 'session.task.snapshot') {
+    // 会话任务事件（只读面板）——前缀认领，与桥接判据（session-bridge-events）对称
+    if (event.type.startsWith('session.task.')) {
       this.applyTaskEvent(event);
     }
 

@@ -20,6 +20,9 @@ import type { AgentEvent } from '@octopi-agent/core/primitives/event-bus.js';
 
 const FAKE_REPLY = 'pong from fake llm';
 
+// 宿主通知捕获（日程桥回归锚点：schedule_set 工具事件须经桥过 IPC 到宿主）
+const hostNotifies: Array<{ type?: string; sessionId?: string; event?: { type?: string } }> = [];
+
 let llmServer: Server;
 let llmUrl: string;
 let octopiHome: string;
@@ -39,6 +42,75 @@ describe('RemoteRunBackend ↔ run-serve-child（协议 e2e）', () => {
         setTimeout(
           () => {
         const wantsStream = body.includes('"stream":true') || body.includes('"stream": true');
+        // 日程桥探针：SCHEDULE_PROBE 消息 → 模型回 schedule_set 工具调用；
+        // 带工具结果（role:tool）的第二跳回普通回复。触发条件用消息标记而非
+        // tools 定义（所有请求都带 schedule_set 工具定义，不能用它当判据）。
+        const wantsToolCall =
+          body.includes('SCHEDULE_PROBE') && !/"role"\s*:\s*"tool"/.test(body);
+        if (wantsToolCall) {
+          const toolCallArgs = JSON.stringify({
+            prompt: 'e2e schedule probe',
+            delay: '1h',
+          });
+          const toolCalls = [
+            {
+              id: 'call_sched_1',
+              type: 'function',
+              function: { name: 'schedule_set', arguments: toolCallArgs },
+            },
+          ];
+          if (wantsStream) {
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'chatcmpl-test',
+                object: 'chat.completion.chunk',
+                created: 0,
+                model: 'test-model',
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      role: 'assistant',
+                      tool_calls: toolCalls.map((tc, index) => ({ index, ...tc })),
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              })}\n\n`,
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'chatcmpl-test',
+                object: 'chat.completion.chunk',
+                created: 0,
+                model: 'test-model',
+                choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+              })}\n\n`,
+            );
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'chatcmpl-test',
+              object: 'chat.completion',
+              created: 0,
+              model: 'test-model',
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', tool_calls: toolCalls },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            }),
+          );
+          return;
+        }
         if (wantsStream) {
           res.writeHead(200, { 'content-type': 'text/event-stream' });
           res.write(
@@ -104,7 +176,8 @@ describe('RemoteRunBackend ↔ run-serve-child（协议 e2e）', () => {
             api: 'openai-completions',
             baseUrl: llmUrl,
             apiKey: 'test-key',
-            models: [{ id: 'test-model', name: 'test-model', contextWindow: 8192, maxTokens: 1024 }],
+            // 窗口须容得下 system+messages（实测 ~7.5k token）：8192 会让每次 run 都进溢出收敛
+            models: [{ id: 'test-model', name: 'test-model', contextWindow: 128000, maxTokens: 1024 }],
           },
         },
       },
@@ -116,8 +189,25 @@ describe('RemoteRunBackend ↔ run-serve-child（协议 e2e）', () => {
           workspace: join(octopiHome, 'workspace'),
           home: join(octopiHome, 'agent-home'),
         },
+        {
+          // 日程桥探针专用。tools 缺省是 fail-closed allow:[]（wire-agent-builder 归一化），
+          // 请求工具面为空时 stream-guard 会把任何 tool_call 判伪（「省略 tools 时任何
+          // tool_use 都必然是伪块」）——探针必须显式放行 schedule_set 才谈得上派发。
+          id: 'probe-agent',
+          model: { provider: 'fake', model: 'test-model' },
+          persona: 'You are a test agent. Answer briefly.',
+          workspace: join(octopiHome, 'workspace'),
+          home: join(octopiHome, 'agent-home'),
+          tools: { allow: ['schedule_set'] },
+        },
       ],
-    });
+    },
+      {
+        onNotify: (n) => {
+          hostNotifies.push(n as (typeof hostNotifies)[number]);
+        },
+      },
+    );
   }, 60_000);
 
   afterAll(async () => {
@@ -154,6 +244,50 @@ describe('RemoteRunBackend ↔ run-serve-child（协议 e2e）', () => {
     }
     // 流完整走完（done 终态，无 error entry）；事件经真实装配与假 LLM 产生
     expect(events.length).toBeGreaterThan(0);
+    expect(JSON.stringify(events)).toContain(FAKE_REPLY);
+  }, 60_000);
+
+  it('日程面板桥（回归）：schedule_set 工具调用 → notify session_event 携带 session.schedule.created', async () => {
+    const events: AgentEvent[] = [];
+    for await (const event of backend.startRun({
+      requestId: 'r-e2e-sched',
+      sessionId: 's-e2e-sched',
+      agentId: 'probe-agent',
+      triggers: [
+        {
+          id: 't-e2e-sched',
+          type: 'message',
+          agentId: 'probe-agent',
+          sessionId: 's-e2e-sched',
+          payload: { kind: 'user_message', content: 'SCHEDULE_PROBE' },
+        },
+      ],
+      messages: [{ role: 'user', content: 'SCHEDULE_PROBE', timestamp: Date.now() }],
+    })) {
+      events.push(event);
+    }
+    // 工具在子进程执行 → 事件须经桥（session-bridge-events → notify('session_event')）
+    // 过 IPC 到宿主。流终态与 IPC 送达无序，轮询等待；超时 fail-loud——正是原 bug
+    //（漏桥 → UI 日程面板要刷新页面才显示）的协议级锚点。
+    const deadline = Date.now() + 3_000;
+    for (;;) {
+      const hit = hostNotifies.find(
+        (n) => n.type === 'session_event' && n.event?.type === 'session.schedule.created',
+      );
+      if (hit) {
+        expect(hit.sessionId).toBe('s-e2e-sched');
+        break;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(
+          `session.schedule.created 未桥到宿主（漏桥回归）。已收 notifies: ${JSON.stringify(
+            hostNotifies.map((n) => n.type),
+          )}`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    // 工具调用后第二跳正常收尾（假 LLM 回 FAKE_REPLY）
     expect(JSON.stringify(events)).toContain(FAKE_REPLY);
   }, 60_000);
 
