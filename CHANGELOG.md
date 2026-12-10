@@ -6,6 +6,42 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.142.4 (2026-12-10)
+
+### fix(skills): split the two content-hash meanings — the review anchor now survives revision submits
+
+`record.contentHash` served two meanings at once: `submit()` overwrote it with
+the new staging hash, while `admit()`'s drift check compares it against the
+on-disk installed copy. Revising an already-installed skill therefore looked
+like "hash drift" at the very next discover, voiding the submission anchor
+(`submissionId` cleared) — after which that submission could never be approved
+(`review_conflict: … current none` in the review UI; `staging_changed_since_submit`
+via CLI). Now `record.contentHash` always means "hash of the registered on-disk
+content" (submit keeps it; only materialize/drift-refresh update it) and the
+audited hash lives on the submission row (`skill_submissions.content_hash`,
+idempotent ALTER migration; legacy rows without an anchor fail-loud on decision
+and must be resubmitted — no shadow path). `review()`'s staging check anchors
+the submission hash and re-validates the staging copy before materializing
+(symlinks don't enter the content hash). Drift voids now also supersede the
+orphaned pending submission instead of leaving it stuck in the queue.
+
+### feat(skills): `superseded` submission status — same-name re-submission retires older pending rows
+
+Re-submitting a skill now marks its other `pending_review` rows `superseded`
+(single atomic UPDATE), and the decision surface refuses any non-`pending_review`
+submission — the review queue only carries the newest generation instead of
+accumulating stale rows. WebUI badge vocabulary, `skill_status` submission view
+and the review preview carry the new status/anchor fields.
+
+Verified: 6884 tests green (new regression group pins the exact defect — a
+revision submit must not trip the drift path against the unchanged disk copy),
+lint/typecheck/build clean. Known gap flagged by review and left open pending
+maintainer decision (pre-existing): CLI `octopi skill approve|reject` decides
+without `expectedSubmissionId`, leaving an "inspect A, approve B" window if a
+re-submission lands between `show` and `approve`.
+
+---
+
 ## v0.142.3 (2026-12-10)
 
 ### test(interjection): pipeline dump on waitFor timeout — turn the CI flake into evidence

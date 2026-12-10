@@ -9,6 +9,7 @@ import { describe, test, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
+import { DatabaseSync } from 'node:sqlite';
 import { SkillStateDatabase } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/skills/registry.js';
 import { SkillLifecycle } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/skills/lifecycle.js';
 import { DefaultSkillManager } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/skills/manager.js';
@@ -440,5 +441,163 @@ describe('SkillLifecycle.checkLoad（消费期漂移锚定）', () => {
     const v = lifecycle.checkLoad('bad_id!', 'sha256:x');
     expect(v.allow).toBe(false);
     expect(v.reason).toBe('invalid_skill_id');
+  });
+});
+
+// ─────────────────────────────────────────────
+// submit/admit 哈希语义回归（2026-12-10 review_conflict 病灶修复）
+// record.contentHash = 磁盘登记内容哈希；被审哈希锚在 submission.contentHash
+// ─────────────────────────────────────────────
+
+describe('submit/admit 哈希语义回归（磁盘锚 vs 被审锚）', () => {
+  let home: string;
+  let workspace: string;
+  let dbPath: string;
+  let db: SkillStateDatabase;
+  let lifecycle: SkillLifecycle;
+
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), 'skill-home-'));
+    workspace = mkdtempSync(join(tmpdir(), 'skill-ws-'));
+    dbPath = join(home, 'skills.db');
+    db = await SkillStateDatabase.create({ dbPath });
+    lifecycle = new SkillLifecycle({ db, octopiHome: home, agentId: 'agent-1' });
+  });
+
+  afterEach(() => {
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  });
+
+  function draft(id: string, body = '# how'): string {
+    const dir = join(workspace, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${id}\ndescription: Does the thing. Use when thing needed.\n---\n${body}\n`);
+    return dir;
+  }
+
+  test('修订已装技能：submit 不动磁盘锚，discover 不清锚点，裁决对新一代生效', async () => {
+    // v1 提交并批准（磁盘锚 = v1 物化内容）；替换在用技能须先停用（P1-1 提交守卫）
+    const v1Submit = await lifecycle.submit({ sourceDir: draft('evolve', '# v1') });
+    expect(v1Submit.ok).toBe(true);
+    const v1Verdict = await lifecycle.review({ skillId: 'evolve', verdict: 'approved', by: 'human:t' });
+    expect(v1Verdict.ok).toBe(true);
+    lifecycle.setEnabled('evolve', false);
+    const installDir = join(home, 'agents', 'agent-1', 'skills', 'evolve');
+    const v1Hash = hashSkillDir(installDir);
+    expect(lifecycle.list()[0].contentHash).toBe(v1Hash);
+
+    // v2 修订重提：磁盘锚保持 v1（磁盘未变）；被审锚=v2 由审查单承载
+    const v2 = await lifecycle.submit({ sourceDir: draft('evolve', '# v2') });
+    expect(v2.ok).toBe(true);
+    if (!v2.ok) return;
+    const record = lifecycle.list()[0];
+    expect(record.contentHash).toBe(v1Hash);
+    expect(record.submissionId).toBe(v2.submission.submissionId);
+    expect(v2.submission.contentHash).toBe(hashSkillDir(join(v2.submission.stagingPath, 'evolve')));
+
+    // 病灶回归：修订期间 discover 看到的磁盘仍是旧物化内容——不得误判漂移清锚点
+    const a = lifecycle.admit({ skillId: 'evolve', contentHash: hashSkillDir(installDir) });
+    expect(a.reason).toBe('review_status_pending'); // 非 stale_hash_resubmit_required
+    const after = lifecycle.list()[0];
+    expect(after.submissionId).toBe(v2.submission.submissionId); // 锚点保住
+    expect(after.reviewStatus).toBe('pending');
+
+    // 裁决对新一代生效：批准 → 物化 v2 → 磁盘锚跟进 v2
+    const verdict = await lifecycle.review({
+      skillId: 'evolve',
+      verdict: 'approved',
+      by: 'human:t',
+      expectedSubmissionId: v2.submission.submissionId,
+    });
+    expect(verdict.ok).toBe(true);
+    expect(readFileSync(join(installDir, 'SKILL.md'), 'utf-8')).toContain('# v2');
+    expect(lifecycle.list()[0].contentHash).toBe(hashSkillDir(installDir));
+  });
+
+  test('同名重提自动把旧单置 superseded；旧单不再可裁决', async () => {
+    const v1 = await lifecycle.submit({ sourceDir: draft('sup', '# v1') });
+    const v2 = await lifecycle.submit({ sourceDir: draft('sup', '# v2') });
+    if (!v1.ok || !v2.ok) throw new Error('submit failed');
+
+    expect(db.getSubmission(v1.submission.submissionId)?.status).toBe('superseded');
+    expect(db.getSubmission(v2.submission.submissionId)?.status).toBe('pending_review');
+    expect(lifecycle.listSubmissions('pending_review').map((s) => s.submissionId)).toEqual([
+      v2.submission.submissionId,
+    ]);
+
+    // 旧单已 superseded：按其裁决只允许冲突拒收（不得放行没见过的新包）
+    const verdict = await lifecycle.review({
+      skillId: 'sup',
+      verdict: 'approved',
+      by: 'human:t',
+      expectedSubmissionId: v1.submission.submissionId,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) expect(verdict.error).toContain('review_conflict');
+
+    // 裁决面收口：即便锚点恰好指向 superseded 单，也不可裁决
+    db.updateSubmissionStatus(v2.submission.submissionId, 'superseded');
+    const verdict2 = await lifecycle.review({ skillId: 'sup', verdict: 'approved', by: 'human:t' });
+    expect(verdict2.ok).toBe(false);
+    if (!verdict2.ok) expect(verdict2.error).toContain('superseded');
+  });
+
+  test('迁移前旧单（无被审锚点）→ 批准 fail-loud 要求重提', async () => {
+    const r = await lifecycle.submit({ sourceDir: draft('legacy', '# x') });
+    if (!r.ok) throw new Error('submit failed');
+    // 模拟迁移前旧单：content_hash 为 NULL（无锚点）
+    const raw = new DatabaseSync(dbPath);
+    raw
+      .prepare('UPDATE skill_submissions SET content_hash = NULL WHERE submission_id = ?')
+      .run(r.submission.submissionId);
+    raw.close();
+
+    const verdict = await lifecycle.review({ skillId: 'legacy', verdict: 'approved', by: 'human:t' });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) expect(verdict.error).toContain('resubmit');
+  });
+
+  test('存量库迁移：无 content_hash 列的旧库打开后提交/裁决全链可用', async () => {
+    const legacyPath = join(home, 'legacy-skills.db');
+    const raw = new DatabaseSync(legacyPath);
+    raw.exec(`
+      CREATE TABLE skills (
+        agent_id       TEXT NOT NULL,
+        skill_id       TEXT NOT NULL,
+        source         TEXT NOT NULL,
+        review_status  TEXT NOT NULL,
+        enabled        INTEGER NOT NULL DEFAULT 1,
+        content_hash   TEXT NOT NULL,
+        unreviewed     INTEGER NOT NULL DEFAULT 0,
+        submission_id  TEXT,
+        review_json    TEXT,
+        created_at     INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL,
+        PRIMARY KEY (agent_id, skill_id)
+      );
+      CREATE TABLE skill_submissions (
+        submission_id TEXT PRIMARY KEY,
+        agent_id      TEXT NOT NULL,
+        skill_id      TEXT NOT NULL,
+        staging_path  TEXT NOT NULL,
+        summary       TEXT,
+        status        TEXT NOT NULL,
+        issues_json   TEXT NOT NULL DEFAULT '[]',
+        created_at    INTEGER NOT NULL,
+        updated_at    INTEGER NOT NULL
+      );
+    `);
+    raw.close();
+
+    const migrated = await SkillStateDatabase.create({ dbPath: legacyPath });
+    const lc = new SkillLifecycle({ db: migrated, octopiHome: home, agentId: 'agent-1' });
+    const r = await lc.submit({ sourceDir: draft('after-migrate', '# m') });
+    expect(r.ok).toBe(true);
+    const verdict = await lc.review({ skillId: 'after-migrate', verdict: 'approved', by: 'human:t' });
+    expect(verdict.ok).toBe(true);
+    expect(existsSync(join(home, 'agents', 'agent-1', 'skills', 'after-migrate', 'SKILL.md'))).toBe(true);
+    migrated.close();
   });
 });

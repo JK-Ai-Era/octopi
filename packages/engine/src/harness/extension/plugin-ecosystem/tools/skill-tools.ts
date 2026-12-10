@@ -1121,6 +1121,8 @@ function toPublicSubmission(sub: {
   summary?: string;
   status: string;
   issues: unknown[];
+  /** 被审内容哈希（审查单锚点；迁移前旧单可缺） */
+  contentHash?: string;
   createdAt: number;
   updatedAt: number;
 }): Record<string, unknown> {
@@ -1130,6 +1132,7 @@ function toPublicSubmission(sub: {
     summary: sub.summary,
     status: sub.status,
     issues: sub.issues,
+    contentHash: sub.contentHash,
     createdAt: sub.createdAt,
     updatedAt: sub.updatedAt,
   };

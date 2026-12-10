@@ -10,12 +10,13 @@ import { getConsoleKey, getRegistryToken } from '../console-key';
 import { useT } from '../i18n/react';
 import type { MessageKey } from '../i18n/core';
 
-/** 状态词表（submission status 与登记 reviewStatus 共用 pending/pending_review/approved/rejected） */
+/** 状态词表（submission status 与登记 reviewStatus 共用 pending/pending_review/approved/rejected；superseded 仅属 submission status） */
 const STATUS_TONE: Record<string, string> = {
   pending: 'skill-review-badge-pending',
   pending_review: 'skill-review-badge-pending',
   approved: 'skill-review-badge-approved',
   rejected: 'skill-review-badge-rejected',
+  superseded: 'skill-review-badge-neutral',
 };
 
 const STATUS_LABEL: Record<string, MessageKey> = {
@@ -23,6 +24,7 @@ const STATUS_LABEL: Record<string, MessageKey> = {
   pending_review: 'skillReview.statusPending',
   approved: 'skillReview.statusApproved',
   rejected: 'skillReview.statusRejected',
+  superseded: 'skillReview.statusSuperseded',
 };
 
 interface SkillRow {

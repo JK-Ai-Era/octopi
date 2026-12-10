@@ -53,8 +53,8 @@ export interface SkillRecord {
   updatedAt: number;
 }
 
-/** 审查单状态 */
-export type SkillSubmissionStatus = 'pending_review' | 'approved' | 'rejected';
+/** 审查单状态（superseded = 同名重提被新单取代：未审结但不再可裁决） */
+export type SkillSubmissionStatus = 'pending_review' | 'approved' | 'rejected' | 'superseded';
 
 /** 审查单（skill_submit 产生；staging 副本是审查对象本体） */
 export interface SkillSubmission {
@@ -67,6 +67,11 @@ export interface SkillSubmission {
   status: SkillSubmissionStatus;
   /** 静态校验 issues（JSON 序列化 SkillIssue[]） */
   issues: unknown[];
+  /**
+   * 被审内容哈希（提交时锚定 staging 副本；裁决校验以此为准）。
+   * 缺省 = 迁移前旧单（无锚点），裁决 fail-loud 要求重提。
+   */
+  contentHash?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -173,10 +178,26 @@ export class SkillStateDatabase {
         summary       TEXT,
         status        TEXT NOT NULL,
         issues_json   TEXT NOT NULL DEFAULT '[]',
+        content_hash  TEXT,
         created_at    INTEGER NOT NULL,
         updated_at    INTEGER NOT NULL
       );
     `);
+    // 迁移（幂等）：存量库补 content_hash 列。NULL = 迁移前旧单（无被审锚点），
+    // 裁决 fail-loud 要求重提——不留「无锚点也能批」的影子路径
+    const submissionCols = this.db.prepare('PRAGMA table_info(skill_submissions)').all() as Array<{
+      name: string;
+    }>;
+    if (!submissionCols.some((c) => c.name === 'content_hash')) {
+      try {
+        this.db.exec('ALTER TABLE skill_submissions ADD COLUMN content_hash TEXT');
+      } catch (err) {
+        // 多进程共享 skills.db：并发首开旧库时另一进程可能已补列（duplicate column）
+        // ——视为已迁移；其余错误照抛（迁移失败不得静默）
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.includes('duplicate column name')) throw err;
+      }
+    }
   }
 
   private rowToSkill(row: Record<string, unknown>): SkillRecord {
@@ -287,7 +308,7 @@ export class SkillStateDatabase {
   /**
    * 创建审查单
    *
-   * @param input - submissionId / agentId / skillId / stagingPath / summary / issues
+   * @param input - submissionId / agentId / skillId / stagingPath / summary / issues / contentHash
    * @returns 创建后的审查单
    */
   createSubmission(input: {
@@ -297,12 +318,14 @@ export class SkillStateDatabase {
     stagingPath: string;
     summary?: string;
     issues?: unknown[];
+    /** 被审内容哈希（staging 副本；裁决校验锚点） */
+    contentHash: string;
   }): SkillSubmission {
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO skill_submissions (submission_id, agent_id, skill_id, staging_path, summary, status, issues_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'pending_review', ?, ?, ?)`,
+        `INSERT INTO skill_submissions (submission_id, agent_id, skill_id, staging_path, summary, status, issues_json, content_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?)`,
       )
       .run(
         input.submissionId,
@@ -311,6 +334,7 @@ export class SkillStateDatabase {
         input.stagingPath,
         input.summary ?? null,
         JSON.stringify(input.issues ?? []),
+        input.contentHash,
         now,
         now,
       );
@@ -322,8 +346,25 @@ export class SkillStateDatabase {
       summary: input.summary,
       status: 'pending_review',
       issues: input.issues ?? [],
+      contentHash: input.contentHash,
       createdAt: now,
       updatedAt: now,
+    };
+  }
+
+  /** 审查单行 → 对象（getSubmission / listSubmissions 单源映射） */
+  private rowToSubmission(row: Record<string, unknown>): SkillSubmission {
+    return {
+      submissionId: row.submission_id as string,
+      agentId: row.agent_id as string,
+      skillId: row.skill_id as string,
+      stagingPath: row.staging_path as string,
+      summary: (row.summary as string | null) ?? undefined,
+      status: row.status as SkillSubmissionStatus,
+      issues: JSON.parse((row.issues_json as string) || '[]') as unknown[],
+      contentHash: (row.content_hash as string | null) ?? undefined,
+      createdAt: row.created_at as number,
+      updatedAt: row.updated_at as number,
     };
   }
 
@@ -337,18 +378,7 @@ export class SkillStateDatabase {
     const row = this.db
       .prepare('SELECT * FROM skill_submissions WHERE submission_id = ?')
       .get(submissionId) as Record<string, unknown> | undefined;
-    if (!row) return null;
-    return {
-      submissionId: row.submission_id as string,
-      agentId: row.agent_id as string,
-      skillId: row.skill_id as string,
-      stagingPath: row.staging_path as string,
-      summary: (row.summary as string | null) ?? undefined,
-      status: row.status as SkillSubmissionStatus,
-      issues: JSON.parse((row.issues_json as string) || '[]') as unknown[],
-      createdAt: row.created_at as number,
-      updatedAt: row.updated_at as number,
-    };
+    return row ? this.rowToSubmission(row) : null;
   }
 
   /**
@@ -370,17 +400,27 @@ export class SkillStateDatabase {
             .prepare('SELECT * FROM skill_submissions WHERE agent_id = ? ORDER BY created_at DESC')
             .all(agentId)
     ) as Array<Record<string, unknown>>;
-    return rows.map((row) => ({
-      submissionId: row.submission_id as string,
-      agentId: row.agent_id as string,
-      skillId: row.skill_id as string,
-      stagingPath: row.staging_path as string,
-      summary: (row.summary as string | null) ?? undefined,
-      status: row.status as SkillSubmissionStatus,
-      issues: JSON.parse((row.issues_json as string) || '[]') as unknown[],
-      createdAt: row.created_at as number,
-      updatedAt: row.updated_at as number,
-    }));
+    return rows.map((row) => this.rowToSubmission(row));
+  }
+
+  /**
+   * 同名重提沉淀：把该技能其余 pending_review 审查单置为 superseded（保留新单）。
+   * 本条 UPDATE 自身原子；submit 的 create→supersede→upsert 序列进程内原子
+   * （步骤间无 await），跨进程并发提交的交错窗口以裁决面 fail-loud 收口。
+   *
+   * @param agentId - agent id
+   * @param skillId - 技能 id
+   * @param keepSubmissionId - 保留的最新审查单 id
+   * @returns 被取代的审查单数
+   */
+  supersedePendingSubmissions(agentId: string, skillId: string, keepSubmissionId: string): number {
+    const res = this.db
+      .prepare(
+        `UPDATE skill_submissions SET status = 'superseded', updated_at = ?
+         WHERE agent_id = ? AND skill_id = ? AND status = 'pending_review' AND submission_id <> ?`,
+      )
+      .run(Date.now(), agentId, skillId, keepSubmissionId);
+    return Number(res.changes);
   }
 
   /**

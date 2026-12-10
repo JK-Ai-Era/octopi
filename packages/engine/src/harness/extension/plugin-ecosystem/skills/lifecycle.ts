@@ -87,7 +87,7 @@ export interface SkillSubmissionPreview {
   skillId: string;
   summary?: string;
   status: SkillSubmission['status'];
-  /** 登记的内容哈希（审查锚点） */
+  /** 被审内容哈希（审查单锚点；旧单无锚时回落登记哈希） */
   contentHash: string;
   /** 静态校验 issues */
   issues: unknown[];
@@ -229,14 +229,22 @@ export class SkillLifecycle implements SkillAdmissionGate, SkillLoadGuard {
       stagingPath,
       summary: input.summary,
       issues,
+      contentHash,
     });
+    // 同名重提沉淀：旧 pending 单被新单取代，不再可裁决（审查队列只留最新一代）
+    this.db.supersedePendingSubmissions(this.agentId, skillId, submissionId);
     this.db.upsertSkill({
       agentId: this.agentId,
       skillId,
       source: 'submitted',
       reviewStatus: 'pending',
       enabled: false,
-      contentHash,
+      // contentHash = 「磁盘登记内容」的哈希（admit 漂移检查的对比基准）；
+      // 从未物化时（首提）= 首代 staging 哈希：
+      // 修订重提时磁盘仍是旧物化内容，不得改写为 staging 哈希——否则下一次
+      // discover 必现假漂移、清掉 submissionId 锚点（review_conflict 死局）。
+      // 被审内容哈希锚在 submission.contentHash 上（批准物化时才更新本字段）。
+      contentHash: existing ? existing.contentHash : contentHash,
       unreviewed: false,
       submissionId,
       // 审查记录可追溯：保留历史审查记录（其 contentHash 锚点可辨版本），不抹除
@@ -321,7 +329,7 @@ export class SkillLifecycle implements SkillAdmissionGate, SkillLoadGuard {
             verdict.findings ??
             (lowRisk ? 'llm rejected' : `llm verdict=${verdict.verdict}; low-risk auto-approve not applicable (scripts/ or allowed-tools present) — human review required`),
           at: Date.now(),
-          contentHash: record.contentHash,
+          contentHash: preview.contentHash,
         },
       });
     }
@@ -368,12 +376,22 @@ export class SkillLifecycle implements SkillAdmissionGate, SkillLoadGuard {
       };
     }
 
+    // 当前挂锚的审查单（锚点校验已过 = 与审查者看到的同代）
+    const submission = record.submissionId ? this.db.getSubmission(record.submissionId) : null;
+    // superseded/已审结单不再可裁决（同名重提沉淀语义的裁决面收口）
+    if (submission && submission.status !== 'pending_review') {
+      return {
+        ok: false,
+        error: `submission for "${skillId}" is already ${submission.status} — re-inspect the new submission and decide again`,
+      };
+    }
     const review = {
       by: input.by,
       verdict: input.verdict,
       findings: input.findings,
       at: Date.now(),
-      contentHash: record.contentHash,
+      // 审查记录锚「被审内容」哈希（submission 锚点）；旧单无锚回落登记哈希
+      contentHash: submission?.contentHash ?? record.contentHash,
     };
 
     if (input.verdict === 'rejected') {
@@ -384,20 +402,36 @@ export class SkillLifecycle implements SkillAdmissionGate, SkillLoadGuard {
     }
 
     // approved：staging 是唯一物化来源（审查对象本体）。双重锚点校验（P1）：
-    // 无 staging 或哈希与登记不符（staging 被偷改 / 漂移后旧 staging 冒充新内容）
+    // 无 staging 或哈希与审查单锚点不符（staging 被偷改 / 漂移后旧 staging 冒充新内容）
     // 一律 fail-loud 要求重新提交——绝不拿未审查内容物化、不 rm 掉磁盘上更新的版本。
-    const submission = record.submissionId ? this.db.getSubmission(record.submissionId) : null;
-    const stagingSkillDir = submission ? join(submission.stagingPath, skillId) : undefined;
-    if (!stagingSkillDir || !existsSync(stagingSkillDir)) {
+    if (!submission || !existsSync(join(submission.stagingPath, skillId))) {
       return {
         ok: false,
         error: `staging copy missing for "${skillId}" — the skill must be resubmitted via skill_submit (staging_changed_since_submit)`,
       };
     }
-    if (hashSkillDir(stagingSkillDir) !== record.contentHash) {
+    const stagingSkillDir = join(submission.stagingPath, skillId);
+    // 被审哈希锚在审查单上（提交时锚定）。登记行 contentHash 是磁盘登记内容哈希，
+    // 修订重提期间仍指旧物化内容——不能拿来当被审锚点
+    if (!submission.contentHash) {
+      return {
+        ok: false,
+        error: `submission for "${skillId}" predates content-hash anchoring — resubmit via skill_submit (staging_changed_since_submit)`,
+      };
+    }
+    if (hashSkillDir(stagingSkillDir) !== submission.contentHash) {
       return {
         ok: false,
         error: `staging copy does not match the audited hash for "${skillId}" — resubmit via skill_submit (staging_changed_since_submit)`,
+      };
+    }
+    // 物化前复验 staging（与提交时同源校验器）：哈希盲点收口——symlink/非常规条目
+    // 不入哈希，提交后被插入的链接不改哈希却会被 cp 物化（validate 拒 symlink）
+    const stagingRevalidation = validateSkillDir(stagingSkillDir);
+    if (!stagingRevalidation.ok) {
+      return {
+        ok: false,
+        error: `staging copy no longer validates for "${skillId}" — resubmit via skill_submit (staging_changed_since_submit)`,
       };
     }
     // 先删后拷：cp 覆盖不清残片（旧版独有的文件会留下——并发写纪律的残片风险），
@@ -413,6 +447,8 @@ export class SkillLifecycle implements SkillAdmissionGate, SkillLoadGuard {
       reviewStatus: 'approved',
       enabled: true,
       unreviewed: false,
+      // 物化完成：磁盘登记内容 = 被审内容，磁盘锚跟进为审查单哈希
+      contentHash: submission.contentHash,
       review,
     };
     this.db.upsertSkill(approved);
@@ -492,7 +528,13 @@ export class SkillLifecycle implements SkillAdmissionGate, SkillLoadGuard {
       if (record.source === 'submitted') {
         // 审查的是内容不是名字：内容变了旧审查作废，回 pending 重审（fail-closed）。
         // 旧 submission 一并作废（清锚点）：staging 是旧内容，不得再被当审查对象
-        // 物化（否则批准会用旧内容覆盖磁盘新版本且永不收敛——P1 死循环形态）
+        // 物化（否则批准会用旧内容覆盖磁盘新版本且永不收敛——P1 死循环形态）。
+        // 旧单同步置 superseded 出队（不留孤儿 pending 单滞留审查队列）；
+        // 已审结单（approved/rejected）是历史裁决记录，不改写
+        const anchored = record.submissionId ? this.db.getSubmission(record.submissionId) : null;
+        if (anchored?.status === 'pending_review') {
+          this.db.updateSubmissionStatus(anchored.submissionId, 'superseded');
+        }
         this.db.upsertSkill({
           ...record,
           reviewStatus: 'pending',
@@ -642,7 +684,7 @@ export class SkillLifecycle implements SkillAdmissionGate, SkillLoadGuard {
       skillId: sub.skillId,
       summary: sub.summary,
       status: sub.status,
-      contentHash: record?.contentHash ?? '',
+      contentHash: sub.contentHash ?? record?.contentHash ?? '',
       issues: sub.issues,
       files,
       skillMd,
