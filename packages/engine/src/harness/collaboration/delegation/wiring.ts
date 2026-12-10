@@ -29,7 +29,7 @@ import type { AgentDelegationPolicy, AgentRegistry } from './registry-types.js';
 import { effectiveDelegationPolicy } from './registry-types.js';
 import { DefaultAgentRegistry } from './registry.js';
 import { DelegationStore } from './store.js';
-import { DelegateService } from './service.js';
+import { DelegateService, type ConfiguredAgentInfo } from './service.js';
 import { InProcessTransport } from './transport.js';
 import {
   RunnerChildRunPort,
@@ -96,6 +96,16 @@ export interface DelegationRuntimeOptions {
   notifyPush?: boolean;
   /** 单父 session 未闭合委派上限（失控防护，§8） */
   maxActiveDelegationsPerSession?: number;
+  /**
+   * 配置声明面（agents[]）：运行注册表 miss 时的解析回退源（「配置了就能派」）。
+   * 缺省 = 不回退（行为不变）。
+   */
+  listConfiguredAgents?: () => readonly ConfiguredAgentInfo[];
+  /**
+   * 惰性挂载目标（get-or-mount）：解析到「已声明未构建」目标时先构建+挂载再派。
+   * 缺省 = 未构建目标 not_found（行为不变）。
+   */
+  ensureAgent?: (agentId: string) => Promise<boolean>;
 }
 
 /** 委派编排运行时 */
@@ -197,6 +207,9 @@ export function createDelegationRuntime(
     // A2 权限域闸（2026-11-27 拍板）：沙箱不得借委派驱动 host agent；
     // 按 attach 时声明的**生效** effectPolicy.mode 判（父/目标同源查表）
     resolveAgentEffectiveMode: (agentId) => byId.get(agentId)?.effectPolicyMode,
+    // 「配置了就能派」（2026-12-11 拍板 A）：未构建目标按配置声明解析 + 惰性挂载
+    ...(options.listConfiguredAgents ? { listConfiguredAgents: options.listConfiguredAgents } : {}),
+    ...(options.ensureAgent ? { ensureAgent: options.ensureAgent } : {}),
   });
 
   const delegateTools = createDelegationTools(service);

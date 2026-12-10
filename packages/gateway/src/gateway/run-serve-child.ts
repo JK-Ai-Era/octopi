@@ -249,6 +249,21 @@ async function main(): Promise<void> {
     const def = raw as unknown as AgentDefinition;
     defs.set(def.id, def);
   }
+
+  /**
+   * 生效 effectPolicy.mode 单源计算——attach 声明与委派配置面（A2 预检）同源，
+   * 勿在调用点另抄合并逻辑
+   */
+  const effectiveModeOf = (agentId: string): string =>
+    (
+      mergeEffectPolicy(
+        config.effectPolicy as EffectPolicyConfig | undefined,
+        defs.get(agentId)?.effectPolicy,
+        {
+          agentStandalone: defs.get(agentId)?.effectPolicyStandalone === true,
+        },
+      )?.mode ?? 'workspace'
+    );
   const memoryRestorers = new Map<string, unknown>();
 
   // ── RunHost（执行核）+ RunAssembly（装配内核）──
@@ -516,10 +531,14 @@ async function main(): Promise<void> {
       //（P0b S2 迁移时此处误用 `delegation !== undefined` 守卫，把缺省当禁用。）
       const { delegation, traits } = agent;
       {
-        const { createDelegationRuntime, effectiveDelegationPolicy } = await import(
+        const { createDelegationRuntime } = await import(
           '@octopi-agent/engine/harness/collaboration/delegation/wiring.js'
         );
-        if (effectiveDelegationPolicy(delegation).canDelegate) {
+        // 全部构建 agent 都登记（attach 内部才按 canDelegate 决定挂 delegate_* 工具）：
+        // callable（可被委派）与 canDelegate（可发起委派）是两回事，收方不被后者挡住。
+        // 取舍（评审 F5）：runtime/notify 桥随首个 agent 无条件创建——它是注册表底座；
+        // 全局禁用委派时的空转成本可接受，换取「callable-only 目标可被找到」的正确性
+        {
           if (!delegationRuntime) {
             // notify 桥（跨进程唤醒链，2026-11-12 断链修复）：本入口不构造
             // AgentRuntime——委派终态 notify 只发本进程 bus 的话无人 dispatch，
@@ -538,23 +557,32 @@ async function main(): Promise<void> {
               events,
               notifyPush: true,
               maxActiveDelegationsPerSession: config.delegation?.maxActiveDelegationsPerSession,
+              // 「配置了就能派」（2026-12-11 拍板 A）：全部声明 agent 可解析，
+              // 未构建目标派中即 get-or-mount（与 /runs 同语义；挂载触发 onBuilt →
+              // attach，persona/生效模式闸/执行腿随后都拿运行态信息）
+              listConfiguredAgents: () =>
+                [...defs.values()].map((def) => ({
+                  id: def.id,
+                  name: (def as { name?: string }).name ?? def.id,
+                  ...(def.traits === undefined ? {} : { traits: def.traits }),
+                  ...(def.tenantId === undefined ? {} : { tenantId: def.tenantId }),
+                  ...(def.delegation === undefined ? {} : { delegation: def.delegation }),
+                  // A2 预检用（评审 F1）：与 attach 同源计算
+                  effectPolicyMode: effectiveModeOf(def.id),
+                })),
+              ensureAgent: async (agentId) => {
+                const def = defs.get(agentId);
+                if (!def) return false;
+                await host.ensureMounted(agentId, def as unknown as Record<string, unknown>);
+                return delegationRuntime?.attached.includes(agentId) ?? false;
+              },
             });
           }
           delegationRuntime.attach({
             agentId: agent.id,
             // A2 权限域闸（2026-11-27）：声明生效模式（全局逐键兜底合并，与
             // gateway.getAgentEffectiveMode 同构），供委派闸判沙箱→host
-            effectPolicyMode:
-              (
-                mergeEffectPolicy(
-                  config.effectPolicy as EffectPolicyConfig | undefined,
-                  defs.get(agent.id)?.effectPolicy,
-                  {
-                    agentStandalone:
-                      defs.get(agent.id)?.effectPolicyStandalone === true,
-                  },
-                )?.mode ?? 'workspace'
-              ),
+            effectPolicyMode: effectiveModeOf(agent.id),
             agent: built.agent,
             runner: legRunner(built.runner),
             store,

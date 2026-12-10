@@ -24,6 +24,7 @@ import {
   DelegateService,
   DelegateResolutionError,
   intersectBudget,
+  type ConfiguredAgentInfo,
 } from '@octopi-agent/engine/harness/collaboration/delegation/service.js';
 import {
   DELEGATION_SCHEMA_VERSION,
@@ -1395,5 +1396,223 @@ describe('DelegateService elevation gate (A2 host 认证面)', () => {
       input: 'i',
     });
     expect(resolvedAgentId).toBe('ops');
+  });
+});
+
+// ── 解析面接配置（2026-12-11 拍板 A）：「配置了就能派」+ 惰性挂载 ──
+
+describe('DelegateService configured-target fallback (配置了就能派)', () => {
+  function makeConfiguredService(opts: {
+    configured: ConfiguredAgentInfo[];
+    ensure?: (agentId: string, registry: DefaultAgentRegistry) => Promise<boolean>;
+  }) {
+    const registry = new DefaultAgentRegistry();
+    const store = new DelegationStore();
+    const ensureCalls: string[] = [];
+    const service = new DelegateService(store, registry, makeOkTransport(), {
+      listConfiguredAgents: () => opts.configured.map((c) => ({ ...c })),
+      ...(opts.ensure
+        ? {
+            ensureAgent: async (agentId: string) => {
+              ensureCalls.push(agentId);
+              return opts.ensure!(agentId, registry);
+            },
+          }
+        : {}),
+    });
+    return { service, registry, ensureCalls };
+  }
+
+  /** 挂载成功 = 运行注册表可查（与 run-assembly await onBuilt → attach 同时序） */
+  const mountable = (agentId: string, registry: DefaultAgentRegistry): Promise<boolean> => {
+    registry.register(agentInfo({ id: agentId }));
+    return Promise.resolve(true);
+  };
+
+  it('agentId 命中配置声明未构建目标 → 惰性挂载后派发成功', async () => {
+    const { service, ensureCalls } = makeConfiguredService({
+      configured: [{ id: 'ghost', delegation: { callable: true, canDelegate: false, maxDepth: 1 } }],
+      ensure: mountable,
+    });
+    const { resolvedAgentId } = await service.dispatch({
+      parent: PARENT,
+      target: { agentId: 'ghost' },
+      task: 't',
+      input: 'i',
+    });
+    expect(resolvedAgentId).toBe('ghost');
+    expect(ensureCalls).toEqual(['ghost']);
+  });
+
+  it('挂载失败 → build_failed（绝不派给跑不起来的目标）', async () => {
+    const { service } = makeConfiguredService({
+      configured: [{ id: 'ghost' }],
+      ensure: () => Promise.resolve(false),
+    });
+    const err = await service
+      .dispatch({ parent: PARENT, target: { agentId: 'ghost' }, task: 't', input: 'i' })
+      .then(() => null, (e: { reason?: string }) => e);
+    expect(err?.reason).toBe('build_failed');
+  });
+
+  it('无 ensure 钩子 → 行为不变（not_found），但 available_targets 如实标 built:false', async () => {
+    const { service } = makeConfiguredService({
+      configured: [{ id: 'ghost', traits: ['writing'] }],
+    });
+    const err = await service
+      .dispatch({ parent: PARENT, target: { agentId: 'ghost' }, task: 't', input: 'i' })
+      .then(
+        () => null,
+        (e: {
+          reason?: string;
+          available?: { agents: Array<{ id: string; built: boolean }> };
+        }) => e,
+      );
+    expect(err?.reason).toBe('not_found');
+    const entry = err?.available?.agents.find((a) => a.id === 'ghost');
+    expect(entry?.built).toBe(false);
+  });
+
+  it('trait 路径：未构建候选可被选中并挂载', async () => {
+    const { service, ensureCalls } = makeConfiguredService({
+      configured: [
+        { id: 'ghost', traits: ['writing'], delegation: { callable: true, canDelegate: false, maxDepth: 1 } },
+      ],
+      ensure: mountable,
+    });
+    const { resolvedAgentId } = await service.dispatch({
+      parent: PARENT,
+      target: { trait: 'writing' },
+      task: 't',
+      input: 'i',
+    });
+    expect(resolvedAgentId).toBe('ghost');
+    expect(ensureCalls).toEqual(['ghost']);
+  });
+
+  it('trait 路径：已构建候选优先，未构建候选不触发挂载', async () => {
+    const { service, registry, ensureCalls } = makeConfiguredService({
+      configured: [
+        { id: 'live', traits: ['writing'] },
+        { id: 'ghost', traits: ['writing'] },
+      ],
+      ensure: mountable,
+    });
+    registry.register(agentInfo({ id: 'live', traits: ['writing'] }));
+    const { resolvedAgentId } = await service.dispatch({
+      parent: PARENT,
+      target: { trait: 'writing' },
+      task: 't',
+      input: 'i',
+    });
+    expect(resolvedAgentId).toBe('live');
+    expect(ensureCalls).toEqual([]);
+  });
+
+  it('不可委派（callable:false）的配置目标 → not_callable（策略先判，不付挂载成本）', async () => {
+    const { service, ensureCalls } = makeConfiguredService({
+      configured: [{ id: 'ghost', delegation: { callable: false, canDelegate: true } }],
+      ensure: mountable,
+    });
+    const err = await service
+      .dispatch({ parent: PARENT, target: { agentId: 'ghost' }, task: 't', input: 'i' })
+      .then(() => null, (e: { reason?: string }) => e);
+    expect(err?.reason).toBe('not_callable');
+    expect(ensureCalls).toEqual([]); // 策略面拒绝在前，未触发构建
+  });
+
+  it('callableBy 白名单拒绝 → forbidden（挂载前，不付构建成本）', async () => {
+    const { service, ensureCalls } = makeConfiguredService({
+      configured: [
+        { id: 'ghost', delegation: { callable: true, canDelegate: true, callableBy: ['someone-else'] } },
+      ],
+      ensure: mountable,
+    });
+    const err = await service
+      .dispatch({ parent: PARENT, target: { agentId: 'ghost' }, task: 't', input: 'i' })
+      .then(() => null, (e: { reason?: string }) => e);
+    expect(err?.reason).toBe('forbidden');
+    expect(ensureCalls).toEqual([]);
+  });
+
+  it('跨租户配置目标 → cross_tenant 且不触发挂载（副作用不得先于授权，评审 F1）', async () => {
+    const { service, ensureCalls } = makeConfiguredService({
+      configured: [{ id: 'ghost', tenantId: 'other-tenant' }],
+      ensure: mountable,
+    });
+    const err = await service
+      .dispatch({ parent: PARENT, target: { agentId: 'ghost' }, task: 't', input: 'i' })
+      .then(() => null, (e: { reason?: string }) => e);
+    expect(err?.reason).toBe('cross_tenant');
+    expect(ensureCalls).toEqual([]); // 租户闸在挂载之前
+  });
+
+  it('A2 预检：sandbox 父 → 配置面 host 目标 → elevation_denied 且不触发挂载', async () => {
+    const registry = new DefaultAgentRegistry();
+    const ensureCalls: string[] = [];
+    const service = new DelegateService(new DelegationStore(), registry, makeOkTransport(), {
+      listConfiguredAgents: () => [{ id: 'ghost', effectPolicyMode: 'host' }],
+      ensureAgent: async (agentId) => {
+        ensureCalls.push(agentId);
+        registry.register(agentInfo({ id: agentId }));
+        return true;
+      },
+      resolveAgentEffectiveMode: (agentId) =>
+        agentId === 'sandbox-parent' ? 'workspace' : undefined,
+    });
+    const err = await service
+      .dispatch({
+        parent: { ...PARENT, agentId: 'sandbox-parent' },
+        target: { agentId: 'ghost' },
+        task: 't',
+        input: 'i',
+      })
+      .then(() => null, (e: { reason?: string }) => e);
+    expect(err?.reason).toBe('elevation_denied');
+    expect(ensureCalls).toEqual([]); // 授权先于副作用
+  });
+
+  it('ensureAgent 抛错 → build_failed（评审 F2：false/抛错同罪）', async () => {
+    const { service } = makeConfiguredService({
+      configured: [{ id: 'ghost' }],
+      ensure: () => Promise.reject(new Error('mount exploded')),
+    });
+    const err = await service
+      .dispatch({ parent: PARENT, target: { agentId: 'ghost' }, task: 't', input: 'i' })
+      .then(() => null, (e: { reason?: string }) => e);
+    expect(err?.reason).toBe('build_failed');
+  });
+
+  it('trait 路径：首个未构建候选挂载失败 → 回退下一候选（评审 F3）', async () => {
+    const { service, ensureCalls } = makeConfiguredService({
+      configured: [
+        { id: 'broken', traits: ['writing'] },
+        { id: 'healthy', traits: ['writing'] },
+      ],
+      ensure: (agentId, registry) => {
+        if (agentId === 'broken') return Promise.resolve(false);
+        registry.register(agentInfo({ id: agentId, traits: ['writing'] }));
+        return Promise.resolve(true);
+      },
+    });
+    const { resolvedAgentId } = await service.dispatch({
+      parent: PARENT,
+      target: { trait: 'writing' },
+      task: 't',
+      input: 'i',
+    });
+    expect(resolvedAgentId).toBe('healthy');
+    expect(ensureCalls).toEqual(['broken', 'healthy']);
+  });
+
+  it('trait 路径：全部候选挂载失败 → build_failed（不静默降级）', async () => {
+    const { service } = makeConfiguredService({
+      configured: [{ id: 'broken', traits: ['writing'] }],
+      ensure: () => Promise.resolve(false),
+    });
+    const err = await service
+      .dispatch({ parent: PARENT, target: { trait: 'writing' }, task: 't', input: 'i' })
+      .then(() => null, (e: { reason?: string }) => e);
+    expect(err?.reason).toBe('build_failed');
   });
 });

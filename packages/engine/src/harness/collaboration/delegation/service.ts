@@ -113,6 +113,40 @@ export interface DelegateServiceConfig {
    * 缺省 = 不判（引擎库消费方自治；gateway 生产装配点必注入，有测试锚）。
    */
   resolveAgentEffectiveMode?: (agentId: string) => string | undefined;
+  /**
+   * 配置声明面（`agents[]`）：运行注册表 miss 时的解析回退源——
+   * 「配置了就能派」（2026-12-11 拍板 A）：目标未构建不等于不存在。
+   *
+   * 缺省 = 不回退（引擎库消费方自治；运行注册表即唯一解析源，行为不变）。
+   */
+  listConfiguredAgents?: () => readonly ConfiguredAgentInfo[];
+  /**
+   * 惰性挂载目标（get-or-mount 语义）：解析到「已声明未构建」目标时先构建+挂载，
+   * 使 persona 解析 / 生效模式闸 / 执行腿都拿到运行态信息。
+   *
+   * 返回 false/抛错 = 挂载失败（fail-loud：`build_failed`，绝不派单给跑不起来的目标）。
+   * 缺省 = 未构建目标一律 not_found（配合 listConfiguredAgents 仅改善可用性提示）。
+   */
+  ensureAgent?: (agentId: string) => Promise<boolean>;
+}
+
+/** 配置声明面的 agent 概要（agents[]；未构建也可寻址） */
+export interface ConfiguredAgentInfo {
+  /** agent id */
+  id: string;
+  /** 显示名（缺省 = id） */
+  name?: string;
+  /** 特质标签（trait 选人） */
+  traits?: string[];
+  /** 归属租户（缺省 = DEFAULT 存量域） */
+  tenantId?: string;
+  /** 委派策略（缺省 = DEFAULT_DELEGATION_POLICY） */
+  delegation?: import('./registry-types.js').AgentDelegationPolicy;
+  /**
+   * 生效 effectPolicy.mode（A2 预检用；缺省 = 不预检，留给挂载后闸按运行态复核）。
+   * 装配层须与 attach 时同源计算（勿另抄一套合并逻辑）
+   */
+  effectPolicyMode?: string;
 }
 
 /**
@@ -122,15 +156,15 @@ export interface DelegateServiceConfig {
  */
 export type DelegationNotifier = (delegation: Delegation) => Promise<void> | void;
 
-/** 目标不可达 / 策略拒绝的分类错误 */
 /** 可用委派目标概要（解析失败时回传，供调用方自愈） */
 export interface ResolutionAvailability {
-  /** 全部已登记 trait */
+  /** 全部可用 trait（已登记 ∪ 配置声明） */
   traits: string[];
-  /** 全部已登记 agent 概要 */
-  agents: Array<{ id: string; traits: string[]; callable: boolean }>;
+  /** 全部可用 agent 概要（built=false = 配置声明但未构建；派它即惰性挂载） */
+  agents: Array<{ id: string; traits: string[]; callable: boolean; built: boolean }>;
 }
 
+/** 目标不可达 / 策略拒绝的分类错误 */
 export class DelegateResolutionError extends Error {
   constructor(
     message: string,
@@ -141,7 +175,8 @@ export class DelegateResolutionError extends Error {
       | 'depth_exceeded'
       | 'too_many_active'
       | 'cross_tenant'
-      | 'elevation_denied',
+      | 'elevation_denied'
+      | 'build_failed',
     /** 解析失败时的可用目标（可选；让调用方不必瞎猜） */
     readonly available?: ResolutionAvailability,
   ) {
@@ -217,7 +252,7 @@ export class DelegateService {
    */
   async dispatch(input: DispatchDelegationInput): Promise<DispatchResult> {
     // 1. 解析目标（D2）；trait 选人按父域过滤（MAJ-8）
-    const handle = this.resolveTarget(input.target, input.parent.agentId, input.parent.tenantId);
+    const handle = await this.resolveTarget(input.target, input.parent.agentId, input.parent.tenantId);
 
     // 1b. 租户闸（arch/multi-tenancy.md §8，T4b）：委派限本租户——跨租户 = 数据外泄 +
     // 目标执行环境不受本租户控制。缺省（config agent / 存量）= DEFAULT 存量域，彼此可派。
@@ -443,16 +478,49 @@ export class DelegateService {
    * @returns 解析出的 AgentHandle
    * @throws 目标不可达 / 不可被委派 / 策略拒绝
    */
-  private resolveTarget(target: DelegationTarget, callerAgentId: string, callerTenantId?: string): AgentHandle {
+  private async resolveTarget(
+    target: DelegationTarget,
+    callerAgentId: string,
+    callerTenantId?: string,
+  ): Promise<AgentHandle> {
     const callerTenant = callerTenantId ?? DEFAULT_TENANT_ID;
     if (target.agentId) {
-      const info = this.registry.get(target.agentId);
+      let info: import('./registry-types.js').AgentInfo | ConfiguredAgentInfo | undefined =
+        this.registry.get(target.agentId);
       if (!info) {
-        throw new DelegateResolutionError(
-          `delegate target not found: ${target.agentId}`,
-          'not_found',
-          this.describeTargets(callerTenant),
-        );
+        // 运行注册表 miss → 配置声明面回退（「配置了就能派」）：未构建 ≠ 不存在
+        const configured = this.findConfigured(target.agentId);
+        if (!configured) {
+          throw new DelegateResolutionError(
+            `delegate target not found: ${target.agentId}`,
+            'not_found',
+            this.describeTargets(callerTenant),
+          );
+        }
+        // 授权先于副作用（评审 F1）：纯数据闸——租户（§8）/策略/A2 模式——先判再挂载。
+        // 构建是真实副作用（插件/凭据/资源初始化），跨租户或越权请求不得触发它
+        if ((configured.tenantId ?? DEFAULT_TENANT_ID) !== callerTenant) {
+          throw new DelegateResolutionError(
+            `delegate cross-tenant: ${callerAgentId} (${callerTenant}) -> ${configured.id} (${configured.tenantId ?? DEFAULT_TENANT_ID})`,
+            'cross_tenant',
+          );
+        }
+        // 策略面先判（toHandle 统一抛 not_callable/forbidden）：不为注定拒收的目标付构建成本
+        this.toHandle(configured, callerAgentId);
+        this.assertElevationAllowed(callerAgentId, configured.effectPolicyMode);
+        if (!this.config.ensureAgent) {
+          // 无挂载钩子（缺省）：行为不变，但 available_targets 带 unbuilt 标记如实回传
+          throw new DelegateResolutionError(
+            `delegate target not built in this process: ${target.agentId} (declared in config; no ensure hook wired)`,
+            'not_found',
+            this.describeTargets(callerTenant),
+          );
+        }
+        // 惰性挂载（get-or-mount）：构建+挂载后 persona/生效模式闸/执行腿都拿运行态信息。
+        // false/抛错都收口成 build_failed（评审 F2：生产 ensureMounted 的失败形态是 reject）
+        await this.mountOrFail(target.agentId, callerTenant);
+        // 挂载后回读运行态（评审 F4，与 trait 路径同构）：声明面只是索引，运行态是事实
+        return this.toHandle(this.registry.get(target.agentId) ?? configured, callerAgentId);
       }
       return this.toHandle(info, callerAgentId);
     }
@@ -460,22 +528,67 @@ export class DelegateService {
     if (target.trait) {
       // 先验后挑：不可委派的候选要过滤掉，而不是挑中再抛错
       //（否则第一个不可委派的命中会让整次委派失败，而不是落到下一个可用候选）
-      const candidates = this.registry
-        .findByTrait(target.trait)
-        .filter((info) => (info.tenantId ?? DEFAULT_TENANT_ID) === callerTenant)
-        .filter((info) => effectiveDelegationPolicy(info.delegation).callable)
-        .filter((info) => this.isCallableBy(info, callerAgentId));
-      const picked = candidates[0];
-      if (!picked) {
-        // 失败时回传**本域可用目标**，让调用方（LLM）一次就能改对，而不是瞎猜
-        //（跨租户 agent id/traits 不经 available_targets 泄漏，T4b 评审 MIN-1）
-        throw new DelegateResolutionError(
-          `no callable agent for trait: ${target.trait}`,
-          'not_found',
-          this.describeTargets(callerTenant),
-        );
+      const usable = (info: ConfiguredAgentInfo): boolean =>
+        (info.tenantId ?? DEFAULT_TENANT_ID) === callerTenant &&
+        effectiveDelegationPolicy(info.delegation).callable &&
+        this.isCallableBy(info, callerAgentId);
+      // 已构建候选在前（零成本），配置声明候选在后（派中即惰性挂载）
+      const candidates: Array<ConfiguredAgentInfo | import('./registry-types.js').AgentInfo> = [
+        ...this.registry.findByTrait(target.trait),
+        ...(this.config.listConfiguredAgents?.() ?? []).filter(
+          (c) => (c.traits ?? []).includes(target.trait as string) && !this.registry.get(c.id),
+        ),
+      ].filter(usable);
+      // 逐候选尝试（评审 F3）：坏掉/越权的候选不得挡住同 trait 的其他可用目标——
+      // 与上方注释同则「不因首个命中失败而放弃」；全部失败才报最后一个错误
+      let lastError: DelegateResolutionError | undefined;
+      for (const cand of candidates) {
+        const live = this.registry.get(cand.id);
+        if (live) return this.toHandle(live, callerAgentId);
+        // 授权先于副作用（评审 F1）：A2 模式预检（声明面可带；缺省留给挂载后闸复核）
+        try {
+          this.assertElevationAllowed(
+            callerAgentId,
+            'effectPolicyMode' in cand ? cand.effectPolicyMode : undefined,
+          );
+        } catch (err) {
+          lastError = err instanceof DelegateResolutionError ? err : undefined;
+          continue;
+        }
+        if (!this.config.ensureAgent) {
+          lastError = new DelegateResolutionError(
+            `no built agent for trait: ${target.trait} (declared candidate "${cand.id}" not built; no ensure hook wired)`,
+            'not_found',
+            this.describeTargets(callerTenant),
+          );
+          continue;
+        }
+        // false/抛错都收口成 build_failed 并试下一个候选（评审 F2/F3）
+        try {
+          if (await this.config.ensureAgent(cand.id)) {
+            return this.toHandle(this.registry.get(cand.id) ?? cand, callerAgentId);
+          }
+          lastError = new DelegateResolutionError(
+            `delegate target not mountable: ${cand.id} (build failed or definition unavailable)`,
+            'build_failed',
+            this.describeTargets(callerTenant),
+          );
+        } catch (err) {
+          lastError = new DelegateResolutionError(
+            `delegate target not mountable: ${cand.id} (${err instanceof Error ? err.message : String(err)})`,
+            'build_failed',
+            this.describeTargets(callerTenant),
+          );
+        }
       }
-      return this.toHandle(picked, callerAgentId);
+      if (lastError) throw lastError;
+      // 失败时回传**本域可用目标**，让调用方（LLM）一次就能改对，而不是瞎猜
+      //（跨租户 agent id/traits 不经 available_targets 泄漏，T4b 评审 MIN-1）
+      throw new DelegateResolutionError(
+        `no callable agent for trait: ${target.trait}`,
+        'not_found',
+        this.describeTargets(callerTenant),
+      );
     }
 
     throw new DelegateResolutionError(
@@ -485,6 +598,48 @@ export class DelegateService {
     );
   }
 
+  /** 配置声明面查找（不限租户——跨租户由 §8 租户闸显式拒，与 registry.get 同则） */
+  private findConfigured(agentId: string): ConfiguredAgentInfo | undefined {
+    return (this.config.listConfiguredAgents?.() ?? []).find((c) => c.id === agentId);
+  }
+
+  /**
+   * 惰性挂载并把失败收口成 build_failed（评审 F2：false/抛错同罪——
+   * 生产 ensureMounted 的失败形态是 reject，绝不派给跑不起来的目标）
+   */
+  private async mountOrFail(agentId: string, callerTenant: string): Promise<void> {
+    try {
+      if (await this.config.ensureAgent?.(agentId)) return;
+    } catch (err) {
+      throw new DelegateResolutionError(
+        `delegate target not mountable: ${agentId} (${err instanceof Error ? err.message : String(err)})`,
+        'build_failed',
+        this.describeTargets(callerTenant),
+      );
+    }
+    throw new DelegateResolutionError(
+      `delegate target not mountable: ${agentId} (build failed or definition unavailable)`,
+      'build_failed',
+      this.describeTargets(callerTenant),
+    );
+  }
+
+  /**
+   * A2 权限域闸预检（挂载前纯数据判定；dispatch 处的闸在挂载后按运行态复核）。
+   * 目标模式缺省 = 不预检（留给复核），不放宽任何已有判定
+   */
+  private assertElevationAllowed(callerAgentId: string, targetMode: string | undefined): void {
+    const resolveMode = this.config.resolveAgentEffectiveMode;
+    if (!resolveMode || targetMode === undefined) return;
+    const parentMode = resolveMode(callerAgentId);
+    if (targetMode === 'host' && parentMode !== 'host') {
+      throw new DelegateResolutionError(
+        `delegate elevation denied: ${callerAgentId} (${parentMode ?? 'unknown'}) -> host target`,
+        'elevation_denied',
+      );
+    }
+  }
+
   /**
    * 列出**可用委派目标**（失败时回传，供调用方自愈）——按调用方租户域收口
    *
@@ -492,22 +647,38 @@ export class DelegateService {
    * @returns 本域可用 traits 与 agent 概要
    */
   private describeTargets(callerTenant: string = DEFAULT_TENANT_ID): ResolutionAvailability {
-    const visible = this.registry
-      .list()
-      .filter((a) => (a.tenantId ?? DEFAULT_TENANT_ID) === callerTenant);
+    const inTenant = (tenantId?: string): boolean =>
+      (tenantId ?? DEFAULT_TENANT_ID) === callerTenant;
+    const visible = this.registry.list().filter((a) => inTenant(a.tenantId));
+    const builtIds = new Set(visible.map((a) => a.id));
+    // 配置声明但未构建的目标也如实回传（built=false）——「存在但本进程还没跑过」
+    // 与「不存在」是两回事，提示面不得混为一谈（此前缺人误导自愈方向）
+    const declared = (this.config.listConfiguredAgents?.() ?? [])
+      .filter((c) => inTenant(c.tenantId) && !builtIds.has(c.id))
+      .map((c) => ({
+        id: c.id,
+        traits: [...(c.traits ?? [])],
+        // 列表面无具体 caller：callable 只反映策略开关（callableBy 白名单在解析时按 caller 判）
+        callable: effectiveDelegationPolicy(c.delegation).callable,
+        built: false as const,
+      }));
     return {
-      traits: [...new Set(visible.flatMap((a) => a.traits))].sort(),
-      agents: visible.map((a) => ({
-        id: a.id,
-        traits: [...a.traits],
-        callable: effectiveDelegationPolicy(a.delegation).callable,
-      })),
+      traits: [...new Set([...visible, ...declared].flatMap((a) => a.traits))].sort(),
+      agents: [
+        ...visible.map((a) => ({
+          id: a.id,
+          traits: [...a.traits],
+          callable: effectiveDelegationPolicy(a.delegation).callable,
+          built: true as const,
+        })),
+        ...declared,
+      ],
     };
   }
 
   /** 校验委派策略并转 AgentHandle */
   private toHandle(
-    info: import('./registry-types.js').AgentInfo,
+    info: ConfiguredAgentInfo | import('./registry-types.js').AgentInfo,
     callerAgentId: string,
   ): AgentHandle {
     const policy = effectiveDelegationPolicy(info.delegation);
@@ -526,7 +697,7 @@ export class DelegateService {
     return {
       agentId: info.id,
       tenantId: info.tenantId,
-      traits: info.traits,
+      traits: info.traits ?? [],
       rightsCeiling: policy.rightsCeiling,
       budget: policy.budget,
       maxDepth: policy.maxDepth,
@@ -536,7 +707,7 @@ export class DelegateService {
 
   /** callableBy 白名单校验（缺省 = 任意） */
   private isCallableBy(
-    info: import('./registry-types.js').AgentInfo,
+    info: ConfiguredAgentInfo | import('./registry-types.js').AgentInfo,
     callerAgentId: string,
   ): boolean {
     const allowed = effectiveDelegationPolicy(info.delegation).callableBy;

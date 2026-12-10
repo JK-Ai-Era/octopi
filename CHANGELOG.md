@@ -6,6 +6,36 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.142.6 (2026-12-11)
+
+### fix(delegation): configured-but-unbuilt targets are resolvable — "if it's configured, you can delegate to it"
+
+The delegation `AgentRegistry` is populated attach-on-build, so after every
+gateway/run-node restart a configured target that had not yet been built in
+that process resolved as `delegate target not found` — and `available_targets`
+misleadingly listed only the built ones (the recovery hint then sent callers
+looking for the wrong id). Resolution now falls back to the declared `agents[]`
+view: a configured-but-unbuilt target is mounted on demand (get-or-mount via
+`host.ensureMounted`, same as /runs) before the child runs. Mount failure is
+fail-loud (`build_failed`, whether the hook returns false or throws).
+Authorization strictly precedes the mount side effect: tenant (§8), delegation
+policy and the A2 elevation pre-check are decided from declared data first (a
+cross-tenant or elevating request never triggers a build), and trait selection
+walks candidates in order so one broken declaration cannot block the rest.
+`available_targets` now lists declared targets marked `built: false` and the
+retry hint explains lazy mounting. run-serve-child registers every built agent
+into the registry — being delegate-*able* to (`callable`) is independent of
+`canDelegate`, which still gates the `delegate_*` tool surface (F5 trade-off:
+the runtime/registry substrate is created unconditionally, idle cost accepted).
+
+Verified: 6899 tests green (new group pins fallback dispatch, lazy mount,
+build_failed on false/throw, policy/tenant/elevation pre-mount rejection with
+zero build side effects, trait fall-through and all-failed fail-loud),
+lint/typecheck clean. Independent review pass (F1–F9) findings addressed in
+full; first review run exceeded its own reading budget and was re-run bounded.
+
+---
+
 ## v0.142.5 (2026-12-10)
 
 ### fix(skills): CLI decisions are anchored to the reviewed submission

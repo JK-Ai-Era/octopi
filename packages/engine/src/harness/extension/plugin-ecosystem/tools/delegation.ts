@@ -79,8 +79,12 @@ function resolutionFailure(err: unknown): Record<string, unknown> {
       ...(err.available ? { available_targets: err.available } : {}),
       hint:
         err.reason === 'not_found'
-          ? 'No agent matched. Retry with `agent: <id>` using an id from available_targets, or use a trait that exists.'
-          : undefined,
+          ? 'No agent matched. Retry with `agent: <id>` using an id from available_targets ' +
+            '(entries marked built:false are configured but not yet running — dispatching to them mounts on demand), ' +
+            'or use a trait that exists.'
+          : err.reason === 'build_failed'
+            ? 'The target is configured but failed to mount in this process. Check the gateway log, fix the agent definition, and retry.'
+            : undefined,
     };
   }
   const message = err instanceof Error ? err.message : String(err);
