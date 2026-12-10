@@ -40,7 +40,7 @@ export interface CliArgs {
   limit?: number;
   /** llm-diff：缓存命中相对全价的比例（0.1 = 一折），用于老化回本估算 */
   cacheDiscount?: number;
-  /** 全部位置参数（含 command）；多位置参数命令（skill approve <agent> <skill> …）用 */
+  /** 全部位置参数（含 command）；多位置参数命令（skill approve <agent> <submission> …）用 */
   positional: string[];
   /** skill reject/approve：审查意见（回传提交会话） */
   findings?: string;

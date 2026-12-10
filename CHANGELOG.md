@@ -6,6 +6,26 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.142.5 (2026-12-10)
+
+### fix(skills): CLI decisions are anchored to the reviewed submission
+
+**BREAKING (CLI)**: `octopi skill approve|reject` now takes the **submission id
+you inspected** instead of the skill id — `octopi skill approve <agentId>
+<submissionId>` (take it from `skill list` / `skill show`). The verdict is
+issued with `expectedSubmissionId`, so if a same-name re-submission lands
+between `show` and `approve`, the decision is refused with a conflict instead
+of silently applying to a package nobody reviewed ("inspect A, approve B").
+The `skillReviewPolicy=auto` path is anchored the same way.
+`skill enable|disable|show|list` are unchanged.
+
+Verified: 6887 tests green (new CLI regression group: deciding on a superseded
+generation is refused; the anchored approval materializes exactly the reviewed
+generation; an unknown submission id errors out without touching state),
+lint/typecheck clean.
+
+---
+
 ## v0.142.4 (2026-12-10)
 
 ### fix(skills): split the two content-hash meanings — the review anchor now survives revision submits

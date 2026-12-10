@@ -259,6 +259,8 @@ export class SkillLifecycle implements SkillAdmissionGate, SkillLoadGuard {
         verdict: 'approved',
         by: 'policy:auto',
         findings: 'auto-approved by skillReviewPolicy=auto (no review performed)',
+        // 同锚（防审 A 批 B）：auto 分支只可批准刚挂锚的这一个审查单
+        expectedSubmissionId: submissionId,
       });
       // 返回态如实反映已批准（旧 submission 快照的 pending_review 会误导调用方）
       return { ok: true, submission: { ...submission, status: 'approved' }, issues };

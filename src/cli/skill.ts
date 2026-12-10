@@ -5,11 +5,12 @@
  * 审查裁决经 SkillLifecycle 单一实现（批准即物化 staging → agents/<id>/skills/）。
  *
  * 用法：
- *   octopi skill list [agentId]                    查看注册表与审查队列
- *   octopi skill approve <agentId> <skillId>       批准 [--findings "…"]
- *   octopi skill reject <agentId> <skillId>        驳回 [--findings "…"]（findings 回传会话）
- *   octopi skill enable <agentId> <skillId>        启用（须已批准）
- *   octopi skill disable <agentId> <skillId>       停用（一键下线）
+ *   octopi skill list [agentId]                          查看注册表与审查队列
+ *   octopi skill show <agentId> <skillId|submissionId>   查看审查内容（裁决前先看这代）
+ *   octopi skill approve <agentId> <submissionId>        批准（锚定看过的那一代）[--findings "…"]
+ *   octopi skill reject <agentId> <submissionId>         驳回 [--findings "…"]（findings 回传会话）
+ *   octopi skill enable <agentId> <skillId>              启用（须已批准）
+ *   octopi skill disable <agentId> <skillId>             停用（一键下线）
  */
 
 import { readdirSync, statSync } from 'node:fs';
@@ -67,13 +68,28 @@ export async function skillCommand(args: CliArgs): Promise<void> {
       }
       case 'approve':
       case 'reject': {
-        const id = requireBoth(agentId, skillId);
+        // 裁决面锚审查单（2026-12-10 拍板）：第二位置参数是 <submissionId>——
+        // 裁决绑定「skill show 看过的那一代」，换代即 conflict（防审 A 批 B）
+        const id = requireBoth(
+          agentId,
+          skillId,
+          'skill approve <agentId> <submissionId> [--findings …] | skill reject <agentId> <submissionId> [--findings …]',
+        );
         const lifecycle = new SkillLifecycle({ db, octopiHome: home, agentId: id.agentId });
+        const preview = await lifecycle.previewSubmission(id.skillId);
+        if (!preview) {
+          console.error(
+            `❌ no submission "${id.skillId}" for agent "${id.agentId}" — pass the submissionId shown by skill list/show`,
+          );
+          process.exitCode = 1;
+          return;
+        }
         const result = await lifecycle.review({
-          skillId: id.skillId,
+          skillId: preview.skillId,
           verdict: args.subcommand === 'approve' ? 'approved' : 'rejected',
           by: 'human:cli',
           findings: args.findings,
+          expectedSubmissionId: preview.submissionId,
         });
         if (!result.ok) {
           // exitCode 而非 process.exit：让 finally 的 db.close() 执行（WAL 正常收尾）
@@ -82,9 +98,9 @@ export async function skillCommand(args: CliArgs): Promise<void> {
           return;
         }
         if (args.subcommand === 'approve') {
-          console.log(`✅ Approved "${id.skillId}" for agent "${id.agentId}" — installed to agents/${id.agentId}/skills/${id.skillId}/ and enabled.`);
+          console.log(`✅ Approved "${preview.skillId}" for agent "${id.agentId}" — installed to agents/${id.agentId}/skills/${preview.skillId}/ and enabled.`);
         } else {
-          console.log(`🚫 Rejected "${id.skillId}" for agent "${id.agentId}".${args.findings ? ` Findings: ${args.findings}` : ''}`);
+          console.log(`🚫 Rejected "${preview.skillId}" for agent "${id.agentId}".${args.findings ? ` Findings: ${args.findings}` : ''}`);
           console.log('   The submitting agent sees the findings via skill_status and can revise and resubmit.');
         }
         return;
@@ -131,7 +147,7 @@ export async function skillCommand(args: CliArgs): Promise<void> {
       default:
         console.error(`Unknown skill subcommand: ${args.subcommand ?? '(missing)'}`);
         console.error(
-          'Valid subcommands: list [agentId] | show <agentId> <skillId> | approve <agentId> <skillId> [--findings …] | reject <agentId> <skillId> [--findings …] | enable <agentId> <skillId> | disable <agentId> <skillId>',
+          'Valid subcommands: list [agentId] | show <agentId> <skillId|submissionId> | approve <agentId> <submissionId> [--findings …] | reject <agentId> <submissionId> [--findings …] | enable <agentId> <skillId> | disable <agentId> <skillId>',
         );
         process.exit(1);
     }
@@ -140,13 +156,14 @@ export async function skillCommand(args: CliArgs): Promise<void> {
   }
 }
 
-/** 位置参数双取；缺任一报错退出 */
+/** 位置参数双取；缺任一报错退出（usage 可按命令覆盖：approve/reject 第二参数是 submissionId） */
 function requireBoth(
   agentId: string | undefined,
   skillId: string | undefined,
+  usage = 'skill <enable|disable> <agentId> <skillId>',
 ): { agentId: string; skillId: string } {
   if (!agentId || !skillId) {
-    console.error('Missing <agentId> and/or <skillId>. Usage: octopi skill <approve|reject|enable|disable> <agentId> <skillId>');
+    console.error(`Missing <agentId> and/or <skillId>. Usage: octopi ${usage}`);
     process.exit(1);
   }
   return { agentId, skillId };
