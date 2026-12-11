@@ -51,6 +51,16 @@ const LIST_DATA = {
       contributions: { tools: 0, commands: 0, hooks: 0, services: 0, providers: 0, channels: 0 },
       referencedBy: [],
     },
+    {
+      id: 'feishu',
+      name: '飞书渠道',
+      description: 'feishu channel',
+      source: { path: '/plugins/feishu', factory: false },
+      enable: { enabled: true, decidedBy: 'default' },
+      runtime: { status: 'registered' },
+      contributions: { providers: 0, tools: 0, commands: 0, hooks: 0, services: 0, channels: 1 },
+      referencedBy: ['channels.feishu'],
+    },
   ],
   issues: [{ id: 'discovery', status: 'failed', stage: 'publish', reason: 'New discovery has no publishable plugins' }],
   hash: 'h1',
@@ -90,6 +100,22 @@ const SOLO_DETAIL = {
     secretOptions: [],
     entryConfig: { key: 'solo', values: {} },
     contributes: { providers: [], tools: [], commands: [], hooks: [], services: [], channels: [] },
+    doctor: null,
+    diagnostics: [],
+  },
+  hash: 'h1',
+};
+
+/** 仅渠道引用的插件详情（降级指引对照组：无 provider 引用 → 不给通用协议退路提示） */
+const FEISHU_DETAIL = {
+  detail: {
+    ...LIST_DATA.plugins[4],
+    apiVersion: '1',
+    requiresPlugins: [],
+    legacyPluginIds: [],
+    secretOptions: ['appSecret'],
+    entryConfig: { key: 'feishu', values: { appSecret: '[redacted]' } },
+    contributes: { providers: [], tools: [], commands: [], hooks: [], services: [], channels: ['feishu'] },
     doctor: null,
     diagnostics: [],
   },
@@ -137,6 +163,7 @@ function stubFetch(): void {
       if (pathname.endsWith('/plugins/deepseek')) return respond(DETAIL_DATA);
       if (pathname.endsWith('/plugins/broken')) return respond(BROKEN_DETAIL);
       if (pathname.endsWith('/plugins/solo')) return respond(SOLO_DETAIL);
+      if (pathname.endsWith('/plugins/feishu')) return respond(FEISHU_DETAIL);
       if (pathname.endsWith('/plugins')) return respond(LIST_DATA);
       return respond(null);
     }),
@@ -211,6 +238,8 @@ describe('PluginsPanel（P1 只读盘点）', () => {
     });
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(confirmSpy.mock.calls[0]![0]).toContain('models.providers.deepseek-main');
+    // provider 类引用有通用协议退路 → 降级指引必须在场
+    expect(confirmSpy.mock.calls[0]![0]).toContain('降级路径');
     const post = fetchCalls.find((c) => c.method === 'POST');
     expect(post?.url).toContain('/plugins/deepseek/disable');
     expect(JSON.parse(post?.body ?? '{}')).toEqual({ hash: 'h1' });
@@ -240,6 +269,23 @@ describe('PluginsPanel（P1 只读盘点）', () => {
     await waitFor(() => expect(screen.getByTestId('plugin-restart-banner')).toBeTruthy());
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(fetchCalls.find((c) => c.method === 'POST')?.url).toContain('/plugins/solo/disable');
+    confirmSpy.mockRestore();
+  });
+
+  it('降级指引：仅渠道引用的禁用确认不给通用协议退路提示', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<PluginsPanel />);
+    await waitFor(() => expect(screen.getByTestId('plugin-row-feishu')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('plugin-row-feishu'));
+    await waitFor(() => expect(screen.getByText('禁用')).toBeTruthy());
+    fireEvent.click(screen.getByText('禁用'));
+    await waitFor(() =>
+      expect(fetchCalls.find((c) => c.method === 'POST')?.url).toContain('/plugins/feishu/disable'),
+    );
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(confirmSpy.mock.calls[0]![0]).toContain('channels.feishu');
+    // 渠道类引用没有通用协议退路 → 不得给降级指引（不做无根据的承诺）
+    expect(confirmSpy.mock.calls[0]![0]).not.toContain('降级路径');
     confirmSpy.mockRestore();
   });
 

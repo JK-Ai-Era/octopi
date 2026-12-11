@@ -33,7 +33,11 @@ export const zh = {
   'pluginsPanel.dismiss': '知道了',
   'pluginsPanel.writeError': '保存失败：{error}',
   'pluginsPanel.disableReferencedConfirm':
-    '禁用后：重启前，配置漂移守卫会拒绝所有新 run；重启后，以下引用失效，新 run 启动时会因 provider 构造失败而直接报错：\n- {refs}\n\n（恢复：重新启用并重启）\n\n确定禁用？',
+    '禁用后：重启前，配置漂移守卫会拒绝所有新 run；重启后，以下引用失效，新 run 启动时会因 provider 构造失败而直接报错：\n- {refs}\n{hint}\n（恢复：重新启用并重启）\n\n确定禁用？',
+  // 降级指引（仅 provider 类引用给）：增强适配型插件客观有通用协议退路；
+  // B 层声明式降级（manifest base 声明，挂 P5 provider 插件）落地后此提示升级为机制
+  'pluginsPanel.degradeHint':
+    '降级路径：若该插件只是协议增强适配，服务仍可用通用协议运行——移除对应 provider 配置的 plugin 键并配置 baseUrl（丢弃增强功能）。',
 
   // P2b 配置编辑（合并语义）
   'pluginsPanel.configEdit': '编辑配置',
@@ -127,7 +131,11 @@ export const en: Record<keyof typeof zh, string> = {
   'pluginsPanel.dismiss': 'Got it',
   'pluginsPanel.writeError': 'Save failed: {error}',
   'pluginsPanel.disableReferencedConfirm':
-    'After disabling: until restart the drift guard refuses all new runs; after restart these references break and every new run fails at startup on provider construction:\n- {refs}\n\n(recovery: re-enable and restart)\n\nDisable anyway?',
+    'After disabling: until restart the drift guard refuses all new runs; after restart these references break and every new run fails at startup on provider construction:\n- {refs}\n{hint}\n(recovery: re-enable and restart)\n\nDisable anyway?',
+  // Degrade hint (provider refs only): enhancement adapters have a generic-protocol
+  // fallback path; becomes mechanism once B-layer declared fallback (manifest base, P5) lands
+  'pluginsPanel.degradeHint':
+    'Degradation path: if the plugin is only a protocol enhancement adapter, the service can still run on the generic protocol — remove the plugin key from the provider entry and configure baseUrl (enhancements lost).',
 
   // P2b config editor (merge semantics)
   'pluginsPanel.configEdit': 'Edit config',

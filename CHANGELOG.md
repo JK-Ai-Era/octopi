@@ -6,6 +6,20 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.143.7 (2026-12-12)
+
+### feat(webui/plugins): generic-protocol degradation hint on disable confirm
+
+Provider-type reverse references (`models.providers[].plugin`) now carry a
+degradation path in the disable confirm: enhancement-adapter plugins (e.g.
+dialect parsing over OpenAI-compatible) keep a generic-protocol fallback —
+remove the `plugin` key and configure `baseUrl`. Channel-type references get
+no such hint (no generic fallback exists — no ungrounded promises). This is
+the guidance layer only; the declared fallback (manifest `base` + loud
+degraded mode) is scheduled with the P5 provider plugin work.
+
+---
+
 ## v0.143.6 (2026-12-12)
 
 ### fix(webui/plugins): disable-confirm wording names both failure phases

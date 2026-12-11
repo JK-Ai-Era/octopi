@@ -102,7 +102,12 @@ export function PluginsPanel(): JSX.Element {
       // disable 保留为止血阀）——启用与无引用禁用不加步
       if (envelope.detail.enable.enabled && envelope.detail.referencedBy.length > 0) {
         const refs = envelope.detail.referencedBy.join('\n- ');
-        if (!window.confirm(t('pluginsPanel.disableReferencedConfirm', { refs }))) return;
+        // provider 类引用（models.providers.*；格式契约由 gateway attributedReferences
+        // 输出、下方测试钉住）有通用协议退路 → 补降级指引。渠道类引用没有该退路，不给。
+        const hint = envelope.detail.referencedBy.some((r) => r.startsWith('models.providers.'))
+          ? t('pluginsPanel.degradeHint')
+          : '';
+        if (!window.confirm(t('pluginsPanel.disableReferencedConfirm', { refs, hint }))) return;
       }
       setBusy(true);
       setWriteError(null);
