@@ -352,6 +352,54 @@ export class WebApiRouter {
         }
         return this.json(res, 200, { ok: true, data: apply.getPluginsView() });
       }
+      // ── 插件启停写（P2；arch/plugin-management-webui.md §2）──
+      // 贪婪 (.+) 让路径 id（含 `/`）也能命中；服务端对路径 id 显式拒绝
+      const pluginToggleMatch = relativePath.match(/^\/plugins\/(.+)\/(enable|disable)$/);
+      if (pluginToggleMatch && method === 'POST') {
+        // 拍板 #2：enable / disable 双向都要求认证——disable 会砸 provider 引用、
+        // 拒新 run，不是纯止血方向（比 skills 的「disable 放行」更严）
+        if (!this.approverIdentity) {
+          return this.json(res, 503, {
+            ok: false,
+            error:
+              'plugin_toggle_unauthenticated: enabling or disabling a plugin requires an authenticated deployment (apiKey)',
+          });
+        }
+        const apply = this.configApply;
+        if (!apply) {
+          return this.json(res, 503, {
+            ok: false,
+            error: 'plugin_admin_unavailable: config service is not wired',
+          });
+        }
+        const body = ((await this.readBody(req)) ?? {}) as { hash?: unknown };
+        if (typeof body.hash !== 'string' || body.hash.length === 0) {
+          return this.json(res, 400, { ok: false, error: 'hash is required (optimistic lock)' });
+        }
+        try {
+          return this.json(res, 200, {
+            ok: true,
+            data: await apply.setPluginEnabled(
+              pluginToggleMatch[1]!,
+              pluginToggleMatch[2] === 'enable',
+              body.hash,
+            ),
+          });
+        } catch (err) {
+          if (err instanceof ConfigConflictError) {
+            return this.json(res, 409, {
+              ok: false,
+              error: err.message,
+              data: { currentHash: err.currentHash },
+            });
+          }
+          return this.json(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
       // 捕获组含 `/`（relativePath 已在 186 行整体解码，此处不解码）：
       // manifest 读失败行的 id 是目录路径，必须可寻址详情（arch/plugin-management-webui.md §2）
       const pluginDetailMatch = relativePath.match(/^\/plugins\/(.+)$/);

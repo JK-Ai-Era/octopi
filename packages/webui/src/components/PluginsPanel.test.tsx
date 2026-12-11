@@ -80,16 +80,24 @@ const BROKEN_DETAIL = {
   hash: 'h1',
 };
 
-/** 桩掉 fetch：/plugins 列表 + /plugins/:id 详情 */
+/** 桩掉 fetch：/plugins 列表 + /plugins/:id 详情 + P2 启停 POST；记录调用供断言 */
+let fetchCalls: Array<{ url: string; method: string; body?: string }> = [];
+
 function stubFetch(): void {
+  fetchCalls = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+      const method = init?.method ?? 'GET';
       const pathname = new URL(String(url)).pathname;
+      fetchCalls.push({ url: pathname, method, body: init?.body });
       const respond = (data: unknown): unknown => ({
         ok: true,
         json: async () => ({ ok: true, data }),
       }) as unknown as Response;
+      if (method === 'POST' && /\/plugins\/[^/]+\/(enable|disable)$/.test(pathname)) {
+        return respond({ hash: 'h2', applied: 'restart-required', backupPath: '/tmp/b', warnings: [] });
+      }
       if (pathname.endsWith('/plugins/deepseek')) return respond(DETAIL_DATA);
       if (pathname.endsWith('/plugins/broken')) return respond(BROKEN_DETAIL);
       if (pathname.endsWith('/plugins')) return respond(LIST_DATA);
@@ -147,6 +155,22 @@ describe('PluginsPanel（P1 只读盘点）', () => {
     const text = screen.getByTestId('plugin-detail').textContent ?? '';
     expect(text).not.toContain('sk-');
     expect(text).not.toMatch(/"apiKey": "(?!\[redacted\])/);
+  });
+
+  it('P2 启停：开关写盘（乐观锁 hash + disable 端点）并显示「需重启生效」横幅', async () => {
+    render(<PluginsPanel />);
+    await waitFor(() => expect(screen.getByTestId('plugin-row-deepseek')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('plugin-row-deepseek'));
+    await waitFor(() => expect(screen.getByText('禁用')).toBeTruthy());
+    fireEvent.click(screen.getByText('禁用'));
+    await waitFor(() => {
+      const banner = screen.getByTestId('plugin-restart-banner');
+      expect(banner.textContent).toContain('需重启生效');
+      expect(banner.textContent).toContain('octopi serve restart');
+    });
+    const post = fetchCalls.find((c) => c.method === 'POST');
+    expect(post?.url).toContain('/plugins/deepseek/disable');
+    expect(JSON.parse(post?.body ?? '{}')).toEqual({ hash: 'h1' });
   });
 
   it('空列表渲染空态文案', async () => {

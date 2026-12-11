@@ -6,6 +6,25 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.143.1 (2026-12-11)
+
+### feat(webui/plugins): plugin enable/disable write surface (P2, restart-required)
+
+`POST /api/plugins/:id/enable|disable` writes `entries[id].enabled` through the
+config write-back channel (hash optimistic lock). Per the settled decision the
+gate is **two-way**: both directions require an authenticated deployment
+(`plugin_toggle_unauthenticated`, 503) — unlike skills, a plugin disable can
+break provider references and refuse new runs, so it is not a pure stop-bleed.
+Writes are always `applied: 'restart-required'` and deliberately do **not**
+re-anchor the security fingerprint: the drift guard keeps refusing new runs
+until restart + host confirmation (same posture as `resetRuntimeConfig` for
+top-level security fields). UI gets an enable/disable toggle (hidden with an
+explanatory note when allow/block decisions win or the row is a manifest-failure
+path id) and a "saved · restart required" banner naming the restart command.
+Unknown and path ids are refused write-side.
+
+---
+
 ## v0.143.0 (2026-12-11)
 
 ### feat(webui/plugins): plugin management page P1 — read-only inventory in WebUI settings

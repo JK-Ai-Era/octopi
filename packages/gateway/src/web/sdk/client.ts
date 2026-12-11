@@ -135,6 +135,14 @@ export interface PluginAdminDetailEnvelope {
   hash: string;
 }
 
+/** 插件管理面写结果（恒 restart-required：plugins 段是安全字段，不热生效） */
+export interface PluginAdminWriteResultDto {
+  hash: string;
+  applied: 'restart-required';
+  backupPath?: string;
+  warnings?: string[];
+}
+
 /**
  * Git 状态快照 DTO（WebUI Git 页签）。
  * 权威实现：engine `harness/extension/plugin-ecosystem/tools/git-status-snapshot.ts`
@@ -1910,6 +1918,24 @@ export class OctopiClient {
   async getPlugin(id: string): Promise<PluginAdminDetailEnvelope | null> {
     const data = await this.getJson(`/plugins/${encodeURIComponent(id)}`);
     return (data?.data as PluginAdminDetailEnvelope | null | undefined) ?? null;
+  }
+
+  /**
+   * 插件启停写盘（P2）：写 `entries[id].enabled`，恒 restart-required（安全字段不热生效）。
+   * enable / disable 都要求认证部署（无认证 503 `plugin_toggle_unauthenticated`）。
+   *
+   * @param id - 插件 id
+   * @param enabled - 目标启停
+   * @param hash - 配置 hash（乐观锁，取自 getPlugins 的 hash）
+   * @returns 写盘结果（applied: 'restart-required'）
+   */
+  async setPluginEnabled(
+    id: string,
+    enabled: boolean,
+    hash: string,
+  ): Promise<PluginAdminWriteResultDto | null> {
+    const data = await this.postJson(`/plugins/${encodeURIComponent(id)}/${enabled ? 'enable' : 'disable'}`, { hash });
+    return (data?.data as PluginAdminWriteResultDto | null | undefined) ?? null;
   }
 
   /**

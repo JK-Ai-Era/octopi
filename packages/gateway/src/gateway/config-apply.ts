@@ -658,6 +658,49 @@ export class ConfigApplyService {
   }
 
   /**
+   * 插件启停写盘（arch/plugin-management-webui.md §2）：写 `entries[id].enabled`。
+   * `plugins` 段是安全字段（§1.1）——只写盘、不热应用，恒 restart-required；
+   * 重启后安全指纹重锚生效。enable/disable 的认证闸在路由层（拍板 #2，双向）。
+   *
+   * @param id - 插件 id（须为当前盘点已知的非路径 id；manifest 读失败行不可寻址）
+   * @param enabled - 目标启停
+   * @param expectedHash - 乐观锁
+   * @returns 写盘结果（applied: 'restart-required'）
+   * @throws {@link ConfigConflictError} 并发冲突；未知 id / 路径 id 抛错（防错拼写写垃圾条目）
+   */
+  async setPluginEnabled(
+    id: string,
+    enabled: boolean,
+    expectedHash: string,
+  ): Promise<ConfigApplyResult> {
+    if (id.includes('/')) {
+      throw new Error(`plugin "${id}" is a manifest-failure path id; enable/disable needs a real plugin id`);
+    }
+    const view = this.getPluginsView();
+    const row = view.plugins.find((plugin) => plugin.id === id);
+    if (!row) {
+      throw new Error(`plugin "${id}" not found in current discovery`);
+    }
+    const written = await this.deps.configAdmin.write((raw) => {
+      // 单次 write 内完成 entry 合并（并发以 expectedHash 收口；entry 现值同快照读取）
+      const entry = (getJsonPath(raw, ['plugins', 'entries', id]) ?? {}) as Record<string, unknown>;
+      setJsonPath(raw, ['plugins', 'entries', id], { ...entry, enabled });
+    }, expectedHash);
+    this.audit(enabled ? 'plugin.enable' : 'plugin.disable', `${enabled ? '启用' : '禁用'}插件 ${id}（重启生效）`, {
+      hashBefore: expectedHash,
+      hashAfter: written.hash,
+      backupPath: written.backupPath,
+    });
+    return {
+      hash: written.hash,
+      applied: 'restart-required',
+      affectedAgents: [],
+      backupPath: written.backupPath,
+      warnings: written.warnings,
+    };
+  }
+
+  /**
    * 更新 browser.engine（生效边界 = 配置热生效 L1：新 run 生效，在跑 run 用旧配置跑完——
    * 浏览器服务按 run 装配，无需运行时 apply）。
    *

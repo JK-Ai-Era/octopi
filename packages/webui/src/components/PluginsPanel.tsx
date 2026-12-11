@@ -47,6 +47,10 @@ export function PluginsPanel(): JSX.Element {
   const [detailError, setDetailError] = useState<string | null>(null);
   /** 竞态防护：快速切换行时丢弃过期详情回包（m5） */
   const selectedIdRef = useRef<string | null>(null);
+  // P2 写面：启停（写盘恒 restart-required，安全字段不热生效）
+  const [pendingRestart, setPendingRestart] = useState(false);
+  const [writeError, setWriteError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -82,6 +86,29 @@ export function PluginsPanel(): JSX.Element {
       }
     },
     [client, t],
+  );
+
+  /** 启停写盘（P2）：恒 restart-required；成功后刷新并亮横幅 */
+  const toggleEnabled = useCallback(
+    async (envelope: PluginAdminDetailEnvelope) => {
+      setBusy(true);
+      setWriteError(null);
+      try {
+        const result = await client.setPluginEnabled(
+          envelope.detail.id,
+          !envelope.detail.enable.enabled,
+          envelope.hash,
+        );
+        if (result !== null) setPendingRestart(true);
+        await reload();
+        await select(envelope.detail.id);
+      } catch (err) {
+        setWriteError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client, reload, select],
   );
 
   const contributionSummary = (row: PluginAdminRowDto): string => {
@@ -133,6 +160,22 @@ export function PluginsPanel(): JSX.Element {
       )}
       {error !== null && list !== null && list.plugins.length > 0 && (
         <span className="small muted">{t('pluginsPanel.staleNote')}</span>
+      )}
+      {pendingRestart && (
+        <div
+          className="small"
+          data-testid="plugin-restart-banner"
+          style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '6px 10px', borderRadius: 6, background: 'rgba(46, 160, 67, 0.12)' }}
+        >
+          <span>{t('pluginsPanel.restartBanner')}</span>
+          <code>octopi serve restart</code>
+          <button className="btn-ghost small" onClick={() => setPendingRestart(false)}>
+            {t('pluginsPanel.dismiss')}
+          </button>
+        </div>
+      )}
+      {writeError !== null && (
+        <div className="small status-error">{t('pluginsPanel.writeError', { error: writeError })}</div>
       )}
 
       {list !== null && list.issues.length > 0 && (
@@ -193,7 +236,22 @@ export function PluginsPanel(): JSX.Element {
           {detailError !== null && <span className="small status-error">{detailError}</span>}
           {detail !== null && (
             <div style={{ display: 'grid', gap: 12 }}>
-              <h4 style={{ margin: 0 }}>{t('pluginsPanel.detailTitle')}</h4>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <h4 style={{ margin: 0 }}>{t('pluginsPanel.detailTitle')}</h4>
+                {detail.detail.id.includes('/') ? (
+                  <span className="small muted">{t('pluginsPanel.togglePathId')}</span>
+                ) : detail.detail.enable.decidedBy === 'blockList' || detail.detail.enable.decidedBy === 'allowList' ? (
+                  <span className="small muted">{t('pluginsPanel.toggleBlockedByPolicy')}</span>
+                ) : (
+                  <button
+                    className="btn-primary small"
+                    disabled={busy}
+                    onClick={() => void toggleEnabled(detail)}
+                  >
+                    {detail.detail.enable.enabled ? t('pluginsPanel.toggleDisable') : t('pluginsPanel.toggleEnable')}
+                  </button>
+                )}
+              </div>
 
               <section style={{ display: 'grid', gap: 4 }}>
                 <strong className="small">{t('pluginsPanel.sectionBasic')}</strong>

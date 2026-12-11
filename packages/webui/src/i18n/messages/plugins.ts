@@ -24,6 +24,15 @@ export const zh = {
   'pluginsPanel.statusFailed': '失败',
   'pluginsPanel.staleNote': '刷新失败，以上为上次加载的数据',
 
+  // P2 写面（启停；写盘恒 restart-required）
+  'pluginsPanel.toggleEnable': '启用',
+  'pluginsPanel.toggleDisable': '禁用',
+  'pluginsPanel.toggleBlockedByPolicy': 'allow/block 清单判定优先，entries 启停不生效',
+  'pluginsPanel.togglePathId': 'manifest 读失败行不可启停',
+  'pluginsPanel.restartBanner': '已保存 · 需重启生效（安全字段不热生效；重启前配置漂移守卫会拒绝新 run）',
+  'pluginsPanel.dismiss': '知道了',
+  'pluginsPanel.writeError': '保存失败：{error}',
+
   // 启停判定来源（decidedBy，判定单源在 engine resolvePluginEnableState）
   'pluginsPanel.decidedByBlockList': '被 blockList 拦截',
   'pluginsPanel.decidedByAllowList': '不在 allowList',
@@ -90,6 +99,16 @@ export const en: Record<keyof typeof zh, string> = {
   'pluginsPanel.statusDisabled': 'Disabled',
   'pluginsPanel.statusFailed': 'Failed',
   'pluginsPanel.staleNote': 'Refresh failed — showing the previously loaded list',
+
+  // P2 write surface (enable/disable; writes are always restart-required)
+  'pluginsPanel.toggleEnable': 'Enable',
+  'pluginsPanel.toggleDisable': 'Disable',
+  'pluginsPanel.toggleBlockedByPolicy': 'allow/block list decision wins — entries toggle has no effect',
+  'pluginsPanel.togglePathId': 'manifest-failure rows cannot be toggled',
+  'pluginsPanel.restartBanner':
+    'Saved · takes effect after restart (security field, never hot-applied; the drift guard refuses new runs until restart)',
+  'pluginsPanel.dismiss': 'Got it',
+  'pluginsPanel.writeError': 'Save failed: {error}',
 
   // Enable decision source
   'pluginsPanel.decidedByBlockList': 'blocked by blockList',
