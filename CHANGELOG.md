@@ -6,6 +6,27 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.144.1 (2026-12-12)
+
+### feat(run): narrow agent builds to what the run needs (B2 decision)
+
+`buildFromConfig` / `buildFromConfigFile` gain `onlyAgents`, and `octopi run`
+passes its target agent — a broken binding on an unrelated agent no longer
+takes the run down (the batch fail-fast was killing `octopi run --agent X`
+because *another* agent's adapter plugin was unavailable). Delegation targets
+are lazily mounted on demand via the same `ensureAgent` get-or-mount semantics
+the run-serve child already uses: a broken delegate target fails only that
+delegation (`build_failed` attribution), and `listConfiguredAgents` keeps
+`available_targets` honest (unbuilt-but-declarable targets listed; the
+delegation elevation pre-check's `effectPolicyMode` derives through the shared
+`mergeEffectPolicy` source, never hand-copied). Full-batch builds without
+`onlyAgents` intentionally stay fail-fast.
+
+docs/plugin-system.md(.zh) scope note updated in both languages; the v0.144.0
+"open product decision" note is resolved.
+
+---
+
 ## v0.144.0 (2026-12-12)
 
 ### feat(plugin): unavailable adapter plugins — skip, attribute, warn

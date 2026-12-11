@@ -123,10 +123,8 @@ describe('模型绑定归因（use 时报真实原因）', () => {
     expect(message).not.toContain('adaptation plugin');
   });
 
-  it('批量构建已知边界（评审 B2）：一坏绑定整包 fail-fast，但错误归因到适配插件', async () => {
-    // buildFromConfig 是批量 API（全部 agent 构建即全部可用）——单 agent 坏绑定仍让整包
-    // 失败，但报错点名适配插件（不再误导）。爆炸半径收口的范围 = run boot / daemon /
-    // reload 三个构造点；批量 API 是否收窄为「只构所需 agent」待拍板（设计文档已注记）。
+  it('批量构建全量语义保留：无 onlyAgents 时一坏绑定整包 fail-fast（归因到适配插件）', async () => {
+    // 全量构建维持整包 fail-fast（有意选择）；调用方要收窄就用 onlyAgents（下一用例）
     const err = await buildFromConfig(
       {
         models: { providers: { dp: pluginCfg('deepseek'), good: builtinCfg } },
@@ -143,6 +141,22 @@ describe('模型绑定归因（use 时报真实原因）', () => {
     const message = err instanceof Error ? err.message : String(err);
     expect(message).toContain('adaptation plugin "deepseek" is not registered');
     expect(message).not.toContain('unknown provider');
+  });
+
+  it('B2 拍板「只构所需 agent」：onlyAgents 收窄后坏绑定的无关 agent 不拖垮目标', async () => {
+    // CLI `octopi run --agent X` 即走此路径（buildFromConfigFile 转发 onlyAgents）；
+    // 委派目标经 ensureAgent 惰性挂载按需补建（挂载失败收口 build_failed，只砸那一次委派）
+    const agents = await buildFromConfig(
+      {
+        models: { providers: { dp: pluginCfg('deepseek'), good: builtinCfg } },
+        agents: [
+          { id: 'healthy', model: { provider: 'good', model: 'm' } },
+          { id: 'broken', model: { provider: 'dp', model: 'm' } },
+        ],
+      } as never,
+      { delegation: false, resolvePluginProvider: () => undefined, onlyAgents: ['healthy'] },
+    );
+    expect(Array.from(agents.keys())).toEqual(['healthy']);
   });
 });
 

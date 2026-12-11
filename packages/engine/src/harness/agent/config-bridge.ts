@@ -24,13 +24,16 @@ import {
   wireObservability,
   type PluginProviderUnavailableError,
 } from '../../config.js';
+import {
+  mergeEffectPolicy,
+  type EffectPolicyConfig,
+} from '../extension/execution-environment/effect-policy.js';
 import { SubsystemLoader } from '../collaboration/autonomous-subsystem/loader.js';
 import type { SubsystemSpec } from '../collaboration/autonomous-subsystem/types.js';
 import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
 import type { ModelProvider } from '@octopi-agent/core/interfaces/model-provider.js';
 import { AgentBuilder } from './builder.js';
-import { mergeEffectPolicy } from '../extension/execution-environment/effect-policy.js';
 import type { SessionAwareRunner } from '../run/runner.js';
 import {
   resolveSecurityConfig,
@@ -199,39 +202,44 @@ export async function buildFromConfig(
   // 2. 加载子系统（三级搜索路径）
   const subsystemSpecs = await resolveSubsystemSpecs();
 
-  // 3. 为每个 agent 构建
+  // 3. 为每个 agent 构建（onlyAgents 收窄 = B2 拍板「只构所需 agent」：坏绑定的无关
+  //    agent 不再拖垮目标 run；委派目标经 ensureAgent 惰性挂载按需补建）
   const agents = new Map<string, BuiltAgent>();
+  // shared 供构建循环与委派惰性挂载钩子共用（同一构建语义，勿复制）
+  const shared = {
+    providers,
+    skippedProviders,
+    securityConfig,
+    budgetConfig,
+    runGuardConfig,
+    contextEngineConfig,
+    contextAssemblerConfig,
+    constitutionConfig,
+    memoryConfig: config.memory,
+    cognitionConfig: config.cognition,
+    wisdomConfig: config.wisdom,
+    flatModels,
+    levelMap: config.levelMap,
+    modelsConfig: config.models,
+    subsystemSpecs,
+    subsystemAuditDir: config.subsystems?.auditDir,
+    subsystemAllowlist: config.subsystems?.allowlist,
+    subsystemDenylist: config.subsystems?.denylist,
+    toolIsolation: config.toolIsolation,
+    effectPolicy: config.effectPolicy,
+    sessionIdleExpiryMs: config.session?.idleExpiryMs,
+    modelCallConfig: config.modelCall,
+    concurrencyConfig: config.concurrency,
+    observabilityConfig: config.observability,
+    runnerConfig: options?.runnerConfig,
+    store: options?.store,
+  };
+  const onlySet = options?.onlyAgents === undefined ? undefined : new Set(options.onlyAgents);
 
   for (const agentConfig of config.agents) {
+    if (onlySet !== undefined && !onlySet.has(agentConfig.id)) continue;
     try {
-      const built = await buildAgent(agentConfig, {
-        providers,
-        skippedProviders,
-        securityConfig,
-        budgetConfig,
-        runGuardConfig,
-        contextEngineConfig,
-        contextAssemblerConfig,
-        constitutionConfig,
-        memoryConfig: config.memory,
-        cognitionConfig: config.cognition,
-        wisdomConfig: config.wisdom,
-        flatModels,
-        levelMap: config.levelMap,
-        modelsConfig: config.models,
-        subsystemSpecs,
-        subsystemAuditDir: config.subsystems?.auditDir,
-        subsystemAllowlist: config.subsystems?.allowlist,
-        subsystemDenylist: config.subsystems?.denylist,
-        toolIsolation: config.toolIsolation,
-        effectPolicy: config.effectPolicy,
-        sessionIdleExpiryMs: config.session?.idleExpiryMs,
-        modelCallConfig: config.modelCall,
-        concurrencyConfig: config.concurrency,
-        observabilityConfig: config.observability,
-        runnerConfig: options?.runnerConfig,
-        store: options?.store,
-      });
+      const built = await buildAgent(agentConfig, shared);
       agents.set(agentConfig.id, built);
     } catch (err) {
       console.error(`[ConfigBridge] Failed to build agent "${agentConfig.id}":`, err);
@@ -243,22 +251,64 @@ export async function buildFromConfig(
   //    只有存在 agent 声明 delegation 策略时才接线；接线失败不阻断 agent 构建。
   if (options?.delegation !== false) {
     try {
-      wireDelegation(
-        config.agents.map((agentConfig) => {
-          const built = agents.get(agentConfig.id)!;
-          return {
-            agentId: agentConfig.id,
-            agent: built.agent,
-            runner: built.runner,
-            store: built.store,
-            traits: agentConfig.traits,
-            delegation: agentConfig.delegation as never,
-            registerTools: built.registerTools,
-          };
-        }),
+      // 惰性挂载钩子（get-or-mount，与 run-serve-child 同语义）：onlyAgents 收窄后
+      // 委派到未构建目标时按需构建并 attach；构建失败收口 false（service 判
+      // build_failed，绝不派给跑不起来的目标）——坏目标只砸那一次委派
+      let delegationRuntime: import('../collaboration/delegation/wiring.js').DelegationRuntime | undefined;
+      const ensureAgent = async (agentId: string): Promise<boolean> => {
+        const agentConfig = config.agents.find((a) => a.id === agentId);
+        if (!agentConfig) return false;
+        if (!agents.has(agentId)) {
+          try {
+            agents.set(agentId, await buildAgent(agentConfig, shared));
+          } catch (err) {
+            console.warn(`[ConfigBridge] lazy build for delegation target "${agentId}" failed:`, err);
+            return false;
+          }
+        }
+        const built = agents.get(agentId)!;
+        delegationRuntime?.attach({
+          agentId,
+          agent: built.agent,
+          runner: built.runner,
+          store: built.store,
+          traits: agentConfig.traits,
+          delegation: agentConfig.delegation as never,
+          registerTools: built.registerTools,
+        });
+        return delegationRuntime?.attached.includes(agentId) ?? false;
+      };
+      delegationRuntime = wireDelegation(
+        config.agents
+          .filter((agentConfig) => agents.has(agentConfig.id))
+          .map((agentConfig) => {
+            const built = agents.get(agentConfig.id)!;
+            return {
+              agentId: agentConfig.id,
+              agent: built.agent,
+              runner: built.runner,
+              store: built.store,
+              traits: agentConfig.traits,
+              delegation: agentConfig.delegation as never,
+              registerTools: built.registerTools,
+            };
+          }),
         {
           events: options?.events,
           maxActiveDelegationsPerSession: config.delegation?.maxActiveDelegationsPerSession,
+          ensureAgent,
+          // 配置声明面（「配置了就能派」）：available_targets 不因 onlyAgents 收窄缺人；
+          // effectPolicyMode 与 attach 同源推导（mergeEffectPolicy 单源，勿手抄合并）
+          listConfiguredAgents: () =>
+            config.agents.map((agentConfig) => ({
+              id: agentConfig.id,
+              traits: agentConfig.traits ?? [],
+              ...(agentConfig.delegation === undefined ? {} : { delegation: agentConfig.delegation as never }),
+              effectPolicyMode:
+                mergeEffectPolicy(config.effectPolicy as EffectPolicyConfig | undefined, agentConfig.effectPolicy, {
+                  agentStandalone: false,
+                })?.mode ?? 'workspace',
+            })),
         },
       );
     } catch (err) {
@@ -432,6 +482,12 @@ export interface BuildFromConfigOptions {
    * 委派编排开关。缺省 = 只要有 agent 声明 `delegation` 策略就接线。
    */
   delegation?: boolean;
+  /**
+   * 构建收窄（B2 拍板「只构所需 agent」）：仅构建列出的 agent；坏绑定的无关
+   * agent 不再拖垮目标 run。委派目标经 `ensureAgent` 惰性挂载按需补建——
+   * 缺省（undefined）= 全量构建（既有语义不变）。
+   */
+  onlyAgents?: readonly string[];
   /**
    * 宿主注入的 Runner 附加配置（浅合并进每个 agent）。
    * ops P2：`securityIntegrity`（安全配置漂移守卫）与 `opsAuditPath` 走此通道。

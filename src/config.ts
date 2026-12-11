@@ -166,6 +166,8 @@ export async function buildFromConfigFile(
   options?: {
     config?: ReturnType<typeof loadConfig>;
     store?: import('@octopi-agent/engine/harness/agent/config-bridge.js').BridgeSessionStore;
+    /** 构建收窄（B2 拍板）：仅构建列出的 agent；缺省全量 */
+    onlyAgents?: readonly string[];
   },
 ): Promise<Map<string, import('@octopi-agent/engine/harness/agent/config-bridge.js').BuiltAgent>> {
   const { buildFromConfig } = await import('@octopi-agent/engine/harness/agent/config-bridge.js');
@@ -190,6 +192,8 @@ export async function buildFromConfigFile(
     ...(await resolvePluginProviderOption(config)),
     // 宿主会话持久面透传（不代选：缺省仍是 InMemory，README 契约不变）
     ...(options?.store ? { store: options.store } : {}),
+    // 构建收窄透传（B2 拍板「只构所需 agent」）
+    ...(options?.onlyAgents === undefined ? {} : { onlyAgents: options.onlyAgents }),
   });
 }
 

@@ -117,8 +117,15 @@ export async function runCommand(args: CliArgs): Promise<number> {
   let agents: Awaited<ReturnType<typeof buildFromConfigFile>>;
   try {
     config = loadConfig(configPath);
+    // 构建收窄（B2 拍板「只构所需 agent」）：坏绑定的无关 agent 不再拖垮本 run；
+    // 委派目标经 ensureAgent 惰性挂载按需补建
+    const targetAgentId = args.agent ?? config.agents[0]?.id;
     // 透传已解析配置（单次解析）：避免重复告警 + 两次解析间文件改写导致的双配置
-    agents = await buildFromConfigFile(configPath, { config, store: sessionStore });
+    agents = await buildFromConfigFile(configPath, {
+      config,
+      store: sessionStore,
+      ...(targetAgentId === undefined ? {} : { onlyAgents: [targetAgentId] }),
+    });
   } catch (err) {
     // 配置/构建失败 = SETUP（退出码 1）：loadConfig 会给出带路径的 fail-loud 信息
     console.error(err instanceof Error ? err.message : String(err));

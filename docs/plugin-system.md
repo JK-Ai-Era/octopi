@@ -293,10 +293,13 @@ What you see when this happens:
   the same signal.
 
 Scope note: the skip semantics cover the run-serve boot, the Gateway daemon
-registration loop, and provider hot-reload. The batch build API
-(`buildFromConfig` / `buildFromConfigFile`) intentionally stays fail-fast for
-the whole batch — a broken agent binding still fails the build (with the
-attributed error).
+registration loop, and provider hot-reload. For the batch build API
+(`buildFromConfig` / `buildFromConfigFile`), pass `onlyAgents` to build only the
+agents a run needs — `octopi run` does exactly this, so a broken binding on an
+unrelated agent can no longer take the run down; delegation targets are lazily
+mounted on demand (a broken delegate target fails only that delegation, with a
+`build_failed` attribution). Full-batch builds without `onlyAgents` stay
+fail-fast by choice.
 
 ## Channel contributions (P5b)
 

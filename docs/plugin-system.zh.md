@@ -255,7 +255,7 @@ api.registerProvider('acme-llm-gateway', (context) => {
 - **模型设置页**在「适配插件」字段旁显示警告（已禁用 / 加载失败 / 未安装）与同样的恢复指引。
 - **`GET /health`** 透出 `providerPluginIssues`，无 UI 的部署同样能看到该信号。
 
-范围注记：跳过语义覆盖 run 子进程启动、Gateway 守护进程注册循环与 provider 热重建三个构造点。批量构建 API（`buildFromConfig` / `buildFromConfigFile`）**有意保持整包 fail-fast**——坏绑定仍让批量构建失败（但报错已归因）。
+范围注记：跳过语义覆盖 run 子进程启动、Gateway 守护进程注册循环与 provider 热重建三个构造点。批量构建 API（`buildFromConfig` / `buildFromConfigFile`）传 `onlyAgents` 即可只构所需 agent——`octopi run` 正是如此，无关 agent 的坏绑定不再拖垮本 run；委派目标按需惰性挂载（坏的委派目标只砸那一次委派，带 `build_failed` 归因）。不传 `onlyAgents` 的全量构建**有意**保持整包 fail-fast。
 
 ## Channel 贡献（P5b）
 
