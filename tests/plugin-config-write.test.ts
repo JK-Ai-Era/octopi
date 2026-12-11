@@ -9,7 +9,7 @@ import { ConfigApplyService } from '../packages/gateway/src/gateway/config-apply
 import type { ConfigAuditEntry } from '../packages/gateway/src/gateway/config-apply.js';
 import type { ConfigAdminPort } from '@octopi-agent/engine/config-admin/port.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
-import type { LoadedPlugin } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/loader.js';
+import type { LoadedPlugin, PluginDiagnostic } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/loader.js';
 import type { PluginManifest } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 
 function manifest(input: Partial<PluginManifest> & Pick<PluginManifest, 'id'>): PluginManifest {
@@ -57,11 +57,15 @@ function stubAdmin(raw: Record<string, unknown>): ConfigAdminPort {
   } as unknown as ConfigAdminPort;
 }
 
-function makeService(raw: Record<string, unknown>, audits: ConfigAuditEntry[]): ConfigApplyService {
+function makeService(
+  raw: Record<string, unknown>,
+  audits: ConfigAuditEntry[],
+  opts: { manifest?: PluginManifest; diagnostics?: PluginDiagnostic[] } = {},
+): ConfigApplyService {
   const gateway = {
     getPluginManager: () => ({
-      getAllPlugins: () => [loaded(manifest({ id: 'deepseek' }))],
-      getDiagnostics: () => [],
+      getAllPlugins: () => [loaded(opts.manifest ?? manifest({ id: 'deepseek' }))],
+      getDiagnostics: () => opts.diagnostics ?? [],
     }),
   };
   return new ConfigApplyService({
@@ -108,5 +112,82 @@ describe('setPluginEnabled（写盘恒 restart-required）', () => {
     const audits: ConfigAuditEntry[] = [];
     await makeService(raw, audits).setPluginEnabled('deepseek', false, 'h1');
     expect(audits.map((entry) => entry.action)).toEqual(['plugin.disable']);
+  });
+});
+
+describe('setPluginConfig（合并语义写盘，P2b）', () => {
+  it('patch 逐键 upsert + unset 显式删键；enabled/hooks 结构保留', async () => {
+    const raw: Record<string, unknown> = {
+      plugins: {
+        entries: {
+          deepseek: { enabled: true, config: { a: 1, b: 'x', c: true }, hooks: { timeoutMs: 5000 } },
+        },
+      },
+    };
+    const result = await makeService(raw, []).setPluginConfig(
+      'deepseek',
+      { b: 'y', d: 2 },
+      ['c'],
+      'h1',
+    );
+    expect(result).toMatchObject({ applied: 'restart-required', hash: 'h2' });
+    expect((raw.plugins as Record<string, unknown>).entries).toEqual({
+      deepseek: { enabled: true, config: { a: 1, b: 'y', d: 2 }, hooks: { timeoutMs: 5000 } },
+    });
+  });
+
+  it("B1 延伸：'[redacted]' 占位值拒收（防 UI 脱敏占位落盘覆盖真 secret）", async () => {
+    const service = makeService({}, []);
+    await expect(service.setPluginConfig('deepseek', { token: '[redacted]' }, [], 'h1')).rejects.toThrow(
+      /redacted/,
+    );
+    // 深扫：嵌套对象里的占位同样拒收
+    await expect(
+      service.setPluginConfig('deepseek', { nested: { t: '[redacted]' } }, [], 'h1'),
+    ).rejects.toThrow(/redacted/);
+  });
+
+  it('同键 patch+unset 冲突显式报错（不静默裁决）', async () => {
+    await expect(
+      makeService({}, []).setPluginConfig('deepseek', { a: 1 }, ['a'], 'h1'),
+    ).rejects.toThrow(/both patched and unset/);
+  });
+
+  it('manifest configSchema 校验失败拒写（Ajv 错误透传）', async () => {
+    const strict = manifest({
+      id: 'deepseek',
+      configSchema: { type: 'object', properties: { port: { type: 'number' } } },
+    });
+    await expect(
+      makeService({}, [], { manifest: strict }).setPluginConfig('deepseek', { port: 'abc' }, [], 'h1'),
+    ).rejects.toThrow(/config validation failed/);
+  });
+
+  it('manifest 不可读（禁用行 + 盘上无 manifest）拒绝写（fail-closed，不盲写）', async () => {
+    const broken: PluginDiagnostic = {
+      id: 'broken',
+      status: 'failed',
+      stage: 'manifest',
+      reason: 'bad manifest',
+      path: '/nonexistent/plugin-dir',
+    };
+    const service = makeService({}, [], {
+      manifest: undefined,
+      diagnostics: [broken],
+    });
+    await expect(service.setPluginConfig('broken', { a: 1 }, [], 'h1')).rejects.toThrow(
+      /unreadable|not found/,
+    );
+  });
+
+  it('不重锚：审计只记 plugin.config.update', async () => {
+    const audits: ConfigAuditEntry[] = [];
+    await makeService({ plugins: { entries: { deepseek: { config: { a: 1 } } } } }, audits).setPluginConfig(
+      'deepseek',
+      { a: 2 },
+      [],
+      'h1',
+    );
+    expect(audits.map((entry) => entry.action)).toEqual(['plugin.config.update']);
   });
 });

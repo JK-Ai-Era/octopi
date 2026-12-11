@@ -50,12 +50,17 @@ async function call(
 function makeRouter(opts: {
   identity?: string;
   calls: Array<{ id: string; enabled: boolean; hash: string }>;
+  configCalls?: Array<{ id: string; patch: Record<string, unknown>; unset: string[]; hash: string }>;
 }): WebApiRouter {
   const stubApply = {
     getPluginsView: () => ({ plugins: [], issues: [], hash: 'h1' }),
     getPluginDetail: () => undefined,
     setPluginEnabled: (id: string, enabled: boolean, hash: string) => {
       opts.calls.push({ id, enabled, hash });
+      return Promise.resolve({ hash: 'h2', applied: 'restart-required', affectedAgents: [], warnings: [] });
+    },
+    setPluginConfig: (id: string, patch: Record<string, unknown>, unset: string[], hash: string) => {
+      opts.configCalls?.push({ id, patch, unset, hash });
       return Promise.resolve({ hash: 'h2', applied: 'restart-required', affectedAgents: [], warnings: [] });
     },
   };
@@ -113,5 +118,50 @@ describe('POST /plugins/:id/(enable|disable)', () => {
     });
     expect(r.status).toBe(200);
     expect(calls).toEqual([{ id: '/Users/jk/plugins/broken', enabled: true, hash: 'h1' }]);
+  });
+});
+
+describe('PATCH /plugins/:id/config（P2b 合并语义）', () => {
+  it('双向认证闸：无认证 503，闸前置不触达写路径', async () => {
+    const calls: Array<{ id: string; enabled: boolean; hash: string }> = [];
+    const configCalls: Array<{ id: string; patch: Record<string, unknown>; unset: string[]; hash: string }> = [];
+    const router = makeRouter({ calls, configCalls });
+    const r = await call(router, {
+      method: 'PATCH',
+      url: '/api/v1/plugins/acme/config',
+      body: { hash: 'h1', config: { a: 1 } },
+    });
+    expect(r.status).toBe(503);
+    expect(r.body?.error).toContain('plugin_config_unauthenticated');
+    expect(configCalls).toEqual([]);
+  });
+
+  it('认证部署：hash 必填；config/unset 形状校验；分发 setPluginConfig 返回 restart-required', async () => {
+    const calls: Array<{ id: string; enabled: boolean; hash: string }> = [];
+    const configCalls: Array<{ id: string; patch: Record<string, unknown>; unset: string[]; hash: string }> = [];
+    const router = makeRouter({ identity: 'key-holder', calls, configCalls });
+
+    const noHash = await call(router, {
+      method: 'PATCH',
+      url: '/api/v1/plugins/acme/config',
+      body: { config: { a: 1 } },
+    });
+    expect(noHash.status).toBe(400);
+
+    const badConfig = await call(router, {
+      method: 'PATCH',
+      url: '/api/v1/plugins/acme/config',
+      body: { hash: 'h1', config: [1, 2] },
+    });
+    expect(badConfig.status).toBe(400);
+
+    const ok = await call(router, {
+      method: 'PATCH',
+      url: '/api/v1/plugins/acme/config',
+      body: { hash: 'h1', config: { a: 1 }, unset: ['b'] },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body?.data).toMatchObject({ applied: 'restart-required' });
+    expect(configCalls).toEqual([{ id: 'acme', patch: { a: 1 }, unset: ['b'], hash: 'h1' }]);
   });
 });

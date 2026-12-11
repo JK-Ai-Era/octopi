@@ -352,6 +352,64 @@ export class WebApiRouter {
         }
         return this.json(res, 200, { ok: true, data: apply.getPluginsView() });
       }
+      // ── 插件业务配置写（P2b；合并语义：逐键 upsert + unset 删键）──
+      const pluginConfigMatch = relativePath.match(/^\/plugins\/(.+)\/config$/);
+      if (pluginConfigMatch && method === 'PATCH') {
+        // 与启停同闸（拍板 #2 精神：插件写面一律认证）：配置含密钥面，写盘即安全字段变更
+        if (!this.approverIdentity) {
+          return this.json(res, 503, {
+            ok: false,
+            error:
+              'plugin_config_unauthenticated: editing plugin config requires an authenticated deployment (apiKey)',
+          });
+        }
+        const apply = this.configApply;
+        if (!apply) {
+          return this.json(res, 503, {
+            ok: false,
+            error: 'plugin_admin_unavailable: config service is not wired',
+          });
+        }
+        const body = ((await this.readBody(req)) ?? {}) as {
+          hash?: unknown;
+          config?: unknown;
+          unset?: unknown;
+        };
+        if (typeof body.hash !== 'string' || body.hash.length === 0) {
+          return this.json(res, 400, { ok: false, error: 'hash is required (optimistic lock)' });
+        }
+        if (body.config !== undefined && (typeof body.config !== 'object' || body.config === null || Array.isArray(body.config))) {
+          return this.json(res, 400, { ok: false, error: 'config must be an object' });
+        }
+        const unset = body.unset ?? [];
+        if (!Array.isArray(unset) || unset.some((key) => typeof key !== 'string')) {
+          return this.json(res, 400, { ok: false, error: 'unset must be an array of key strings' });
+        }
+        try {
+          return this.json(res, 200, {
+            ok: true,
+            data: await apply.setPluginConfig(
+              pluginConfigMatch[1]!,
+              (body.config ?? {}) as Record<string, unknown>,
+              unset as string[],
+              body.hash,
+            ),
+          });
+        } catch (err) {
+          if (err instanceof ConfigConflictError) {
+            return this.json(res, 409, {
+              ok: false,
+              error: err.message,
+              data: { currentHash: err.currentHash },
+            });
+          }
+          return this.json(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
       // ── 插件启停写（P2；arch/plugin-management-webui.md §2）──
       // 贪婪 (.+) 让路径 id（含 `/`）也能命中；服务端对路径 id 显式拒绝
       const pluginToggleMatch = relativePath.match(/^\/plugins\/(.+)\/(enable|disable)$/);

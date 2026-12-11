@@ -6,6 +6,24 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.143.2 (2026-12-12)
+
+### feat(webui/plugins): plugin business-config write (P2b, merge semantics)
+
+`PATCH /api/plugins/:id/config` edits `entries[id].config` with explicit merge
+semantics: per-key upsert plus `unset: string[]` for removals, so redacted
+secret keys never need to round-trip ("leave empty to keep" in the UI). The
+masking placeholder `'[redacted]'` is rejected write-side (deep scan) so a
+masked echo can never overwrite a real secret. Merged results are validated
+against the manifest `configSchema` (`validatePluginConfig`); when the manifest
+is unreadable the write is refused outright — never blind-write unvalidatable
+config. Same two-way auth gate (`plugin_config_unauthenticated`), same hash
+optimistic lock, same restart-required / no-re-anchor posture as P2a. UI gets a
+per-key config editor (password inputs for secret keys, explicit remove, JSON
+value parsing with string fallback).
+
+---
+
 ## v0.143.1 (2026-12-11)
 
 ### feat(webui/plugins): plugin enable/disable write surface (P2, restart-required)

@@ -276,6 +276,28 @@ export function readPluginManifestFromDisk(pluginDir: string): PluginManifest | 
 }
 
 /**
+ * 脱敏占位值（secretOptions 命中键的回显形态）。**永不落盘**：写路径必须拒收含
+ * 此值的 patch（{@link containsRedactedPlaceholder}），否则一次表单保存就会用
+ * 占位符覆盖真 secret。
+ */
+export const REDACTED_PLACEHOLDER = '[redacted]';
+
+/**
+ * 深扫任意值是否含 {@link REDACTED_PLACEHOLDER} 字符串（写路径防占位落盘）。
+ *
+ * @param value - 任意 JSON 值（patch / config 片段）
+ * @returns 是否含脱敏占位
+ */
+export function containsRedactedPlaceholder(value: unknown): boolean {
+  if (typeof value === 'string') return value === REDACTED_PLACEHOLDER;
+  if (Array.isArray(value)) return value.some(containsRedactedPlaceholder);
+  if (value !== null && typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some(containsRedactedPlaceholder);
+  }
+  return false;
+}
+
+/**
  * secretOptions 标记键的值脱敏（只写不回显；无值键保留 undefined 原样）。
  *
  * @param config - entries[id].config 现值
@@ -289,7 +311,7 @@ export function redactSecrets(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(config)) {
-    out[key] = (secretOptions === null || secretOptions.includes(key)) && value !== undefined ? '[redacted]' : value;
+    out[key] = (secretOptions === null || secretOptions.includes(key)) && value !== undefined ? REDACTED_PLACEHOLDER : value;
   }
   return out;
 }

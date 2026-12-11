@@ -51,6 +51,12 @@ export function PluginsPanel(): JSX.Element {
   const [pendingRestart, setPendingRestart] = useState(false);
   const [writeError, setWriteError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // P2b 配置编辑（合并语义草稿）：密钥键留空 = 保持现值；删除键显式进 unset
+  const [configEditing, setConfigEditing] = useState(false);
+  const [configDraft, setConfigDraft] = useState<Record<string, string>>({});
+  const [configRemoved, setConfigRemoved] = useState<string[]>([]);
+  const [newConfigKey, setNewConfigKey] = useState('');
+  const [newConfigValue, setNewConfigValue] = useState('');
 
   const reload = useCallback(async () => {
     try {
@@ -72,6 +78,7 @@ export function PluginsPanel(): JSX.Element {
       setSelectedId(id);
       setDetail(null);
       setDetailError(null);
+      setConfigEditing(false);
       try {
         const data = await client.getPlugin(id);
         if (selectedIdRef.current !== id) return; // 过期回包，丢弃
@@ -109,6 +116,80 @@ export function PluginsPanel(): JSX.Element {
       }
     },
     [client, reload, select],
+  );
+
+  // ── P2b 配置编辑（合并语义）──
+  const isSecretKey = (envelope: PluginAdminDetailEnvelope, key: string): boolean =>
+    envelope.detail.secretOptions === null || envelope.detail.secretOptions.includes(key);
+  /** manifest 不可读（secretOptions=null）或路径 id：服务端拒绝配置写，不给编辑入口 */
+  const canEditConfig = (envelope: PluginAdminDetailEnvelope): boolean =>
+    !envelope.detail.id.includes('/') && envelope.detail.secretOptions !== null;
+
+  const startConfigEdit = (envelope: PluginAdminDetailEnvelope): void => {
+    const draft: Record<string, string> = {};
+    for (const [key, value] of Object.entries(envelope.detail.entryConfig.values)) {
+      // 密钥键不回显现值：草稿留空 = 保存时保持
+      draft[key] = isSecretKey(envelope, key) ? '' : JSON.stringify(value);
+    }
+    setConfigDraft(draft);
+    setConfigRemoved([]);
+    setNewConfigKey('');
+    setNewConfigValue('');
+    setConfigEditing(true);
+  };
+
+  const markConfigRemoved = (key: string): void => {
+    setConfigRemoved((prev) => [...prev, key]);
+    setConfigDraft((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  /** 值按 JSON 解析（如 "cn"、5000、true），解析失败按原字符串保存 */
+  const parseJsonValue = (text: string): unknown => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+
+  /** 保存配置（PATCH 合并语义）：只传改动键；密钥留空不进 patch；删除显式进 unset */
+  const saveConfig = useCallback(
+    async (envelope: PluginAdminDetailEnvelope) => {
+      setBusy(true);
+      setWriteError(null);
+      try {
+        const patch: Record<string, unknown> = {};
+        const original = envelope.detail.entryConfig.values;
+        for (const [key, text] of Object.entries(configDraft)) {
+          if (configRemoved.includes(key)) continue;
+          if (isSecretKey(envelope, key) && text.trim() === '') continue;
+          if (!isSecretKey(envelope, key) && text === JSON.stringify(original[key])) continue;
+          patch[key] = parseJsonValue(text);
+        }
+        const addedKey = newConfigKey.trim();
+        if (addedKey.length > 0) {
+          patch[addedKey] = parseJsonValue(newConfigValue);
+        }
+        const result = await client.setPluginConfig(envelope.detail.id, {
+          config: patch,
+          unset: configRemoved,
+          hash: envelope.hash,
+        });
+        if (result !== null) setPendingRestart(true);
+        setConfigEditing(false);
+        await reload();
+        await select(envelope.detail.id);
+      } catch (err) {
+        setWriteError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client, configDraft, configRemoved, newConfigKey, newConfigValue, reload, select],
   );
 
   const contributionSummary = (row: PluginAdminRowDto): string => {
@@ -308,16 +389,71 @@ export function PluginsPanel(): JSX.Element {
               </section>
 
               <section style={{ display: 'grid', gap: 4 }}>
-                <strong className="small">{t('pluginsPanel.sectionConfig')}</strong>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <strong className="small">{t('pluginsPanel.sectionConfig')}</strong>
+                  {!configEditing && canEditConfig(detail) && (
+                    <button className="btn-ghost small" onClick={() => startConfigEdit(detail)}>
+                      {t('pluginsPanel.configEdit')}
+                    </button>
+                  )}
+                </div>
                 <div className="small">
                   {t('pluginsPanel.configKey')}: <code>{detail.detail.entryConfig.key ?? '—'}</code>
                 </div>
-                {detail.detail.entryConfig.key === undefined ? (
-                  <span className="small muted">{t('pluginsPanel.configNotSet')}</span>
+                {!configEditing ? (
+                  detail.detail.entryConfig.key === undefined ? (
+                    <span className="small muted">{t('pluginsPanel.configNotSet')}</span>
+                  ) : (
+                    <pre className="small" style={{ margin: 0, overflow: 'auto' }}>
+                      {JSON.stringify(detail.detail.entryConfig.values, null, 2)}
+                    </pre>
+                  )
                 ) : (
-                  <pre className="small" style={{ margin: 0, overflow: 'auto' }}>
-                    {JSON.stringify(detail.detail.entryConfig.values, null, 2)}
-                  </pre>
+                  <div data-testid="plugin-config-editor" style={{ display: 'grid', gap: 6 }}>
+                    {Object.keys(configDraft).map((key) => (
+                      <div key={key} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <code className="small" style={{ minWidth: 80 }}>
+                          {key}
+                        </code>
+                        <input
+                          className="small"
+                          type={isSecretKey(detail, key) ? 'password' : 'text'}
+                          style={{ flex: 1 }}
+                          value={configDraft[key] ?? ''}
+                          placeholder={isSecretKey(detail, key) ? t('pluginsPanel.secretKeepPlaceholder') : undefined}
+                          onChange={(event) => setConfigDraft({ ...configDraft, [key]: event.target.value })}
+                        />
+                        <button className="btn-ghost small" onClick={() => markConfigRemoved(key)}>
+                          {t('pluginsPanel.configRemoveKey')}
+                        </button>
+                      </div>
+                    ))}
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <input
+                        className="small"
+                        style={{ minWidth: 80 }}
+                        value={newConfigKey}
+                        placeholder={t('pluginsPanel.configNewKey')}
+                        onChange={(event) => setNewConfigKey(event.target.value)}
+                      />
+                      <input
+                        className="small"
+                        style={{ flex: 1 }}
+                        value={newConfigValue}
+                        placeholder={t('pluginsPanel.configNewValue')}
+                        onChange={(event) => setNewConfigValue(event.target.value)}
+                      />
+                    </div>
+                    <span className="small muted">{t('pluginsPanel.configEditHint')}</span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button className="btn-primary small" disabled={busy} onClick={() => void saveConfig(detail)}>
+                        {t('pluginsPanel.configSave')}
+                      </button>
+                      <button className="btn-ghost small" onClick={() => setConfigEditing(false)}>
+                        {t('pluginsPanel.configCancel')}
+                      </button>
+                    </div>
+                  </div>
                 )}
                 {detail.detail.secretOptions === null ? (
                   // B1 fail-closed：密钥面未知 → 已全量打码，如实说明

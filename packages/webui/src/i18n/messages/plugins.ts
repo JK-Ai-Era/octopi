@@ -33,6 +33,16 @@ export const zh = {
   'pluginsPanel.dismiss': '知道了',
   'pluginsPanel.writeError': '保存失败：{error}',
 
+  // P2b 配置编辑（合并语义）
+  'pluginsPanel.configEdit': '编辑配置',
+  'pluginsPanel.configSave': '保存配置',
+  'pluginsPanel.configCancel': '取消',
+  'pluginsPanel.configRemoveKey': '删除',
+  'pluginsPanel.configNewKey': '新键名',
+  'pluginsPanel.configNewValue': '值（JSON 或文本）',
+  'pluginsPanel.configEditHint': '值按 JSON 解析，失败按字符串保存；密钥键留空保持现值，删除为显式移除。',
+  'pluginsPanel.secretKeepPlaceholder': '密钥已配置，留空保持',
+
   // 启停判定来源（decidedBy，判定单源在 engine resolvePluginEnableState）
   'pluginsPanel.decidedByBlockList': '被 blockList 拦截',
   'pluginsPanel.decidedByAllowList': '不在 allowList',
@@ -109,6 +119,17 @@ export const en: Record<keyof typeof zh, string> = {
     'Saved · takes effect after restart (security field, never hot-applied; the drift guard refuses new runs until restart)',
   'pluginsPanel.dismiss': 'Got it',
   'pluginsPanel.writeError': 'Save failed: {error}',
+
+  // P2b config editor (merge semantics)
+  'pluginsPanel.configEdit': 'Edit config',
+  'pluginsPanel.configSave': 'Save config',
+  'pluginsPanel.configCancel': 'Cancel',
+  'pluginsPanel.configRemoveKey': 'Remove',
+  'pluginsPanel.configNewKey': 'new key',
+  'pluginsPanel.configNewValue': 'value (JSON or text)',
+  'pluginsPanel.configEditHint':
+    'Values are parsed as JSON, falling back to plain strings; leave a secret key empty to keep its current value; removal is explicit.',
+  'pluginsPanel.secretKeepPlaceholder': 'secret stored — leave empty to keep',
 
   // Enable decision source
   'pluginsPanel.decidedByBlockList': 'blocked by blockList',

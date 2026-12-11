@@ -1939,6 +1939,25 @@ export class OctopiClient {
   }
 
   /**
+   * 插件业务配置写盘（P2b）：**合并语义**——`config` 逐键 upsert、`unset` 显式删键；
+   * 密钥键「留空保持」= 不放进 config 即可。恒 restart-required。
+   * 要求认证部署（无认证 503 `plugin_config_unauthenticated`）。
+   *
+   * @param id - 插件 id
+   * @param input.config - 逐键 upsert 值（`'[redacted]'` 占位值服务端拒收）
+   * @param input.unset - 显式删除的键
+   * @param input.hash - 配置 hash（乐观锁）
+   * @returns 写盘结果（applied: 'restart-required'）
+   */
+  async setPluginConfig(
+    id: string,
+    input: { config?: Record<string, unknown>; unset?: string[]; hash: string },
+  ): Promise<PluginAdminWriteResultDto | null> {
+    const data = await this.patchJson(`/plugins/${encodeURIComponent(id)}/config`, input);
+    return (data?.data as PluginAdminWriteResultDto | null | undefined) ?? null;
+  }
+
+  /**
    * 技能启停开关（enable 认证闸；disable 止血放行）。
    */
   async setSkillEnabled(input: {

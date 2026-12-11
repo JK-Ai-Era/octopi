@@ -98,6 +98,9 @@ function stubFetch(): void {
       if (method === 'POST' && /\/plugins\/[^/]+\/(enable|disable)$/.test(pathname)) {
         return respond({ hash: 'h2', applied: 'restart-required', backupPath: '/tmp/b', warnings: [] });
       }
+      if (method === 'PATCH' && pathname.endsWith('/config')) {
+        return respond({ hash: 'h2', applied: 'restart-required', backupPath: '/tmp/b', warnings: [] });
+      }
       if (pathname.endsWith('/plugins/deepseek')) return respond(DETAIL_DATA);
       if (pathname.endsWith('/plugins/broken')) return respond(BROKEN_DETAIL);
       if (pathname.endsWith('/plugins')) return respond(LIST_DATA);
@@ -171,6 +174,28 @@ describe('PluginsPanel（P1 只读盘点）', () => {
     const post = fetchCalls.find((c) => c.method === 'POST');
     expect(post?.url).toContain('/plugins/deepseek/disable');
     expect(JSON.parse(post?.body ?? '{}')).toEqual({ hash: 'h1' });
+  });
+
+  it('P2b 配置编辑：密钥键草稿留空不回显、改动键进 patch、合并语义保存', async () => {
+    render(<PluginsPanel />);
+    await waitFor(() => expect(screen.getByTestId('plugin-row-deepseek')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('plugin-row-deepseek'));
+    await waitFor(() => expect(screen.getByText('编辑配置')).toBeTruthy());
+    fireEvent.click(screen.getByText('编辑配置'));
+    await waitFor(() => expect(screen.getByTestId('plugin-config-editor')).toBeTruthy());
+    // 密钥键不回显：草稿为空 + 占位提示（'[redacted]' 绝不进输入框）
+    const secretInput = screen.getByPlaceholderText('密钥已配置，留空保持') as HTMLInputElement;
+    expect(secretInput.value).toBe('');
+    // 改动非密钥键 → 只该键进 patch
+    const regionInput = screen.getByDisplayValue('"cn"') as HTMLInputElement;
+    fireEvent.change(regionInput, { target: { value: '"us"' } });
+    fireEvent.click(screen.getByText('保存配置'));
+    await waitFor(() => expect(screen.getByTestId('plugin-restart-banner')).toBeTruthy());
+    const patchCall = fetchCalls.find((c) => c.method === 'PATCH');
+    expect(patchCall?.url).toContain('/plugins/deepseek/config');
+    const body = JSON.parse(patchCall?.body ?? '{}');
+    expect(body).toMatchObject({ config: { region: 'us' }, unset: [], hash: 'h1' });
+    expect(JSON.stringify(body)).not.toContain('token'); // 留空保持的密钥键不进 patch
   });
 
   it('空列表渲染空态文案', async () => {

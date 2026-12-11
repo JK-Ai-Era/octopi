@@ -41,10 +41,12 @@ import {
   type DiscoverModelsResult,
 } from '@octopi-agent/engine/config-admin/discover.js';
 import { factoryPluginsRoot, type PluginDiagnostic } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/loader.js';
+import { validatePluginConfig } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import {
   buildPluginAdminRows,
   buildPluginAdminDetail,
   readPluginManifestFromDisk,
+  containsRedactedPlaceholder,
   type PluginAdminRow,
   type PluginAdminDetail,
 } from './plugin-admin.js';
@@ -408,6 +410,76 @@ export class ConfigApplyService {
       deleteJsonPath(raw, ['models', 'embedding']);
     }, expectedHash);
     this.audit('embedding.clear', '移除向量模型配置（退回关键词检索）', {
+      hashBefore: expectedHash,
+      hashAfter: written.hash,
+      backupPath: written.backupPath,
+    });
+    return {
+      hash: written.hash,
+      applied: 'restart-required',
+      affectedAgents: [],
+      backupPath: written.backupPath,
+      warnings: written.warnings,
+    };
+  }
+
+  /**
+   * 插件业务配置写盘（arch/plugin-management-webui.md §2，P2b）：**合并语义**——
+   * `patch` 逐键 upsert、`unset` 显式删键；`'[redacted]'` 占位值拒收（防 UI 脱敏占位
+   * 落盘成真配置）。合并结果过 manifest `configSchema` 校验（validatePluginConfig，
+   * 失败抛错）。密钥键「留空保持」= 不出现在 patch 中即可，绝不强制回传现值。
+   * 与启停同语义：只写盘、恒 restart-required、不重锚（§1.1）。
+   *
+   * @param id - 插件 id（须为当前盘点已知 id 且 manifest 可读——不可读无法校验配置形状）
+   * @param patch - 逐键 upsert 值
+   * @param unset - 显式删除的键（与 patch 同键冲突时报错，不静默裁决）
+   * @param expectedHash - 乐观锁
+   * @returns 写盘结果（applied: 'restart-required'）
+   * @throws {@link ConfigConflictError} 并发冲突；未知 id / 路径 id / 校验失败抛错
+   */
+  async setPluginConfig(
+    id: string,
+    patch: Record<string, unknown>,
+    unset: string[],
+    expectedHash: string,
+  ): Promise<ConfigApplyResult> {
+    if (id.includes('/')) {
+      throw new Error(`plugin "${id}" is a manifest-failure path id; config writes need a real plugin id`);
+    }
+    const view = this.getPluginsView();
+    const row = view.plugins.find((plugin) => plugin.id === id);
+    if (!row) {
+      throw new Error(`plugin "${id}" not found in current discovery`);
+    }
+    if (containsRedactedPlaceholder(patch)) {
+      throw new Error('patch contains the "[redacted]" masking placeholder; a masked value can never be written back');
+    }
+    const conflict = Object.keys(patch).filter((key) => unset.includes(key));
+    if (conflict.length > 0) {
+      throw new Error(`keys both patched and unset: ${conflict.join(', ')} — pick one`);
+    }
+    // manifest 解析（fail-closed）：已注册插件用内存 manifest（权威）；禁用行回落盘上回读；
+    // 都拿不到 → 拒绝写——无法校验配置形状，也不能盲写
+    const registered = this.deps.gateway.getPluginManager().getAllPlugins().find((plugin) => plugin.id === id);
+    const pluginDir = row.source.path;
+    const pluginManifest =
+      registered?.manifest ?? (pluginDir === undefined ? null : readPluginManifestFromDisk(pluginDir));
+    if (pluginManifest === null || pluginManifest === undefined) {
+      throw new Error(`plugin "${id}" manifest is unreadable; refusing config write (cannot validate shape)`);
+    }
+    const before = this.deps.configAdmin.read();
+    const entry = (getJsonPath(before.raw, ['plugins', 'entries', id]) ?? {}) as Record<string, unknown>;
+    const currentConfig = (entry.config ?? {}) as Record<string, unknown>;
+    const merged: Record<string, unknown> = { ...currentConfig, ...patch };
+    for (const key of unset) delete merged[key];
+    // schema 校验（失败抛错；返回值含 schema 默认值展开）
+    const validated = validatePluginConfig(pluginManifest, merged);
+    const written = await this.deps.configAdmin.write((raw) => {
+      const freshEntry = (getJsonPath(raw, ['plugins', 'entries', id]) ?? {}) as Record<string, unknown>;
+      setJsonPath(raw, ['plugins', 'entries', id], { ...freshEntry, config: validated });
+    }, expectedHash);
+    this.audit('plugin.config.update', `更新插件 ${id} 业务配置（重启生效）`, {
+      target: id,
       hashBefore: expectedHash,
       hashAfter: written.hash,
       backupPath: written.backupPath,
