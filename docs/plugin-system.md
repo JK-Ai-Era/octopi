@@ -271,6 +271,33 @@ api.registerProvider('acme-llm-gateway', (context) => {
   `wireBodyFor(request, mode)`; the decoration chain forwards `dispose` so
   lifecycle guarantees hold with dumps enabled.
 
+### Unavailable adapter plugins — skip, attribute, warn
+
+An enhancement-adapter plugin can become unavailable (disabled, failed to load, or
+not installed). When a `models.providers` entry's `plugin` reference cannot be
+resolved at construction time, the Host **skips that entry and records the
+reason** instead of failing the whole provider set — one broken reference no
+longer takes down every run at boot. Exactly this one failure class is skipped
+(any other construction error still fails loud), and there is no automatic
+fallback: the model wire protocol is never guessed.
+
+What you see when this happens:
+
+- **Runs that bind the skipped provider** fail fast with an attributed error
+  naming the adaptation plugin (not a misleading "unknown provider"), plus the
+  recovery paths (re-enable the plugin and restart, or remove the `plugin` key
+  and configure the generic `api`).
+- **The Models settings page** shows a warning next to the adapter plugin field
+  (disabled / failed / not installed) with the same recovery hint.
+- **`GET /health`** exposes `providerPluginIssues` so headless deployments see
+  the same signal.
+
+Scope note: the skip semantics cover the run-serve boot, the Gateway daemon
+registration loop, and provider hot-reload. The batch build API
+(`buildFromConfig` / `buildFromConfigFile`) intentionally stays fail-fast for
+the whole batch — a broken agent binding still fails the build (with the
+attributed error).
+
 ## Channel contributions (P5b)
 
 A plugin can contribute a **Channel factory** — a named builder the Host calls

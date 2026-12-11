@@ -385,6 +385,80 @@ function attributedReferences(
   return [...seen];
 }
 
+export interface ProviderPluginState {
+  /** 适配插件的 provider 贡献 id（models.providers[].plugin） */
+  ref: string;
+  /** 归因到的插件 id（仅已归因时存在） */
+  pluginId?: string;
+  /** enabled = 正常；其余三态 = 该 provider 不会被加载（构造期跳过 + use 时归因） */
+  state: 'enabled' | 'disabled' | 'failed' | 'not-installed';
+  /** 简要原因（禁用/失败时） */
+  reason?: string;
+}
+
+/**
+ * provider 配置键 → 适配插件状态（配置页「适配插件」警告的数据源）。
+ *
+ * 归因复用 referencedBy 同一拼写面（`models.providers.<key>`，gateway 端
+ * attributedReferences 的产出契约）；配置声明了 `plugin` 但无任何插件可归因的
+ * 条目判 `not-installed`——诚实缺失，不猜所属。
+ *
+ * `enabled` 必须有注册证据：归因面接受「插件 id」拼写（keys=[插件 id, ...贡献 id]），
+ * 而运行时按贡献 id 严格解析——两者不一致时若只看归因会假绿。故 enabled 前以
+ * `isRegistered`（运行时注册单源，gateway `resolvePluginProviderFactory`）复核；
+ * 归因到插件但贡献不存在的引用判 `not-installed` + 精确原因（评审 M2）。
+ *
+ * @param rawConfig - raw octopi.json
+ * @param rows - buildPluginAdminRows 的列表行（含 referencedBy / enable / runtime）
+ * @param isRegistered - 运行时注册判据（ref → 该 provider 贡献是否已注册）
+ * @returns provider 配置键 → 适配插件状态（仅含声明了 plugin 的条目）
+ */
+export function buildProviderPluginStates(
+  rawConfig: Record<string, unknown>,
+  rows: PluginAdminRow[],
+  isRegistered: (ref: string) => boolean,
+): Record<string, ProviderPluginState> {
+  const result: Record<string, ProviderPluginState> = {};
+  const models = rawConfig.models as Record<string, unknown> | undefined;
+  const providers = (models?.providers ?? {}) as Record<string, Record<string, unknown>>;
+  for (const [name, pc] of Object.entries(providers)) {
+    const ref = typeof pc.plugin === 'string' ? pc.plugin : undefined;
+    if (ref === undefined) continue;
+    const label = `models.providers.${name}`;
+    const owner = rows.find((row) => row.referencedBy.includes(label));
+    if (!owner) {
+      result[name] = { ref, state: 'not-installed' };
+      continue;
+    }
+    if (!owner.enable.enabled) {
+      result[name] = {
+        ref,
+        pluginId: owner.id,
+        state: 'disabled',
+        ...(owner.enable.reason === undefined ? {} : { reason: owner.enable.reason }),
+      };
+    } else if (owner.runtime.status === 'failed') {
+      result[name] = {
+        ref,
+        pluginId: owner.id,
+        state: 'failed',
+        ...(owner.runtime.reason === undefined ? {} : { reason: owner.runtime.reason }),
+      };
+    } else if (!isRegistered(ref)) {
+      // 归因命中但运行时解析不到该贡献（如误写插件 id 作贡献 id）——如实报缺，不假绿
+      result[name] = {
+        ref,
+        pluginId: owner.id,
+        state: 'not-installed',
+        reason: `plugin "${owner.id}" provides no provider contribution "${ref}"`,
+      };
+    } else {
+      result[name] = { ref, pluginId: owner.id, state: 'enabled' };
+    }
+  }
+  return result;
+}
+
 function findEntryConfig(
   rawConfig: Record<string, unknown>,
   spellings: string[],

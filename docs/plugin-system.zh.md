@@ -245,6 +245,18 @@ api.registerProvider('acme-llm-gateway', (context) => {
 - `LLMRequest.thinkingLevel` 在内置适配器映射为 `reasoning_effort`（openai）与 `thinking.budget_tokens`（anthropic）；插件 Provider 自行决定映射。内置 openai 适配器不探测端点是否认识 `reasoning_effort`——仅在设置了 `thinkingLevel` 时发送；不接受该参数的方言端点应使用 Provider 贡献。
 - 插件 Provider 默认不参与 wire dump（`observability.llmRequestDump`），除非自行实现 `wireBodyFor(request, mode)`；装饰链会转发 `dispose`，生命周期保证在 dump 开启时同样成立。
 
+### 适配插件不可用——跳过、归因、警告
+
+增强适配型插件可能不可用（被禁用、加载失败、或未安装）。当 `models.providers` 条目的 `plugin` 引用在构造期无法解析时，宿主**跳过该条目并记录原因**，而不是让整张 provider 表失败——一个坏引用不再在 boot 时拖垮所有 run。仅这一类失败会被跳过（其他构造错误照旧 fail-loud），且**绝不自动降级**：模型 wire 协议永不猜测。
+
+此时你会看到：
+
+- **绑定该 provider 的 run** 快速失败，报错点名适配插件（不是误导性的 "unknown provider"），并给出恢复路径（重新启用插件并重启，或移除 `plugin` 键改用通用 `api`）。
+- **模型设置页**在「适配插件」字段旁显示警告（已禁用 / 加载失败 / 未安装）与同样的恢复指引。
+- **`GET /health`** 透出 `providerPluginIssues`，无 UI 的部署同样能看到该信号。
+
+范围注记：跳过语义覆盖 run 子进程启动、Gateway 守护进程注册循环与 provider 热重建三个构造点。批量构建 API（`buildFromConfig` / `buildFromConfigFile`）**有意保持整包 fail-fast**——坏绑定仍让批量构建失败（但报错已归因）。
+
 ## Channel 贡献（P5b）
 
 插件可以贡献 **Channel 工厂**——一个命名的构建器，宿主为每个 `channels` 条目调用它构造 Gateway `ChannelAdapter`（消息传输面）。

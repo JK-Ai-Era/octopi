@@ -293,6 +293,15 @@ export function ModelSettingsPanel() {
     [selected, presets, form.name],
   );
   const activeMode = activePreset?.accessModes?.find((m) => m.id === (form.accessModeId ?? 'standard'));
+  // 适配插件状态（编辑既有条目时服务端归因；新建/未知不猜）——跳过+归因方案的配置页警告。
+  // 按 selected（真实条目）查而非 form.name：改名不应静默丢警告；plugin 值已改（未保存）
+  // 时状态不可知——如实不显示，不拿旧插件的状态冒充新值的状态（评审 m1）
+  const activePluginState = useMemo(() => {
+    if (form.plugin === undefined || selected === '__new__') return undefined;
+    const saved = view?.providers.find((p) => p.name === selected);
+    if (!saved || saved.plugin !== form.plugin) return undefined;
+    return saved.pluginState;
+  }, [view, selected, form.plugin]);
 
   const selectProvider = (name: string | null) => {
     setSelected(name);
@@ -677,6 +686,20 @@ export function ModelSettingsPanel() {
                   <option value="openai-compat" />
                 </datalist>
               </label>
+              {form.plugin !== undefined && activePluginState && activePluginState.state !== 'enabled' && (
+                <div className="set-error" data-testid="plugin-state-warning">
+                  <div>
+                    {t(
+                      activePluginState.state === 'disabled'
+                        ? 'modelSettings.pluginStateDisabled'
+                        : activePluginState.state === 'failed'
+                          ? 'modelSettings.pluginStateFailed'
+                          : 'modelSettings.pluginStateNotInstalled',
+                    )}
+                  </div>
+                  <div>{t('modelSettings.pluginStateRecovery')}</div>
+                </div>
+              )}
               <label className="set-field">
                 <span>API Key</span>
                 <input

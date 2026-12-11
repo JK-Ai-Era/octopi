@@ -14,6 +14,7 @@
 
 import type { RegisteredTool } from '@octopi-agent/core/types.js';
 import type { HitlDecision } from '@octopi-agent/core/types/tools.js';
+import type { PluginProviderUnavailableError } from '@octopi-agent/engine/config.js';
 import type { AgentDefinition } from '@octopi-agent/engine/harness/shared/types/agent-definition.js';
 import type { ModelProvider } from '@octopi-agent/core/interfaces/model-provider.js';
 import type { SessionStore } from '@octopi-agent/core/interfaces/session-store.js';
@@ -91,6 +92,8 @@ export interface RunAssemblyDeps extends RunAssemblyHooks {
   config: GatewayConfig;
   /** provider 注册表（活引用；热更 provider 可见） */
   providers: Map<string, ModelProvider>;
+  /** 跳过记录（适配插件未注册的 provider → 原因）；绑定解析缺失时归因，防误导性 not found */
+  skippedProviders?: ReadonlyMap<string, PluginProviderUnavailableError>;
   getCircuitBreaker(providerName: string): CircuitBreaker;
   store: SessionStore<SessionData>;
   events: DefaultEventBus;
@@ -189,12 +192,26 @@ export class RunAssembly {
    * 为 Agent 构建 Agent + SessionAwareRunner（新架构；P0b 自 Gateway.buildAgent 迁入，
    * 行为冻结——仅 this.X → deps.X 的显式化改写）。
    */
+  /** provider 缺失的归因报错：跳过记录（适配插件未注册）优先于误导性 "not found" */
+  private missingProviderError(providerName: string): Error {
+    const skipped = this.deps.skippedProviders?.get(providerName);
+    if (skipped) {
+      return new Error(
+        `LLM provider "${providerName}" was not loaded: adaptation plugin "${skipped.pluginRef}" ` +
+        `is not registered (disabled, failed, or not installed). Re-enable the plugin and restart, ` +
+        `or remove the plugin key and configure the generic api.`,
+      );
+    }
+    return new Error(`LLM provider "${providerName}" not found.`);
+  }
+
   async buildAgent(agent: AgentDefinition): Promise<RunAssemblyResult> {
     const cfg = this.deps.config;
     // 获取主 provider，并解析 agent 默认模型快照（含熔断包装）
     const rawProvider = this.deps.providers.get(agent.model.provider);
     if (!rawProvider) {
-      throw new Error(`LLM provider "${agent.model.provider}" not found.`);
+      // 归因：适配插件未注册（跳过记录）与真未知分开报，防误导
+      throw this.missingProviderError(agent.model.provider);
     }
     const defaultSnapshot = resolveModel({
       providerName: agent.model.provider,
@@ -208,7 +225,7 @@ export class RunAssembly {
       wrapProvider: (p, name) => wrapProviderWithCircuitBreaker(p, this.deps.getCircuitBreaker(name)),
     });
     if (!defaultSnapshot) {
-      throw new Error(`LLM provider "${agent.model.provider}" not found.`);
+      throw this.missingProviderError(agent.model.provider);
     }
     const wrappedProvider: ModelProvider = defaultSnapshot.provider;
 

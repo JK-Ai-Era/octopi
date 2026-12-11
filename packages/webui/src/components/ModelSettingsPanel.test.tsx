@@ -62,6 +62,14 @@ function stubFetch(): void {
                 { id: 'empty-mode', name: 'Empty Mode', input: [] },
               ],
             },
+            {
+              name: 'deepseek-main',
+              baseUrl: 'https://api.deepseek.com',
+              plugin: 'deepseek',
+              apiKey: { configured: true, ref: 'ENV:DEEPSEEK_API_KEY' },
+              models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              pluginState: { ref: 'deepseek', pluginId: 'deepseek', state: 'disabled', reason: 'blocklisted' },
+            },
           ],
           level: {},
           embedding: null,
@@ -180,5 +188,24 @@ describe('ModelSettingsPanel input 输入模态编辑', () => {
     await waitFor(() => expect(puts.length).toBe(1));
     const models = puts[0].body.provider.models as Array<Record<string, unknown>>;
     expect(models[1]).not.toHaveProperty('input');
+  });
+});
+
+describe('ModelSettingsPanel 适配插件警告（跳过+归因方案）', () => {
+  it('disabled 态显示三态警告与恢复指引', async () => {
+    render(<ModelSettingsPanel />);
+    const entry = await screen.findByText('deepseek-main', { selector: 'span.mono' });
+    fireEvent.click(entry);
+    await waitFor(() => expect(screen.getByTestId('plugin-state-warning')).toBeTruthy());
+    const text = screen.getByTestId('plugin-state-warning').textContent ?? '';
+    expect(text).toContain('适配插件已被禁用');
+    expect(text).toContain('该 provider 不会加载');
+    expect(text).toContain('恢复：');
+  });
+
+  it('enabled 态（内置适配器无 plugin）不显示警告', async () => {
+    render(<ModelSettingsPanel />);
+    await openProvider();
+    expect(screen.queryByTestId('plugin-state-warning')).toBeNull();
   });
 });

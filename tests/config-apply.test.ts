@@ -45,6 +45,8 @@ interface GatewayStub {
   reattestSecurityConfig: ReturnType<typeof vi.fn>;
   /** 插件 Provider 工厂解析（testProvider 的 defaultApi 回落用） */
   resolvePluginProviderFactory: ReturnType<typeof vi.fn>;
+  /** 插件管理面（getModelsView 的适配插件状态聚合用） */
+  getPluginManager: ReturnType<typeof vi.fn>;
 }
 
 function makeGatewayStub(): GatewayStub {
@@ -67,6 +69,8 @@ function makeGatewayStub(): GatewayStub {
     reattestSecurityConfig: vi.fn(() => undefined),
     // 插件工厂解析缺省 undefined（插件未声明 defaultApi 的 fail-loud 分支依赖它）
     resolvePluginProviderFactory: vi.fn(() => undefined),
+    // 插件管理面缺省空集（适配插件状态聚合：无插件 → 无归因行）
+    getPluginManager: vi.fn(() => ({ getAllPlugins: () => [], getDiagnostics: () => [] })),
   };
 }
 

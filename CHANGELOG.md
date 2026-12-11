@@ -6,6 +6,49 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.144.0 (2026-12-12)
+
+### feat(plugin): unavailable adapter plugins — skip, attribute, warn
+
+When a `models.providers[].plugin` reference cannot be resolved (adapter plugin
+disabled / failed / not installed), provider construction now **skips that entry
+and records the reason** instead of failing the whole provider set — one broken
+reference no longer takes down every run at boot, and `octopi serve` still
+starts (the daemon registration loop is covered). Exactly this one failure class
+is skipped (`PluginProviderUnavailableError`, typed); every other construction
+error keeps its previous fail-closed semantics; there is **no automatic
+fallback** — the wire protocol is never guessed.
+
+- **Use-time attribution**: model binding to a skipped provider fails fast
+  naming the adaptation plugin (not "unknown provider") plus recovery paths;
+  truly unknown providers keep the old message.
+- **Visibility**: `GET /config/models` gains per-entry `pluginState`
+  (enabled/disabled/failed/not-installed — `enabled` is registration-backed via
+  the runtime factory resolver, so a mis-typed contribution id cannot show
+  green); `GET /health` gains `providerPluginIssues` (degrades to `[]` when the
+  config is unreadable — the liveness probe never 500s); the Models settings
+  page warns next to the adapter-plugin field with the recovery hint (lookup is
+  keyed on the saved entry; unsaved plugin edits honestly show no state).
+- **Scope** (docs/plugin-system.md(.zh) updated in both languages): run-serve
+  boot, the daemon registration loop and provider hot-reload are covered; the
+  batch build API (buildFromConfig / buildFromConfigFile) intentionally stays
+  batch fail-fast — a broken agent binding still fails the build with the
+  attributed error (open product decision: narrowing `octopi run` to build only
+  its requested agent).
+- **B-layer declared auto-degradation is closed** (rejected 2026-12-12): no
+  manifest contract change; recovery is manual (re-enable + restart, or drop the
+  `plugin` key for the generic `api`).
+
+Independent review (del-d6810a46) findings dispositioned: B1 daemon loop gap
+(fixed), B2 batch fail-fast (scoped + pinned by test, decision surfaced), M1
+test fidelity (states tests now run the real admin attribution pipeline), M2
+false-green on plugin-id spelling (registration-backed `enabled`), m1 UI rename
+edge, m3 SDK health type, m4 health probe hardening. Write-back fail-loud (m0)
+unchanged — existing norm; manual model-switch error wording (n1) noted as
+follow-up.
+
+---
+
 ## v0.143.7 (2026-12-12)
 
 ### feat(webui/plugins): generic-protocol degradation hint on disable confirm

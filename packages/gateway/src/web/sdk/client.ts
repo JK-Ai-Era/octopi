@@ -1019,6 +1019,8 @@ export interface RedactedProviderDto {
   plugin?: string;
   /** 插件自定义旋钮（非密钥；原样透传） */
   options?: Record<string, unknown>;
+  /** 适配插件状态（配置页「适配插件」警告；无 plugin 键时缺省） */
+  pluginState?: ProviderPluginStateDto;
 }
 
 /** 脱敏后的 embedding 视图（向量模型分区回显；apiKey 只回显形态） */
@@ -1047,6 +1049,18 @@ export interface ConfigModelsViewDto {
   /** 未配置时 null（检索走纯关键词） */
   embedding: RedactedEmbeddingDto | null;
   hash: string;
+}
+
+/** 适配插件状态（配置页「适配插件」警告；跳过+归因方案的数据面） */
+export interface ProviderPluginStateDto {
+  /** 适配插件的 provider 贡献 id（models.providers[].plugin） */
+  ref: string;
+  /** 归因到的插件 id（仅已归因时） */
+  pluginId?: string;
+  /** enabled = 正常；disabled/failed/not-installed = 该 provider 不会被加载 */
+  state: 'enabled' | 'disabled' | 'failed' | 'not-installed';
+  /** 简要原因（禁用/失败时） */
+  reason?: string;
 }
 
 /** 热应用结果 */
@@ -1252,6 +1266,14 @@ export class OctopiClient {
   async health(): Promise<{
     status: string;
     agents: AgentSummary[];
+    /** 适配插件问题（跳过+归因方案响亮面；配置不可读时服务端降级空表） */
+    providerPluginIssues?: Array<{
+      provider: string;
+      ref: string;
+      pluginId?: string;
+      state: 'enabled' | 'disabled' | 'failed' | 'not-installed';
+      reason?: string;
+    }>;
     /** ops P4：特权部署状态（UI 常驻 PRIVILEGED 标记数据源） */
     privileged?: { active: boolean; reasons: string[] };
     /** Knowledge 运行时状态（WebUI 生命周期标记的 seed/重连同步源） */

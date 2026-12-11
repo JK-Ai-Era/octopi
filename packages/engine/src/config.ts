@@ -1470,6 +1470,43 @@ export async function createWireDumpSinkFromConfig(
 }
 
 /**
+ * 适配插件未注册（禁用/加载失败/未安装）导致 provider 无法构造的专用错误。
+ *
+ * 构造循环按此类型「跳过 + 记录」（跳过仅限此情形，其他构造错误照旧 fail-loud），
+ * 模型绑定解析再按记录做归因报错——arch/plugin-system-v1.md §P5「插件缺失处置拍板」。
+ */
+export class PluginProviderUnavailableError extends Error {
+  /** 配置键（models.providers 的 key） */
+  readonly providerName: string;
+  /** 适配插件的 provider 贡献 id（models.providers[].plugin） */
+  readonly pluginRef: string;
+
+  /**
+   * @param providerName - 配置键
+   * @param pluginRef - 插件 provider 贡献 id
+   */
+  constructor(providerName: string, pluginRef: string) {
+    super(
+      `Provider "${providerName}": adaptation plugin provider "${pluginRef}" is not registered ` +
+        `(plugin disabled, failed, or not installed) — provider not loaded`,
+    );
+    this.name = 'PluginProviderUnavailableError';
+    this.providerName = providerName;
+    this.pluginRef = pluginRef;
+  }
+}
+
+/**
+ * 判断错误是否为「适配插件未注册」——构造循环跳过语义的唯一判据。
+ *
+ * @param err - 捕获的错误
+ * @returns 是否为插件 provider 不可用错误
+ */
+export function isPluginProviderUnavailable(err: unknown): err is PluginProviderUnavailableError {
+  return err instanceof PluginProviderUnavailableError;
+}
+
+/**
  * 从 ModelProviderConfig 创建 ModelProvider 实例
  *
  * `api` 选择内置适配器（OpenAI / Anthropic）；`plugin` 路由到插件 Provider 工厂，
@@ -1518,9 +1555,8 @@ export async function createProviderFromConfig(
   if (pc.plugin !== undefined) {
     const record = options?.resolvePluginProvider?.(pc.plugin);
     if (!record) {
-      throw new Error(
-        `Provider "${name}": plugin provider "${pc.plugin}" is not registered (plugin disabled, failed, or not discovered)`,
-      );
+      // typed 错误 = 构造循环的跳过判据（唯一可跳过情形）；归因信息随错误携带
+      throw new PluginProviderUnavailableError(name, pc.plugin);
     }
     const built = await record.factory({
       providerName: name,

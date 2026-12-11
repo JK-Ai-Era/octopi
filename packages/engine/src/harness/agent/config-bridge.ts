@@ -16,7 +16,14 @@
 
 import type { HarnessConfig, AgentConfig, ContextEngineConfig, NormalizedModelInfo, ModelProviderConfig, NormalizedHarnessConfig } from '../../config.js';
 import { getOctopiHome, sharedSkillsDir } from '../../paths.js';
-import { createProviderFromConfig, createWireDumpSinkFromConfig, resolveModelConfig, wireObservability } from '../../config.js';
+import {
+  createProviderFromConfig,
+  createWireDumpSinkFromConfig,
+  isPluginProviderUnavailable,
+  resolveModelConfig,
+  wireObservability,
+  type PluginProviderUnavailableError,
+} from '../../config.js';
 import { SubsystemLoader } from '../collaboration/autonomous-subsystem/loader.js';
 import type { SubsystemSpec } from '../collaboration/autonomous-subsystem/types.js';
 import { homedir } from 'node:os';
@@ -78,6 +85,12 @@ export async function resolveProviders(
     resolvePluginProvider?: (
       ref: string,
     ) => import('../extension/plugin-ecosystem/plugins/contribution-registry.js').PluginProviderRecord | undefined;
+    /**
+     * 跳过记录收集器：「适配插件未注册」的条目记入此 map（name → 原因），供模型绑定
+     * 归因报错。缺省 = 不跳过、照旧抛错（fail-closed 兜底，防调用方漏接线后退化成
+     * 误导性 "unknown provider"）。
+     */
+    skippedProviders?: Map<string, PluginProviderUnavailableError>;
   },
 ): Promise<Map<string, ModelProvider>> {
   const providers = new Map<string, ModelProvider>();
@@ -92,8 +105,14 @@ export async function resolveProviders(
       });
       providers.set(name, provider);
     } catch (err) {
-      // 插件 provider 的失败必须 fail-closed：吞掉会让 buildAgent 报误导性的 "unknown provider"，
-      // 真实原因（插件未发现/被禁用/注册失败）不能丢
+      // 「适配插件未注册」= 唯一可跳过情形：记入收集器继续加载其余条目（用到它的
+      // 模型绑定再按记录归因报错）；无收集器时照旧抛错（fail-closed 兜底）
+      if (isPluginProviderUnavailable(err) && options?.skippedProviders) {
+        options.skippedProviders.set(name, err);
+        continue;
+      }
+      // 其余插件 provider 失败必须 fail-closed：吞掉会让 buildAgent 报误导性的 "unknown provider"，
+      // 真实原因（插件注册失败/工厂抛错）不能丢
       if (pc.plugin !== undefined) throw err;
       console.warn(`[ConfigBridge] Failed to create provider "${name}":`, err);
     }
@@ -164,9 +183,11 @@ export async function buildFromConfig(
   options?: BuildFromConfigOptions,
 ): Promise<Map<string, BuiltAgent>> {
   const flatModels: NormalizedModelInfo[] = config.flatModels ?? [];
-  // 1. 解析共享资源
+  // 1. 解析共享资源（跳过记录随 shared 下行，模型绑定解析用它归因）
+  const skippedProviders = new Map<string, PluginProviderUnavailableError>();
   const providers = await resolveProviders(config, {
     ...(options?.resolvePluginProvider === undefined ? {} : { resolvePluginProvider: options.resolvePluginProvider }),
+    skippedProviders,
   });
   const securityConfig = resolveSecurityConfig(config);
   const budgetConfig = config.budgetPolicy;
@@ -185,6 +206,7 @@ export async function buildFromConfig(
     try {
       const built = await buildAgent(agentConfig, {
         providers,
+        skippedProviders,
         securityConfig,
         budgetConfig,
         runGuardConfig,
@@ -254,6 +276,8 @@ async function buildAgent(
   agentConfig: AgentConfig,
   shared: {
     providers: Map<string, ModelProvider>;
+    /** 跳过记录（适配插件未注册的 provider → 原因）；绑定解析缺失时用它归因 */
+    skippedProviders?: ReadonlyMap<string, PluginProviderUnavailableError>;
     securityConfig?: import('@octopi-agent/core/security-guard.js').SecurityGuardConfig;
     budgetConfig?: import('../../config.js').BudgetPolicyJsonConfig;
     runGuardConfig?: import('../../config.js').RunGuardJsonConfig;
@@ -293,6 +317,15 @@ async function buildAgent(
   const resolvedModel = resolveModelConfig(agentConfig.model, shared.flatModels);
   const provider = shared.providers.get(resolvedModel.provider);
   if (!provider) {
+    // 跳过记录归因：真实原因（适配插件未注册）优先于误导性的 "unknown provider"
+    const skipped = shared.skippedProviders?.get(resolvedModel.provider);
+    if (skipped) {
+      throw new Error(
+        `Agent "${agentConfig.id}" references provider "${resolvedModel.provider}" which was not loaded: ` +
+        `adaptation plugin "${skipped.pluginRef}" is not registered (disabled, failed, or not installed). ` +
+        `Re-enable the plugin and restart, or remove the plugin key and configure the generic api.`,
+      );
+    }
     throw new Error(
       `Agent "${agentConfig.id}" references unknown provider "${resolvedModel.provider}". ` +
       `Available: ${Array.from(shared.providers.keys()).join(', ') || '(none)'}`

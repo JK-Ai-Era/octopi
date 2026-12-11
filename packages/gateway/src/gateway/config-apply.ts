@@ -46,10 +46,12 @@ import { validatePluginConfig } from '@octopi-agent/engine/harness/extension/plu
 import {
   buildPluginAdminRows,
   buildPluginAdminDetail,
+  buildProviderPluginStates,
   readPluginManifestFromDisk,
   containsRedactedPlaceholder,
   type PluginAdminRow,
   type PluginAdminDetail,
+  type ProviderPluginState,
 } from './plugin-admin.js';
 
 /** 统一热应用结果（WebUI 据 applied 展示生效状态） */
@@ -314,12 +316,27 @@ export class ConfigApplyService {
   }
 
   /**
+   * 适配插件问题清单（health 响亮面：无 UI 部署也能看到「provider 不会被加载」）。
+   *
+   * @returns 非 enabled 态的 provider 条目（provider 配置键 + 适配插件状态）；全正常时为空数组
+   */
+  getProviderPluginIssues(): Array<{ provider: string } & ProviderPluginState> {
+    const { raw } = this.deps.configAdmin.read();
+    const states = buildProviderPluginStates(raw, this.getPluginsView().plugins, (ref) =>
+      this.deps.gateway.resolvePluginProviderFactory(ref) !== undefined,
+    );
+    return Object.entries(states)
+      .filter(([, state]) => state.state !== 'enabled')
+      .map(([provider, state]) => ({ provider, ...state }));
+  }
+
+  /**
    * 模型配置视图（apiKey 脱敏）+ 当前 hash
    *
    * @returns providers（脱敏）+ level + embedding（脱敏）+ hash
    */
   getModelsView(): {
-    providers: Array<ReturnType<typeof redactProvider>>;
+    providers: Array<ReturnType<typeof redactProvider> & { pluginState?: ProviderPluginState }>;
     level: Record<string, unknown>;
     embedding: RedactedEmbedding | null;
     hash: string;
@@ -328,16 +345,21 @@ export class ConfigApplyService {
     const models = (raw.models ?? {}) as Record<string, unknown>;
     const providers = (models.providers ?? {}) as Record<string, Record<string, unknown>>;
     const embeddingRaw = models.embedding as Record<string, unknown> | undefined;
+    // 适配插件状态（配置页警告）：归因/启停判定复用管理面聚合单源，不在这里重算
+    const pluginStates = buildProviderPluginStates(raw, this.getPluginsView().plugins, (ref) =>
+      this.deps.gateway.resolvePluginProviderFactory(ref) !== undefined,
+    );
     return {
-      providers: Object.entries(providers).map(([name, pc]) =>
-        redactProvider(
+      providers: Object.entries(providers).map(([name, pc]) => ({
+        ...redactProvider(
           name,
           pc,
           // undefined (built-in) keeps verbatim echo; a plugin contribution
           // resolves its manifest declaration or fails closed (mask all).
           typeof pc.plugin === 'string' ? this.deps.gateway.getPluginSecretOptions('provider', pc.plugin) : undefined,
         ),
-      ),
+        ...(pluginStates[name] === undefined ? {} : { pluginState: pluginStates[name] }),
+      })),
       level: (models.level ?? {}) as Record<string, unknown>,
       // embedding 与 provider 走同一套脱敏：apiKey 只回显「是否配置 + 引用形态」
       embedding: embeddingRaw ? redactEmbedding(embeddingRaw) : null,

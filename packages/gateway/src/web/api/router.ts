@@ -189,6 +189,13 @@ export class WebApiRouter {
 
     try {
       if (relativePath === '/health' && method === 'GET') {
+        // 存活探针不被配置可读性打成 500（评审 m4）：半写/暂非法 JSON 时降级空表 + 显式告警
+        let providerPluginIssues: Array<{ provider: string }> = [];
+        try {
+          providerPluginIssues = this.configApply?.getProviderPluginIssues() ?? [];
+        } catch (err) {
+          console.warn('[Health] providerPluginIssues unavailable (config unreadable):', err);
+        }
         return this.json(res, 200, {
           ok: true,
           data: {
@@ -200,6 +207,8 @@ export class WebApiRouter {
             effectPolicy: this.gateway.getEffectPolicyStatus(),
             // 缺口2：channel adapter 健康聚合（status?() 可选契约）
             channels: this.gateway.getChannelStatuses(),
+            // 适配插件问题（跳过+归因方案响亮面）：不加载的 provider 点名到因
+            providerPluginIssues,
             // ops P4：常驻 PRIVILEGED 标记（不是一次性 toast）的数据源
             privileged: await this.gateway.getPrivilegedStatus(),
           },

@@ -42,7 +42,12 @@ import type {
 import { SessionAclService } from '@octopi-agent/engine/harness/governance/session-acl/service.js';
 import { SessionScheduleService } from '@octopi-agent/engine/harness/session/schedules/service.js';
 import { ObserverHub } from '@octopi-agent/engine/harness/observability/observer/hub.js';
-import { createProviderFromConfig, createWireDumpSinkFromConfig } from '@octopi-agent/engine/config.js';
+import {
+  createProviderFromConfig,
+  createWireDumpSinkFromConfig,
+  isPluginProviderUnavailable,
+  type PluginProviderUnavailableError,
+} from '@octopi-agent/engine/config.js';
 import { KnowledgeClient, runTenantClaimProvider } from '@octopi-agent/engine/harness/knowledge/client.js';
 import type {
   KnowledgeStateWire,
@@ -233,10 +238,24 @@ async function main(): Promise<void> {
   // 否则 P0b 子进程执行路径的 LLM 调用无请求/响应留痕——OP-TOOL-1 裁决物证
   // 恰好在 run 全走子进程后静默缺席（2026-11-11 复现时无响应体可查的直接原因）。
   const wireDump = await createWireDumpSinkFromConfig(config.observability?.llmRequestDump);
+  // 跳过表：适配插件未注册的 provider 记原因不装载（爆炸半径收口——单个坏引用不再
+  // 炸本 run 的全部 provider）；模型绑定解析到它时按此归因报错
+  const skippedProviders = new Map<string, PluginProviderUnavailableError>();
   for (const [name, providerCfg] of Object.entries(config.modelProviders ?? {})) {
-    const provider = await createProviderFromConfig(name, providerCfg, { resolvePluginProvider, wireDump });
-    providers.set(name, provider);
-    notify({ type: 'log', level: 'log', message: `[RunServe] Registered provider: ${name}` });
+    try {
+      const provider = await createProviderFromConfig(name, providerCfg, { resolvePluginProvider, wireDump });
+      providers.set(name, provider);
+      notify({ type: 'log', level: 'log', message: `[RunServe] Registered provider: ${name}` });
+    } catch (err) {
+      // 「适配插件未注册」= 唯一可跳过情形；其余构造错误照旧 fail-loud（跳过不得演变成通用吞错）
+      if (!isPluginProviderUnavailable(err)) throw err;
+      skippedProviders.set(name, err);
+      notify({
+        type: 'log',
+        level: 'warn',
+        message: `[RunServe] Provider "${name}" not loaded: adaptation plugin "${err.pluginRef}" unavailable (disabled/failed/not installed)`,
+      });
+    }
   }
 
   const knowledgeClient = boot.knowledge?.baseUrl
@@ -431,6 +450,7 @@ async function main(): Promise<void> {
   const assembly: RunAssembly = new RunAssembly({
     config,
     providers,
+    skippedProviders,
     getCircuitBreaker,
     store,
     events,
@@ -638,13 +658,25 @@ async function main(): Promise<void> {
           // 在入口特判（与 compact 特判同位），按快照全量重建（boot 注册循环同语义）。
           if (op.type === 'reloadProviders') {
             providers.clear();
+            skippedProviders.clear();
             for (const [name, providerCfg] of Object.entries(op.modelProviders)) {
-              const provider = await createProviderFromConfig(name, providerCfg as never, {
-                resolvePluginProvider,
-                wireDump,
-              });
-              providers.set(name, provider);
-              notify({ type: 'log', level: 'log', message: `[RunServe] Reloaded provider: ${name}` });
+              try {
+                const provider = await createProviderFromConfig(name, providerCfg as never, {
+                  resolvePluginProvider,
+                  wireDump,
+                });
+                providers.set(name, provider);
+                notify({ type: 'log', level: 'log', message: `[RunServe] Reloaded provider: ${name}` });
+              } catch (err) {
+                // 与 boot 循环同一跳过语义：仅「适配插件未注册」跳过并记录，其余 fail-loud
+                if (!isPluginProviderUnavailable(err)) throw err;
+                skippedProviders.set(name, err);
+                notify({
+                  type: 'log',
+                  level: 'warn',
+                  message: `[RunServe] Provider "${name}" not loaded on reload: adaptation plugin "${err.pluginRef}" unavailable`,
+                });
+              }
             }
             sendJson(res, 200, { ok: true });
             return;

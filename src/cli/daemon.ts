@@ -23,7 +23,11 @@ import { loadConfig, toGatewayConfig, resolveConfigFilePath } from '../config.js
 import { resolveListenConfig } from './listen-config.js';
 import { assembleGlobalTools } from '@octopi-agent/engine/integration/tools/assemble.js';
 import { createArchiveHistorySource } from '@octopi-agent/engine/integration/storage/archives/history-source.js';
-import { createProviderFromConfig, createWireDumpSinkFromConfig } from '@octopi-agent/engine/config.js';
+import {
+  createProviderFromConfig,
+  createWireDumpSinkFromConfig,
+  isPluginProviderUnavailable,
+} from '@octopi-agent/engine/config.js';
 import { createWsIdentityHooks, agentTenantReader } from '../ws-identity-hooks.js';
 import type {
   WireDumpConfig,
@@ -1365,10 +1369,19 @@ async function startGatewayBlocking(
   // 工厂/transport 单实例，dispose 归 Gateway 收口）
   const registeredProviders = new Map<string, import('@octopi-agent/core/interfaces/model-provider.js').ModelProvider>();
   for (const [providerName, providerCfg] of Object.entries(config.models?.providers ?? {})) {
-    const provider = await createProviderFromConfig(providerName, providerCfg, { wireDump, resolvePluginProvider });
-    gateway.registerProvider(provider);
-    registeredProviders.set(providerName, provider);
-    console.log(`[CLI] Registered provider: ${providerName} (${providerCfg.api ?? `plugin:${providerCfg.plugin}`})`);
+    try {
+      const provider = await createProviderFromConfig(providerName, providerCfg, { wireDump, resolvePluginProvider });
+      gateway.registerProvider(provider);
+      registeredProviders.set(providerName, provider);
+      console.log(`[CLI] Registered provider: ${providerName} (${providerCfg.api ?? `plugin:${providerCfg.plugin}`})`);
+    } catch (err) {
+      // 「适配插件未注册」= 唯一可跳过情形（跳过+归因方案）：坏引用不得拖垮 serve 启动，
+      // 否则 pluginState/health 告警面（承载它的正是本进程）永远打不开；其余构造错误照旧 fail-loud
+      if (!isPluginProviderUnavailable(err)) throw err;
+      console.warn(
+        `[CLI] Provider "${providerName}" not loaded: adaptation plugin "${err.pluginRef}" unavailable (disabled/failed/not installed); runs binding it will fail with an attributed error`,
+      );
+    }
   }
 
   // memory 工具不在 Gateway 全局注册：AgentBuilder.build() 按各 agent 的 MemoryStore
