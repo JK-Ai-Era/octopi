@@ -6,6 +6,37 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.142.8 (2026-12-11)
+
+### feat(plugins): Floo example plugin — dependency-free remote MCP tool bridge (PR #3, contributed by @pdonohoe02)
+
+Adds `examples/plugins/floo/`, a tool-contributing example plugin modeled on
+`examples/plugins/weixin-clawbot`: `floo_list_tools` discovers the tool set of
+Floo's remote MCP server (Streamable HTTP at `api.getfloo.com/mcp`) via
+`tools/list`, and `floo_call_tool` forwards `tools/call` verbatim — so new
+remote tools appear without a plugin update. Zero existing files changed; the
+plugin is opt-in and only mounted when its tools are listed in the target
+agent's `tools.allow` (registration ≠ exposure).
+
+Contract verification before landing: manifest vs plugin loader
+(`contributes.tools` matches the two `registerTool` calls; `secretOptions:
+["apiKey"]` declared against `configSchema`; `engine.octopi >=0.105.4`;
+endpoint https-only with localhost exception), parameter shape against the rich
+`ToolParameter` model (`required` per property), `capabilities: ['egress']`
+tags, and a fake-fetch protocol round-trip (initialize → notifications →
+tools/list → tools/call, SSE + JSON replies, session header). CI green on the
+PR head.
+
+Known follow-up (also flagged to the author): the MCP client's
+re-initialize-and-retry path re-dispatches `tools/call` once on *any* failure —
+including ambiguous outcomes where the remote side may already have applied a
+side effect — so a lost/mismatched reply can double-execute a non-idempotent
+Floo tool (deploys!). Retry scope should shrink to idempotent methods or proven
+session-expiry signals; tool errors should surface to the agent instead of
+being blind-retried.
+
+---
+
 ## v0.142.7 (2026-12-11)
 
 ### fix(gateway): session schedule events reach the WebUI live — the schedule panel no longer needs a page refresh
