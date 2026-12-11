@@ -1,0 +1,7 @@
+{
+  "name": "octopi-plugin-floo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Floo tool contributions for Octopi: deploy and run apps through Floo's remote MCP server, zero runtime dependencies (Node.js fetch)"
+}
