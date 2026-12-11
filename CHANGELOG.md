@@ -6,6 +6,19 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.143.6 (2026-12-12)
+
+### fix(webui/plugins): disable-confirm wording names both failure phases
+
+The consequence dialog implied "new runs are refused **until restart**" —
+sounding like restart fixes things, when restart is exactly when the broken
+references start failing: the run child constructs the whole `modelProviders`
+map at boot, so a disabled-but-referenced plugin makes every new run throw at
+startup on provider construction. The dialog now states both phases (drift
+guard before restart; construction failure after) plus the recovery path.
+
+---
+
 ## v0.143.5 (2026-12-12)
 
 ### feat(webui/plugins): consequence confirm before disabling a referenced plugin

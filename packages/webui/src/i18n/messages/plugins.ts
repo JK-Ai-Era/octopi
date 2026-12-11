@@ -33,7 +33,7 @@ export const zh = {
   'pluginsPanel.dismiss': '知道了',
   'pluginsPanel.writeError': '保存失败：{error}',
   'pluginsPanel.disableReferencedConfirm':
-    '禁用后以下引用将失效，新 run 会被拒绝直到重启：\n- {refs}\n\n确定禁用？',
+    '禁用后：重启前，配置漂移守卫会拒绝所有新 run；重启后，以下引用失效，新 run 启动时会因 provider 构造失败而直接报错：\n- {refs}\n\n（恢复：重新启用并重启）\n\n确定禁用？',
 
   // P2b 配置编辑（合并语义）
   'pluginsPanel.configEdit': '编辑配置',
@@ -127,7 +127,7 @@ export const en: Record<keyof typeof zh, string> = {
   'pluginsPanel.dismiss': 'Got it',
   'pluginsPanel.writeError': 'Save failed: {error}',
   'pluginsPanel.disableReferencedConfirm':
-    'Disabling will break these references and new runs will be refused until restart:\n- {refs}\n\nDisable anyway?',
+    'After disabling: until restart the drift guard refuses all new runs; after restart these references break and every new run fails at startup on provider construction:\n- {refs}\n\n(recovery: re-enable and restart)\n\nDisable anyway?',
 
   // P2b config editor (merge semantics)
   'pluginsPanel.configEdit': 'Edit config',
