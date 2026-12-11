@@ -220,6 +220,24 @@ describe('FleetRunBackend routing', () => {
     fleet.setReplyRoute('approval:ap1', 'run-a');
     await fleet.control({ type: 'approvalReply', approvalId: 'ap1', result: 'allow' } as unknown as RunControlOp);
     expect(a.controls.at(-1)).toMatchObject({ type: 'approvalReply', approvalId: 'ap1' });
+
+    // jobToolResult 同类（job_* 跨通道配对）：登记 jobTool:<callId> 必须能解回执——
+    // 漏配 replyKey 分支时回包被 unrouteable 兜底拒掉，run 侧工具永久 pending（2026-12-11 事故）
+    const jobOrphan = await fleet.control({
+      type: 'jobToolResult',
+      callId: 'jc9',
+      outcome: { ok: true, result: 1 },
+    } as unknown as RunControlOp);
+    expect(jobOrphan.ok).toBe(false);
+
+    fleet.setReplyRoute('jobTool:jc1', 'run-b');
+    const jobDelivered = await fleet.control({
+      type: 'jobToolResult',
+      callId: 'jc1',
+      outcome: { ok: true, result: 1 },
+    } as unknown as RunControlOp);
+    expect(jobDelivered.ok).toBe(true);
+    expect(b.controls.at(-1)).toMatchObject({ type: 'jobToolResult', callId: 'jc1' });
   });
 
   it('aggregates health (sum inFlight, max mounted, dedupe pulses, list unreachable)', async () => {

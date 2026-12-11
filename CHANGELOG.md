@@ -6,6 +6,33 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.143.4 (2026-12-12)
+
+### fix(gateway): route jobToolResult replies through the fleet reply route
+
+The point-to-point reply leg of cross-channel tool pairing (run-host `notify` →
+gateway executes → `control` reply) routes by a key registered at notify time.
+The `FleetRunBackend.control()` routing table covered `approvalReply` /
+`clientToolResult` / `askUserReply` but not `jobToolResult`, so every `job_*`
+tool call from a run had its reply refused by the unrouteable fallback while the
+caller discarded the `ok:false` response: the side effect was applied (job file
+and projection written) but the tool stayed pending forever, the whole parallel
+batch of tool results never landed, and the run never finished — with zero log
+output. The reply now routes by `jobTool:<callId>`, exactly the key
+`job_tool_call` registers. All three reply consumers now leave a loud trace when
+a reply is not delivered (`run-protocol` control-response contract: never
+swallow `ok:false`); the `askUserReply` chain also got a terminal catch so a
+failed error-outcome redelivery cannot crash the process as an unhandled
+rejection. A reply that cannot be delivered is not recoverable at the reply leg
+— the tool call still ends in failure — but it is now diagnosable from the log.
+Impact: any `job_*` tool call issued from an agent run since the jobs bridge
+landed (~2026-12-10) hung this way; jobs created through those calls did land
+and remain armed. Verification: fleet reply-route tests pin all four reply types
+and were confirmed red without the routing fix (control experiment); jobs and
+run cross-channel suites green (50 tests).
+
+---
+
 ## v0.143.3 (2026-12-12)
 
 ### refactor(engine/plugins): doctor core down to engine + doctor view in plugin detail (P3)

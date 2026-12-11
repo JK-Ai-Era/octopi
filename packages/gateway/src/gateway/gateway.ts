@@ -8181,11 +8181,22 @@ export class Gateway {
             fileEffects: bridgeFileEffects,
             memoryEffects: bridgeMemoryEffects,
           });
-          await this.getRunBackend().control({
-            type: 'clientToolResult',
-            callId: n.callId,
-            outcome: { ok: true, result },
-          });
+          await this.getRunBackend()
+            .control({
+              type: 'clientToolResult',
+              callId: n.callId,
+              outcome: { ok: true, result },
+            })
+            .then((res: { ok: boolean; error?: { message: string } }) => {
+              // ok:false = 回执没送到源实例（如回执路由缺失）——run 侧工具将永久
+              // pending、整批结果不落。不静默吞（run-protocol 控制响应契约）。
+              // 抛错不在此拦：交外层 catch 经 fail() 向 run 侧补发错误结果。
+              if (!res.ok) {
+                console.error(
+                  `[Gateway] clientToolResult reply not delivered (callId ${n.callId}): ${res.error?.message ?? 'unknown'}`,
+                );
+              }
+            });
         } catch (err) {
           await fail(err instanceof Error ? err.message : String(err));
         } finally {
@@ -8227,6 +8238,15 @@ export class Gateway {
           }
           await this.getRunBackend()
             .control({ type: 'jobToolResult', callId: n.callId, outcome })
+            .then((res: { ok: boolean; error?: { message: string } }) => {
+              // ok:false = 回执没送到源实例（如回执路由缺失）——run 侧工具将永久
+              // pending、整批结果不落。不静默吞（run-protocol 控制响应契约）。
+              if (!res.ok) {
+                console.error(
+                  `[Gateway] jobToolResult reply not delivered (callId ${n.callId}): ${res.error?.message ?? 'unknown'}`,
+                );
+              }
+            })
             .catch((err: unknown) => {
               console.warn(
                 '[Gateway] jobToolResult reply failed:',
@@ -8246,22 +8266,47 @@ export class Gateway {
           ...(n.options === undefined ? {} : { options: n.options }),
         })
           .then((answer) =>
-            this.getRunBackend().control({
-              type: 'askUserReply',
-              askId: n.askId,
-              outcome: { ok: true, answer },
-            }),
+            this.getRunBackend()
+              .control({
+                type: 'askUserReply',
+                askId: n.askId,
+                outcome: { ok: true, answer },
+              })
+              .then((res: { ok: boolean; error?: { message: string } }) => {
+                // ok:false = 回执没送到源实例（如回执路由缺失）——run 侧 ask_user 将
+                // 永久 pending。不静默吞（run-protocol 控制响应契约）。
+                if (!res.ok) {
+                  console.error(
+                    `[Gateway] askUserReply not delivered (askId ${n.askId}): ${res.error?.message ?? 'unknown'}`,
+                  );
+                }
+              }),
           )
           .catch((err) =>
-            this.getRunBackend().control({
-              type: 'askUserReply',
-              askId: n.askId,
-              outcome: {
-                ok: false,
-                error: { message: err instanceof Error ? err.message : String(err) },
-              },
-            }),
-          );
+            this.getRunBackend()
+              .control({
+                type: 'askUserReply',
+                askId: n.askId,
+                outcome: {
+                  ok: false,
+                  error: { message: err instanceof Error ? err.message : String(err) },
+                },
+              })
+              .then((res: { ok: boolean; error?: { message: string } }) => {
+                if (!res.ok) {
+                  console.error(
+                    `[Gateway] askUserReply (error outcome) not delivered (askId ${n.askId}): ${res.error?.message ?? 'unknown'}`,
+                  );
+                }
+              }),
+          )
+          // 补发腿的拒绝不留白：链尾留痕，避免 unhandled rejection 打死进程
+          .catch((err: unknown) => {
+            console.warn(
+              '[Gateway] askUserReply reply failed:',
+              err instanceof Error ? err.message : err,
+            );
+          });
         return;
       }
       case 'commands_registered': {
