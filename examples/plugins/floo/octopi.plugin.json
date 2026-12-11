@@ -1,0 +1,32 @@
+{
+  "id": "floo",
+  "apiVersion": "1",
+  "version": "0.1.0",
+  "name": "Floo",
+  "description": "Tool contributions `floo_list_tools` and `floo_call_tool`: build and run production web apps with your agent (hosting, Postgres, auth, scheduled jobs and storage) through Floo's remote MCP server. The Floo API key comes from the FLOO_KEY environment variable or the secret `apiKey` plugin config option.",
+  "entry": "index.mjs",
+  "engine": {
+    "octopi": ">=0.105.4"
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "endpoint": {
+        "type": "string"
+      },
+      "apiKey": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "secretOptions": [
+    "apiKey"
+  ],
+  "contributes": {
+    "tools": [
+      "floo_list_tools",
+      "floo_call_tool"
+    ]
+  }
+}
