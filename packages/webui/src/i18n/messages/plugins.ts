@@ -32,6 +32,8 @@ export const zh = {
   'pluginsPanel.restartBanner': '已保存 · 需重启生效（安全字段不热生效；重启前配置漂移守卫会拒绝新 run）',
   'pluginsPanel.dismiss': '知道了',
   'pluginsPanel.writeError': '保存失败：{error}',
+  'pluginsPanel.disableReferencedConfirm':
+    '禁用后以下引用将失效，新 run 会被拒绝直到重启：\n- {refs}\n\n确定禁用？',
 
   // P2b 配置编辑（合并语义）
   'pluginsPanel.configEdit': '编辑配置',
@@ -124,6 +126,8 @@ export const en: Record<keyof typeof zh, string> = {
     'Saved · takes effect after restart (security field, never hot-applied; the drift guard refuses new runs until restart)',
   'pluginsPanel.dismiss': 'Got it',
   'pluginsPanel.writeError': 'Save failed: {error}',
+  'pluginsPanel.disableReferencedConfirm':
+    'Disabling will break these references and new runs will be refused until restart:\n- {refs}\n\nDisable anyway?',
 
   // P2b config editor (merge semantics)
   'pluginsPanel.configEdit': 'Edit config',

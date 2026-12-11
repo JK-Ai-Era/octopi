@@ -98,6 +98,12 @@ export function PluginsPanel(): JSX.Element {
   /** 启停写盘（P2）：恒 restart-required；成功后刷新并亮横幅 */
   const toggleEnabled = useCallback(
     async (envelope: PluginAdminDetailEnvelope) => {
+      // 有引用的禁用是破坏性动作：先确认后果（UX 层防护；架构上不做「不可禁用」锁，
+      // disable 保留为止血阀）——启用与无引用禁用不加步
+      if (envelope.detail.enable.enabled && envelope.detail.referencedBy.length > 0) {
+        const refs = envelope.detail.referencedBy.join('\n- ');
+        if (!window.confirm(t('pluginsPanel.disableReferencedConfirm', { refs }))) return;
+      }
       setBusy(true);
       setWriteError(null);
       try {

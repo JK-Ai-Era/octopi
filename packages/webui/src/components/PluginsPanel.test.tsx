@@ -41,6 +41,16 @@ const LIST_DATA = {
       contributions: { tools: 0, commands: 0, hooks: 0, services: 0, providers: 0, channels: 0 },
       referencedBy: [],
     },
+    {
+      id: 'solo',
+      name: 'solo 插件',
+      version: '1.0.0',
+      source: { path: '/plugins/solo', factory: false },
+      enable: { enabled: true, decidedBy: 'entries' },
+      runtime: { status: 'registered' },
+      contributions: { tools: 0, commands: 0, hooks: 0, services: 0, providers: 0, channels: 0 },
+      referencedBy: [],
+    },
   ],
   issues: [{ id: 'discovery', status: 'failed', stage: 'publish', reason: 'New discovery has no publishable plugins' }],
   hash: 'h1',
@@ -66,6 +76,22 @@ const DETAIL_DATA = {
       ],
     },
     diagnostics: [{ id: 'deepseek', status: 'registered', stage: 'publish', reason: 'registered' }],
+  },
+  hash: 'h1',
+};
+
+/** 无引用插件详情（禁用不加确认步的对照组） */
+const SOLO_DETAIL = {
+  detail: {
+    ...LIST_DATA.plugins[3],
+    apiVersion: '1',
+    requiresPlugins: [],
+    legacyPluginIds: [],
+    secretOptions: [],
+    entryConfig: { key: 'solo', values: {} },
+    contributes: { providers: [], tools: [], commands: [], hooks: [], services: [], channels: [] },
+    doctor: null,
+    diagnostics: [],
   },
   hash: 'h1',
 };
@@ -110,6 +136,7 @@ function stubFetch(): void {
       }
       if (pathname.endsWith('/plugins/deepseek')) return respond(DETAIL_DATA);
       if (pathname.endsWith('/plugins/broken')) return respond(BROKEN_DETAIL);
+      if (pathname.endsWith('/plugins/solo')) return respond(SOLO_DETAIL);
       if (pathname.endsWith('/plugins')) return respond(LIST_DATA);
       return respond(null);
     }),
@@ -130,7 +157,7 @@ describe('PluginsPanel（P1 只读盘点）', () => {
     render(<PluginsPanel />);
     await waitFor(() => expect(screen.getByTestId('plugin-row-deepseek')).toBeTruthy());
     expect(screen.getByText('DeepSeek 方言')).toBeTruthy();
-    expect(screen.getByText('运行中')).toBeTruthy();
+    expect(screen.getAllByText('运行中').length).toBeGreaterThan(0);
     expect(screen.getByText(/已禁用/)).toBeTruthy();
     expect(screen.getByText(/被 blockList 拦截/)).toBeTruthy();
     expect(screen.getByText(/失败@manifest/)).toBeTruthy();
@@ -170,6 +197,8 @@ describe('PluginsPanel（P1 只读盘点）', () => {
   });
 
   it('P2 启停：开关写盘（乐观锁 hash + disable 端点）并显示「需重启生效」横幅', async () => {
+    // deepseek 有引用（models.providers.deepseek-main）：禁用前必须过后果确认
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<PluginsPanel />);
     await waitFor(() => expect(screen.getByTestId('plugin-row-deepseek')).toBeTruthy());
     fireEvent.click(screen.getByTestId('plugin-row-deepseek'));
@@ -180,9 +209,38 @@ describe('PluginsPanel（P1 只读盘点）', () => {
       expect(banner.textContent).toContain('需重启生效');
       expect(banner.textContent).toContain('octopi serve restart');
     });
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(confirmSpy.mock.calls[0]![0]).toContain('models.providers.deepseek-main');
     const post = fetchCalls.find((c) => c.method === 'POST');
     expect(post?.url).toContain('/plugins/deepseek/disable');
     expect(JSON.parse(post?.body ?? '{}')).toEqual({ hash: 'h1' });
+    confirmSpy.mockRestore();
+  });
+
+  it('禁用被引用插件：确认框取消则不发任何写请求', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<PluginsPanel />);
+    await waitFor(() => expect(screen.getByTestId('plugin-row-deepseek')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('plugin-row-deepseek'));
+    await waitFor(() => expect(screen.getByText('禁用')).toBeTruthy());
+    fireEvent.click(screen.getByText('禁用'));
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(fetchCalls.filter((c) => c.method === 'POST')).toEqual([]);
+    expect(screen.queryByTestId('plugin-restart-banner')).toBeNull();
+    confirmSpy.mockRestore();
+  });
+
+  it('无引用禁用不加确认步（止血阀不设摩擦）', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<PluginsPanel />);
+    await waitFor(() => expect(screen.getByTestId('plugin-row-solo')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('plugin-row-solo'));
+    await waitFor(() => expect(screen.getByText('禁用')).toBeTruthy());
+    fireEvent.click(screen.getByText('禁用'));
+    await waitFor(() => expect(screen.getByTestId('plugin-restart-banner')).toBeTruthy());
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(fetchCalls.find((c) => c.method === 'POST')?.url).toContain('/plugins/solo/disable');
+    confirmSpy.mockRestore();
   });
 
   it('P2b 配置编辑：密钥键草稿留空不回显、改动键进 patch、合并语义保存', async () => {

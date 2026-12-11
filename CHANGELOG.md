@@ -6,6 +6,22 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.143.5 (2026-12-12)
+
+### feat(webui/plugins): consequence confirm before disabling a referenced plugin
+
+Disabling a plugin that has reverse references (`models.providers[].plugin` /
+`channels[].plugin`) is a destructive action — the UI now opens a confirm
+dialog naming the affected references and stating that new runs will be
+refused until restart (window.confirm, matching AgentSettingsPanel precedent).
+Unreferenced disables and enables stay one-click: the disable valve keeps no
+extra friction where the blast radius is empty. Deliberately no "unbreakable
+plugin" lock — see the design discussion: disable remains the break-glass
+lever, mandatory capabilities belong in built-ins, and a manifest-declared
+`required` flag would be a persistence vector.
+
+---
+
 ## v0.143.4 (2026-12-12)
 
 ### fix(gateway): route jobToolResult replies through the fleet reply route
@@ -47,6 +63,8 @@ injected `runDoctor` degrades to `null` on any failure — never a fake ok) and
 renders PLG0xx findings alongside loader diagnostics.
 
 ---
+
+## v0.143.2 (2026-12-12)
 
 ### feat(webui/plugins): plugin business-config write (P2b, merge semantics)
 
