@@ -186,6 +186,31 @@ describe('buildPluginAdminDetail', () => {
     engine: { octopi: '>=999 <1000' },
   });
 
+  it('detail：doctor 注入渲染检查结果；未注入/失败 = null（不假 ok）', () => {
+    const base = {
+      loaded: [loaded(m)],
+      diagnostics: [],
+      rawConfig: {},
+      factoryRoot: null,
+    };
+    const withDoctor = buildPluginAdminDetail(
+      {
+        ...base,
+        runDoctor: () => ({
+          id: 'deepseek',
+          healthy: false,
+          findings: [{ id: 'PLG003', severity: 'error', message: 'requires newer engine' }],
+        }),
+      },
+      'deepseek',
+    );
+    expect(withDoctor!.doctor).toMatchObject({ healthy: false });
+    expect(withDoctor!.doctor!.findings[0]!.id).toBe('PLG003');
+
+    const withoutDoctor = buildPluginAdminDetail(base, 'deepseek');
+    expect(withoutDoctor!.doctor).toBeNull();
+  });
+
   it('secretOptions 脱敏、legacy 别名命中 entries、engine 兼容判定为真值', () => {
     const detail = buildPluginAdminDetail(
       {

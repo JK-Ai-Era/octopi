@@ -6,7 +6,20 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.143.2 (2026-12-12)
+## v0.143.3 (2026-12-12)
+
+### refactor(engine/plugins): doctor core down to engine + doctor view in plugin detail (P3)
+
+The `octopi plugin doctor` check core (PLG001–010, file inventory and
+source/deployment diff helpers) moves from `src/cli/plugin-tools.ts` to
+`packages/engine/.../plugins/doctor.ts` as the single source shared by the CLI
+and the gateway; the suite re-exports the moved symbols so all existing call
+sites and tests are unchanged (41 behavior tests stay green through the move).
+The plugin-management detail view now embeds doctor findings (`detail.doctor`,
+injected `runDoctor` degrades to `null` on any failure — never a fake ok) and
+renders PLG0xx findings alongside loader diagnostics.
+
+---
 
 ### feat(webui/plugins): plugin business-config write (P2b, merge semantics)
 

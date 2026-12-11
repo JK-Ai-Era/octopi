@@ -41,6 +41,7 @@ import {
   type DiscoverModelsResult,
 } from '@octopi-agent/engine/config-admin/discover.js';
 import { factoryPluginsRoot, type PluginDiagnostic } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/loader.js';
+import { doctorPlugin } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/doctor.js';
 import { validatePluginConfig } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import {
   buildPluginAdminRows,
@@ -723,6 +724,14 @@ export class ConfigApplyService {
         rawConfig: raw,
         factoryRoot: factoryPluginsRoot(),
         readManifest: readPluginManifestFromDisk,
+        // 诊断失败降级 null（契约：runDoctor 不抛）
+        runDoctor: (path: string) => {
+          try {
+            return doctorPlugin(path);
+          } catch {
+            return null;
+          }
+        },
       },
       id,
     );

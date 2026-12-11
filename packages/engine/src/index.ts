@@ -202,6 +202,13 @@ export type { OctopiPluginDefinition } from './harness/extension/plugin-ecosyste
 export { PluginApi } from './harness/extension/plugin-ecosystem/plugins/api.js';
 export { PluginLoader, resolvePluginEnableState } from './harness/extension/plugin-ecosystem/plugins/loader.js';
 export type { LoadedPlugin, PluginLoaderConfig, PluginEntryConfig, PluginDiagnostic, PluginEnableState } from './harness/extension/plugin-ecosystem/plugins/loader.js';
+export {
+  doctorPlugin,
+  collectPluginFiles,
+  listPluginFiles,
+  diffPluginCopy,
+} from './harness/extension/plugin-ecosystem/plugins/doctor.js';
+export type { PluginFinding, PluginDoctorResult, PluginFileInventory } from './harness/extension/plugin-ecosystem/plugins/doctor.js';
 export { PluginContributionRegistry } from './harness/extension/plugin-ecosystem/plugins/contribution-registry.js';
 export { validateManifest, parseManifest, validatePluginConfig, PLUGIN_API_VERSION } from './harness/extension/plugin-ecosystem/plugins/manifest.js';
 export type { PluginManifest, PluginContributions, PluginHookName, PluginSessionOpName } from './harness/extension/plugin-ecosystem/plugins/manifest.js';

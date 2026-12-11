@@ -24,6 +24,7 @@ import {
   PLUGIN_MANIFEST_FILENAME,
 } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/loader.js';
 import type { JsonSchema, PluginManifest } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
+import type { PluginDoctorResult } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/doctor.js';
 import { parseManifest } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import {
   getEngineVersion,
@@ -99,6 +100,11 @@ export interface PluginAdminDetail extends PluginAdminRow {
   };
   /** 该插件的全部 loader 诊断（含历史失败点，按发现序） */
   diagnostics: PluginDiagnostic[];
+  /**
+   * doctor 检查结果（engine doctorPlugin 单源，P3）。
+   * null = 未注入 runDoctor 或检查失败（如实降级，不假 ok）。
+   */
+  doctor: PluginDoctorResult | null;
 }
 
 /** 管理面聚合输入 */
@@ -116,6 +122,11 @@ export interface PluginAdminViewInput {
    * 缺省不回读——这些行 name 回落 id。
    */
   readManifest?: (path: string) => PluginManifest | null;
+  /**
+   * doctor 检查（P3 详情诊断视图）：对插件目录跑 `doctorPlugin`（engine 单源）。
+   * 契约：失败返回 null（调用方负责 try/catch——绝不让诊断失败砸掉详情）。
+   */
+  runDoctor?: (path: string) => PluginDoctorResult | null;
 }
 
 /**
@@ -227,6 +238,8 @@ export function buildPluginAdminDetail(
   // fail-closed：manifest 不可读 = 密钥面未知 → 全量打码（与 manager.getContributionSecretOptions
   // 的 null 语义一致：未知贡献 → 调用方必须全掩，见 manager.ts「fail closed (mask all)」）
   const secretOptions: string[] | null = manifest ? (manifest.secretOptions ?? []) : null;
+  // doctor（P3）：注入方负责 try/catch（失败返回 null，绝不砸详情）
+  const doctor = row.source.path === undefined ? null : (input.runDoctor?.(row.source.path) ?? null);
 
   return {
     ...row,
@@ -256,6 +269,7 @@ export function buildPluginAdminDetail(
       providers: manifest?.contributes?.providers ?? [],
       channels: manifest?.contributes?.channels ?? [],
     },
+    doctor,
     diagnostics,
   };
 }

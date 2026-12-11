@@ -43,6 +43,11 @@ export const zh = {
   'pluginsPanel.configEditHint': '值按 JSON 解析，失败按字符串保存；密钥键留空保持现值，删除为显式移除。',
   'pluginsPanel.secretKeepPlaceholder': '密钥已配置，留空保持',
 
+  // P3 诊断视图（doctor 单源 engine）
+  'pluginsPanel.doctorTitle': 'doctor 检查（PLG0xx）',
+  'pluginsPanel.doctorUnavailable': 'doctor 未运行（检查失败或目录不可读）',
+  'pluginsPanel.sectionDiagnosticsLoader': 'loader 诊断',
+
   // 启停判定来源（decidedBy，判定单源在 engine resolvePluginEnableState）
   'pluginsPanel.decidedByBlockList': '被 blockList 拦截',
   'pluginsPanel.decidedByAllowList': '不在 allowList',
@@ -130,6 +135,11 @@ export const en: Record<keyof typeof zh, string> = {
   'pluginsPanel.configEditHint':
     'Values are parsed as JSON, falling back to plain strings; leave a secret key empty to keep its current value; removal is explicit.',
   'pluginsPanel.secretKeepPlaceholder': 'secret stored — leave empty to keep',
+
+  // P3 diagnostics view (doctor single source in engine)
+  'pluginsPanel.doctorTitle': 'doctor checks (PLG0xx)',
+  'pluginsPanel.doctorUnavailable': 'doctor not run (check failed or directory unreadable)',
+  'pluginsPanel.sectionDiagnosticsLoader': 'loader diagnostics',
 
   // Enable decision source
   'pluginsPanel.decidedByBlockList': 'blocked by blockList',

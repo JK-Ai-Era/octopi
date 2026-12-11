@@ -126,7 +126,13 @@ export interface PluginAdminDetailDto extends PluginAdminRowDto {
     providers: string[];
     channels: string[];
   };
+  /** 该插件的全量 loader 诊断（含已注册行的 registered 历史） */
   diagnostics: Array<{ id: string; status: string; stage: string; reason: string; path?: string }>;
+  /** doctor 检查结果（PLG0xx）；null = 未运行/失败（如实降级） */
+  doctor?: {
+    healthy: boolean;
+    findings: Array<{ id: string; severity: 'error' | 'warn' | 'info' | 'ok'; message: string }>;
+  } | null;
 }
 
 /** 插件管理面详情外层（带 hash） */

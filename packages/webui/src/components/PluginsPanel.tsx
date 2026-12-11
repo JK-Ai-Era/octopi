@@ -494,6 +494,22 @@ export function PluginsPanel(): JSX.Element {
 
               <section style={{ display: 'grid', gap: 4 }}>
                 <strong className="small">{t('pluginsPanel.sectionDiagnostics')}</strong>
+                {detail.detail.doctor === null || detail.detail.doctor === undefined ? (
+                  <span className="small muted">{t('pluginsPanel.doctorUnavailable')}</span>
+                ) : (
+                  <div style={{ display: 'grid', gap: 2 }} data-testid="plugin-doctor">
+                    <span className="small muted">{t('pluginsPanel.doctorTitle')}</span>
+                    {detail.detail.doctor.findings.map((finding) => (
+                      <div
+                        key={`${finding.id}-${finding.message}`}
+                        className={`small${finding.severity === 'error' ? ' status-error' : ''}`}
+                      >
+                        <code>{finding.id}</code> · {finding.severity} · {finding.message}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <span className="small muted">{t('pluginsPanel.sectionDiagnosticsLoader')}</span>
                 {detail.detail.diagnostics.length === 0 ? (
                   <span className="small muted">{t('pluginsPanel.noDiagnostics')}</span>
                 ) : (

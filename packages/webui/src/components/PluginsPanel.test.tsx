@@ -58,6 +58,13 @@ const DETAIL_DATA = {
     configSchema: { type: 'object' },
     entryConfig: { key: 'deepseek', values: { token: '[redacted]', region: 'cn' } },
     contributes: { providers: ['deepseek'], tools: [], commands: [], hooks: ['message_sent'], services: [], channels: [] },
+    doctor: {
+      healthy: true,
+      findings: [
+        { id: 'PLG001', severity: 'ok', message: 'octopi.plugin.json parsed' },
+        { id: 'PLG003', severity: 'ok', message: 'engine 0.143.2 satisfies >=0 <1' },
+      ],
+    },
     diagnostics: [{ id: 'deepseek', status: 'registered', stage: 'publish', reason: 'registered' }],
   },
   hash: 'h1',
@@ -141,6 +148,8 @@ describe('PluginsPanel（P1 只读盘点）', () => {
       expect(detail.textContent).toContain('[redacted]');
       expect(detail.textContent).toContain('models.providers.deepseek-main');
       expect(detail.textContent).toContain('message_sent');
+      // P3：doctor 检查结果（PLG0xx）渲染进诊断区
+      expect(screen.getByTestId('plugin-doctor').textContent).toContain('PLG001');
     });
     // 密钥值绝不回显明文
     expect(screen.getByTestId('plugin-detail').textContent).not.toContain('plain-token');
