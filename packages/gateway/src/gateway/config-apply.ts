@@ -40,6 +40,14 @@ import {
   discoverProviderModels,
   type DiscoverModelsResult,
 } from '@octopi-agent/engine/config-admin/discover.js';
+import { factoryPluginsRoot, type PluginDiagnostic } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/loader.js';
+import {
+  buildPluginAdminRows,
+  buildPluginAdminDetail,
+  readPluginManifestFromDisk,
+  type PluginAdminRow,
+  type PluginAdminDetail,
+} from './plugin-admin.js';
 
 /** 统一热应用结果（WebUI 据 applied 展示生效状态） */
 export interface ConfigApplyResult {
@@ -606,6 +614,47 @@ export class ConfigApplyService {
       engine: typeof browser.engine === 'string' ? browser.engine : 'auto',
       hash,
     };
+  }
+
+  /**
+   * 插件管理面视图（WebUI 设置页「插件」tab；arch/plugin-management-webui.md §2）：
+   * loader 运行态 + raw 配置引用聚合。纯只读，不碰运行时。
+   *
+   * @returns 插件列表行 + 全局发现诊断残余 + 配置 hash（乐观锁）
+   */
+  getPluginsView(): { plugins: PluginAdminRow[]; issues: PluginDiagnostic[]; hash: string } {
+    const { raw, hash } = this.deps.configAdmin.read();
+    const manager = this.deps.gateway.getPluginManager();
+    const view = buildPluginAdminRows({
+      loaded: manager.getAllPlugins(),
+      diagnostics: manager.getDiagnostics(),
+      rawConfig: raw,
+      factoryRoot: factoryPluginsRoot(),
+      readManifest: readPluginManifestFromDisk,
+    });
+    return { ...view, hash };
+  }
+
+  /**
+   * 插件管理面详情：manifest 投影 + 脱敏配置 + 该插件全量诊断。
+   *
+   * @param id - 插件 id（或 manifest 读失败行的路径 id）
+   * @returns 详情 + 配置 hash；未发现该 id 时 undefined
+   */
+  getPluginDetail(id: string): { detail: PluginAdminDetail; hash: string } | undefined {
+    const { raw, hash } = this.deps.configAdmin.read();
+    const manager = this.deps.gateway.getPluginManager();
+    const detail = buildPluginAdminDetail(
+      {
+        loaded: manager.getAllPlugins(),
+        diagnostics: manager.getDiagnostics(),
+        rawConfig: raw,
+        factoryRoot: factoryPluginsRoot(),
+        readManifest: readPluginManifestFromDisk,
+      },
+      id,
+    );
+    return detail === undefined ? undefined : { detail, hash };
   }
 
   /**

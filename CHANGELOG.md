@@ -6,6 +6,34 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.143.0 (2026-12-11)
+
+### feat(webui/plugins): plugin management page P1 — read-only inventory in WebUI settings
+
+New "Plugins" tab in WebUI settings (`PluginsPanel`) backed by two read-only
+gateway endpoints (`GET /api/plugins`, `GET /api/plugins/:id`): per-plugin
+manifest projection (name/version/engine-range compatibility/contributions),
+runtime state (registered / disabled / failed with loader stage + reason),
+enable decision with its source, reverse references (`models.providers[].plugin`
+/ `channels[].plugin`, disable-impact warning), and fail-closed secret redaction
+(entry config values are masked per `manifest.secretOptions`; when the manifest
+is unreadable the secret surface is unknown and **all** values are masked).
+
+Enable-decision semantics get a single source: new exported
+`resolvePluginEnableState()` in the engine plugin loader (blockList > allowList >
+entries > manifest.enabledByDefault > default true) is now shared by the loader's
+own `isEligible` and the admin view — no duplicated policy. Aggregation lives in
+a pure module (`packages/gateway/src/gateway/plugin-admin.ts`); manifest metadata
+for disabled/failed plugins is best-effort re-read from disk via `parseManifest`
+(never imports plugin code). Global discovery diagnostics (`discovery`/`unknown`
+pseudo ids) surface in an explicit `issues` array instead of being swallowed.
+
+Write actions (enable/disable/config edit, restart-required semantics + auth
+gate) and `octopi plugin doctor` engine consolidation are P2/P3 follow-ups per
+`arch/plugin-management-webui.md`.
+
+---
+
 ## v0.142.8 (2026-12-11)
 
 ### feat(plugins): Floo example plugin — dependency-free remote MCP tool bridge (PR #3, contributed by @pdonohoe02)

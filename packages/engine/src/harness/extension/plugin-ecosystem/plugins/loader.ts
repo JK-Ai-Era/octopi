@@ -83,6 +83,60 @@ function withFactoryPlugins(config: PluginLoaderConfig): string[] {
   return seen.has(resolve(factory)) ? config.loadPaths : [factory, ...config.loadPaths];
 }
 
+/** enable 判定结果（loader 与插件管理面共用单源；arch/plugin-management-webui.md §1.3）。 */
+export interface PluginEnableState {
+  enabled: boolean;
+  /** 判定来源，优先级 blockList > allowList > entries > manifest.enabledByDefault > 缺省 true */
+  decidedBy: 'blockList' | 'allowList' | 'entries' | 'manifest' | 'default';
+  /** 未启用原因（与 PluginDiagnostic.reason 同源文案） */
+  reason?: string;
+}
+
+/**
+ * 启停判定单源：blockList > allowList > entries[id].enabled >
+ * manifest.enabledByDefault > 缺省 true。loader 的 isEligible 与 WebUI 插件
+ * 管理面共用本函数，判定规则只存在这一处（单一判定来源）。
+ *
+ * @param spellings - 插件 id + legacyPluginIds 全部拼写（allow/block/entries 命中任一拼写即命中）
+ * @param manifestDefault - manifest.enabledByDefault
+ * @param config - enable 配置面（allowList/blockList/entries，与 PluginLoaderConfig 同形）
+ * @returns 启停状态 + 判定来源 + 未启用原因
+ */
+export function resolvePluginEnableState(
+  spellings: readonly string[],
+  manifestDefault: boolean | undefined,
+  config: Pick<PluginLoaderConfig, 'allowList' | 'blockList' | 'entries'>,
+): PluginEnableState {
+  if (config.blockList?.some((id) => spellings.includes(id))) {
+    return { enabled: false, decidedBy: 'blockList', reason: 'blocklisted' };
+  }
+  if (config.allowList && !spellings.some((id) => config.allowList!.includes(id))) {
+    return { enabled: false, decidedBy: 'allowList', reason: 'not in allowList' };
+  }
+  const configured = spellings.filter((id) => config.entries?.[id] !== undefined);
+  // 多身份同时配置 = 身份冲突（loader 的 applyAliases 已按 policy 失败并双杀）；
+  // 此处如实判为未启用，管理面能看到与 loader 一致的结论
+  if (configured.length > 1) {
+    return {
+      enabled: false,
+      decidedBy: 'entries',
+      reason: `configured under multiple identities: ${configured.join(', ')}`,
+    };
+  }
+  const entry = configured.length === 1 ? config.entries?.[configured[0]!] : undefined;
+  const enabled = entry?.enabled ?? manifestDefault ?? true;
+  const decidedBy: PluginEnableState['decidedBy'] =
+    entry?.enabled !== undefined ? 'entries' : manifestDefault !== undefined ? 'manifest' : 'default';
+  if (!enabled) {
+    return {
+      enabled: false,
+      decidedBy,
+      reason: 'disabled by configuration or manifest default',
+    };
+  }
+  return { enabled: true, decidedBy };
+}
+
 export type PluginDiagnosticStatus = 'disabled' | 'failed' | 'registered';
 
 export interface PluginDiagnostic {
@@ -116,6 +170,7 @@ interface Candidate {
 }
 
 const PLUGIN_MANIFEST_FILENAME = 'octopi.plugin.json';
+export { PLUGIN_MANIFEST_FILENAME };
 
 export class PluginLoader {
   readonly contributions = new PluginContributionRegistry();
@@ -284,17 +339,10 @@ export class PluginLoader {
   private isEligible(candidate: Candidate): boolean {
     if (candidate.rejected) return false;
     const ids = [candidate.id, ...(candidate.manifest.legacyPluginIds ?? [])];
-    if (this.config.blockList?.some((id) => ids.includes(id))) {
-      this.disabled(candidate, 'blocklisted');
-      return false;
-    }
-    if (this.config.allowList && !ids.some((id) => this.config.allowList!.includes(id))) {
-      this.disabled(candidate, 'not in allowList');
-      return false;
-    }
-    const enabled = candidate.config?.enabled ?? candidate.manifest.enabledByDefault ?? true;
-    if (!enabled) {
-      this.disabled(candidate, 'disabled by configuration or manifest default');
+    // 判定规则单源在 resolvePluginEnableState（管理面共用）；此处只负责落诊断
+    const state = resolvePluginEnableState(ids, candidate.manifest.enabledByDefault, this.config);
+    if (!state.enabled) {
+      this.disabled(candidate, state.reason ?? 'disabled');
       return false;
     }
     return true;

@@ -341,6 +341,36 @@ export class WebApiRouter {
         }
       }
 
+      // ── 插件管理面（arch/plugin-management-webui.md §2）：盘点只读；启停/配置写在 P2 ──
+      if (relativePath === '/plugins' && method === 'GET') {
+        const apply = this.configApply;
+        if (!apply) {
+          return this.json(res, 503, {
+            ok: false,
+            error: 'plugin_admin_unavailable: config service is not wired',
+          });
+        }
+        return this.json(res, 200, { ok: true, data: apply.getPluginsView() });
+      }
+      // 捕获组含 `/`（relativePath 已在 186 行整体解码，此处不解码）：
+      // manifest 读失败行的 id 是目录路径，必须可寻址详情（arch/plugin-management-webui.md §2）
+      const pluginDetailMatch = relativePath.match(/^\/plugins\/(.+)$/);
+      if (pluginDetailMatch && method === 'GET') {
+        const apply = this.configApply;
+        if (!apply) {
+          return this.json(res, 503, {
+            ok: false,
+            error: 'plugin_admin_unavailable: config service is not wired',
+          });
+        }
+        const pluginId = pluginDetailMatch[1]!;
+        const result = apply.getPluginDetail(pluginId);
+        if (!result) {
+          return this.json(res, 404, { ok: false, error: `plugin "${pluginId}" not found` });
+        }
+        return this.json(res, 200, { ok: true, data: result });
+      }
+
       // ── fleet 运维面（MAJ-4）：ops 原语入口（arch/service-topology-p0c.md §5.2；鉴权随上游闸）──
       if (relativePath === '/fleet' && method === 'GET') {
         return this.json(res, 200, { ok: true, data: this.gateway.fleetStatus() });

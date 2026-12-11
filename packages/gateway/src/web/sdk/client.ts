@@ -54,6 +54,88 @@ export interface CommandCatalogItemDto {
 }
 
 /**
+ * 插件管理面 DTO（WebUI 设置页「插件」tab；arch/plugin-management-webui.md §2）。
+ * 权威类型：gateway `gateway/plugin-admin.ts`（此处为传输投影，形状对齐）。
+ */
+export type PluginEnableDecidedBy = 'blockList' | 'allowList' | 'entries' | 'manifest' | 'default';
+export type PluginDiagnosticStage =
+  | 'manifest'
+  | 'policy'
+  | 'dependency'
+  | 'config'
+  | 'entry'
+  | 'import'
+  | 'register'
+  | 'publish';
+
+export interface PluginAdminRowDto {
+  id: string;
+  name: string;
+  version?: string;
+  description?: string;
+  source: { path?: string; factory: boolean };
+  /** 启停判定（engine resolvePluginEnableState 单源） */
+  enable: { enabled: boolean; decidedBy: PluginEnableDecidedBy; reason?: string };
+  /** 运行态（loader 诊断投影） */
+  runtime: {
+    status: 'registered' | 'disabled' | 'failed';
+    stage?: PluginDiagnosticStage;
+    reason?: string;
+  };
+  /** manifest 不可读 = 贡献面未知 → null（区别于「声明为零」） */
+  contributions: {
+    tools: number;
+    commands: number;
+    hooks: number;
+    services: number;
+    providers: number;
+    channels: number;
+  } | null;
+  /** 反向引用（按贡献 id 归因；models.providers[].plugin / channels[].plugin） */
+  referencedBy: string[];
+}
+
+/** 插件管理面列表响应 */
+export interface PluginAdminListDto {
+  plugins: PluginAdminRowDto[];
+  /** 不属于任何插件的全局发现诊断（fail-loud，不静默吞） */
+  issues: Array<{ id: string; status: string; stage: string; reason: string; path?: string }>;
+  /** 配置 hash（乐观锁） */
+  hash: string;
+}
+
+/** 插件管理面详情响应（列表行 + manifest 投影 + 脱敏配置） */
+export interface PluginAdminDetailDto extends PluginAdminRowDto {
+  apiVersion?: string;
+  entry?: string;
+  /** engine 兼容范围判定（与 loader 同源） */
+  engine?: { octopi: string; compatible: boolean };
+  requiresPlugins: string[];
+  legacyPluginIds: string[];
+  /** 密钥键清单（值永不回显）；null = manifest 不可读、密钥面未知 → 配置值已全量打码（fail-closed） */
+  secretOptions: string[] | null;
+  configSchema?: Record<string, unknown>;
+  /** entries[id].config 现值（secretOptions 键 = '[redacted]'） */
+  entryConfig: { key?: string; values: Record<string, unknown> };
+  hookPolicy?: { timeoutMs?: number; timeouts?: Record<string, number> };
+  contributes: {
+    tools: string[];
+    commands: Array<{ name: string; sessionOps?: string[] }>;
+    hooks: string[];
+    services: string[];
+    providers: string[];
+    channels: string[];
+  };
+  diagnostics: Array<{ id: string; status: string; stage: string; reason: string; path?: string }>;
+}
+
+/** 插件管理面详情外层（带 hash） */
+export interface PluginAdminDetailEnvelope {
+  detail: PluginAdminDetailDto;
+  hash: string;
+}
+
+/**
  * Git 状态快照 DTO（WebUI Git 页签）。
  * 权威实现：engine `harness/extension/plugin-ecosystem/tools/git-status-snapshot.ts`
  * （Gateway.getSessionGitStatus 组装 path + snapshot）。
@@ -1809,6 +1891,25 @@ export class OctopiClient {
   }): Promise<unknown> {
     const data = await this.postJson('/skills/review', input);
     return data?.data;
+  }
+
+  /**
+   * 插件管理面：列表盘点（arch/plugin-management-webui.md §2）。
+   */
+  async getPlugins(): Promise<PluginAdminListDto | null> {
+    const data = await this.getJson('/plugins');
+    return (data?.data as PluginAdminListDto | null | undefined) ?? null;
+  }
+
+  /**
+   * 插件管理面：单插件详情（manifest 投影 + 脱敏配置 + 诊断）。
+   *
+   * @param id - 插件 id（或 manifest 读失败行的路径 id）
+   * @returns 详情信封；200 无数据时 null（HTTP 错误按 SDK 全局约定抛错，见 parseJsonResponse）
+   */
+  async getPlugin(id: string): Promise<PluginAdminDetailEnvelope | null> {
+    const data = await this.getJson(`/plugins/${encodeURIComponent(id)}`);
+    return (data?.data as PluginAdminDetailEnvelope | null | undefined) ?? null;
   }
 
   /**

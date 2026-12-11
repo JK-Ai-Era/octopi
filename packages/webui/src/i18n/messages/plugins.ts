@@ -1,0 +1,140 @@
+/**
+ * i18n 分片：plugins — PluginsPanel（设置页「插件」tab；arch/plugin-management-webui.md §3）。
+ * 契约见 arch/i18n-extraction-spec.md。
+ *
+ * @module
+ */
+
+export const zh = {
+  // PluginsPanel
+  'pluginsPanel.title': '插件',
+  'pluginsPanel.subtitle':
+    '插件是受信的进程内扩展，贡献 tools / commands / hooks / services / providers / channels。此处盘点运行态与配置；插件配置属安全字段，修改保存后需重启生效。',
+  'pluginsPanel.loading': '加载中…',
+  'pluginsPanel.loadError': '加载失败：{error}',
+  'pluginsPanel.empty': '未发现插件（loadPaths 为空或目录下无 octopi.plugin.json）。',
+  'pluginsPanel.retry': '重试',
+  'pluginsPanel.selectPrompt': '选择左侧插件查看详情。',
+  'pluginsPanel.detailTitle': '插件详情',
+  'pluginsPanel.detailLoadError': '详情加载失败：{error}',
+
+  // 状态徽标
+  'pluginsPanel.statusRegistered': '运行中',
+  'pluginsPanel.statusDisabled': '已禁用',
+  'pluginsPanel.statusFailed': '失败',
+  'pluginsPanel.staleNote': '刷新失败，以上为上次加载的数据',
+
+  // 启停判定来源（decidedBy，判定单源在 engine resolvePluginEnableState）
+  'pluginsPanel.decidedByBlockList': '被 blockList 拦截',
+  'pluginsPanel.decidedByAllowList': '不在 allowList',
+  'pluginsPanel.decidedByEntries': 'entries 配置',
+  'pluginsPanel.decidedByManifest': 'manifest 缺省',
+  'pluginsPanel.decidedByDefault': '缺省启用',
+
+  // 详情分区
+  'pluginsPanel.sectionBasic': '基本信息',
+  'pluginsPanel.sectionContributions': '贡献',
+  'pluginsPanel.sectionDependencies': '依赖与别名',
+  'pluginsPanel.sectionConfig': '配置',
+  'pluginsPanel.sectionConfigSchema': 'configSchema（只读）',
+  'pluginsPanel.sectionDiagnostics': '诊断',
+  'pluginsPanel.sectionReferences': '反向引用（禁用预警）',
+
+  // 字段
+  'pluginsPanel.fieldId': 'id',
+  'pluginsPanel.fieldName': '名称',
+  'pluginsPanel.fieldVersion': '版本',
+  'pluginsPanel.fieldApiVersion': 'API 版本',
+  'pluginsPanel.fieldEngine': '引擎范围',
+  'pluginsPanel.fieldEntry': '入口声明',
+  'pluginsPanel.fieldPath': '路径',
+  'pluginsPanel.sourceFactory': '出厂插件',
+  'pluginsPanel.sourceLoadPath': 'loadPaths',
+  'pluginsPanel.engineCompatible': '兼容',
+  'pluginsPanel.engineIncompatible': '不兼容（需 {range}）',
+
+  // 空态/降级
+  'pluginsPanel.noContributions': '无贡献声明',
+  'pluginsPanel.contributionsUnknown': '贡献未知（manifest 不可读）',
+  'pluginsPanel.noDependencies': '无',
+  'pluginsPanel.noReferences': '未发现配置引用',
+  'pluginsPanel.refCount': '引用 {count}',
+  'pluginsPanel.noDiagnostics': '无诊断记录',
+  'pluginsPanel.configNotSet': '未配置（entries 无此插件条目）',
+  'pluginsPanel.secretRedacted': '密钥键已脱敏，不回显',
+  'pluginsPanel.secretsMaskedUnknown': '密钥面未知（manifest 不可读），配置值已全部脱敏',
+  'pluginsPanel.configKey': '配置键',
+  'pluginsPanel.hookPolicy': 'hook 执行策略',
+
+  // 全局诊断
+  'pluginsPanel.issuesTitle': '全局发现诊断（非单个插件）',
+  'pluginsPanel.stageLabel': '阶段',
+  'pluginsPanel.reasonLabel': '原因',
+} as const;
+
+export const en: Record<keyof typeof zh, string> = {
+  // PluginsPanel
+  'pluginsPanel.title': 'Plugins',
+  'pluginsPanel.subtitle':
+    'Plugins are trusted in-process extensions contributing tools / commands / hooks / services / providers / channels. Inventory and configuration live here; plugin config is a security field — changes take effect after a restart.',
+  'pluginsPanel.loading': 'Loading…',
+  'pluginsPanel.loadError': 'Failed to load: {error}',
+  'pluginsPanel.empty': 'No plugins found (loadPaths empty or no octopi.plugin.json in those directories).',
+  'pluginsPanel.retry': 'Retry',
+  'pluginsPanel.selectPrompt': 'Select a plugin on the left to view details.',
+  'pluginsPanel.detailTitle': 'Plugin detail',
+  'pluginsPanel.detailLoadError': 'Failed to load detail: {error}',
+
+  // Status badges
+  'pluginsPanel.statusRegistered': 'Running',
+  'pluginsPanel.statusDisabled': 'Disabled',
+  'pluginsPanel.statusFailed': 'Failed',
+  'pluginsPanel.staleNote': 'Refresh failed — showing the previously loaded list',
+
+  // Enable decision source
+  'pluginsPanel.decidedByBlockList': 'blocked by blockList',
+  'pluginsPanel.decidedByAllowList': 'not in allowList',
+  'pluginsPanel.decidedByEntries': 'entries config',
+  'pluginsPanel.decidedByManifest': 'manifest default',
+  'pluginsPanel.decidedByDefault': 'enabled by default',
+
+  // Detail sections
+  'pluginsPanel.sectionBasic': 'Basics',
+  'pluginsPanel.sectionContributions': 'Contributions',
+  'pluginsPanel.sectionDependencies': 'Dependencies & aliases',
+  'pluginsPanel.sectionConfig': 'Configuration',
+  'pluginsPanel.sectionConfigSchema': 'configSchema (read-only)',
+  'pluginsPanel.sectionDiagnostics': 'Diagnostics',
+  'pluginsPanel.sectionReferences': 'Reverse references (disable impact)',
+
+  // Fields
+  'pluginsPanel.fieldId': 'id',
+  'pluginsPanel.fieldName': 'Name',
+  'pluginsPanel.fieldVersion': 'Version',
+  'pluginsPanel.fieldApiVersion': 'API version',
+  'pluginsPanel.fieldEngine': 'Engine range',
+  'pluginsPanel.fieldEntry': 'Entry',
+  'pluginsPanel.fieldPath': 'Path',
+  'pluginsPanel.sourceFactory': 'Factory plugin',
+  'pluginsPanel.sourceLoadPath': 'loadPaths',
+  'pluginsPanel.engineCompatible': 'compatible',
+  'pluginsPanel.engineIncompatible': 'incompatible (needs {range})',
+
+  // Empty states
+  'pluginsPanel.noContributions': 'No contributions declared',
+  'pluginsPanel.contributionsUnknown': 'Contributions unknown (manifest unreadable)',
+  'pluginsPanel.noDependencies': 'None',
+  'pluginsPanel.noReferences': 'No config references found',
+  'pluginsPanel.refCount': '{count} referenced',
+  'pluginsPanel.noDiagnostics': 'No diagnostics',
+  'pluginsPanel.configNotSet': 'Not configured (no entries item for this plugin)',
+  'pluginsPanel.secretRedacted': 'Secret keys redacted, never echoed',
+  'pluginsPanel.secretsMaskedUnknown': 'Secret surface unknown (manifest unreadable) — all config values masked',
+  'pluginsPanel.configKey': 'Config key',
+  'pluginsPanel.hookPolicy': 'Hook policy',
+
+  // Global diagnostics
+  'pluginsPanel.issuesTitle': 'Global discovery diagnostics (not a single plugin)',
+  'pluginsPanel.stageLabel': 'Stage',
+  'pluginsPanel.reasonLabel': 'Reason',
+};

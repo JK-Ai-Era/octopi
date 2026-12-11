@@ -1,0 +1,162 @@
+// @vitest-environment jsdom
+/**
+ * PluginsPanel — 设置页「插件」tab（P1 只读盘点）。
+ *
+ * 钉住：列表状态徽标（运行中/已禁用+判定来源/失败@阶段）、全局诊断横幅
+ * fail-loud、详情 secret 脱敏回显与空态文案。启停开关与认证 503 属 P2 用例。
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { PluginsPanel } from './PluginsPanel';
+import { setLang } from '../i18n/core';
+
+const LIST_DATA = {
+  plugins: [
+    {
+      id: 'deepseek',
+      name: 'DeepSeek 方言',
+      version: '1.0.0',
+      description: 'desc',
+      source: { path: '/plugins/deepseek', factory: false },
+      enable: { enabled: true, decidedBy: 'entries' },
+      runtime: { status: 'registered' },
+      contributions: { providers: 1, tools: 0, commands: 0, hooks: 2, services: 0, channels: 0 },
+      referencedBy: ['models.providers.deepseek-main'],
+    },
+    {
+      id: 'acme',
+      name: 'acme',
+      source: { path: '/plugins/acme', factory: false },
+      enable: { enabled: false, decidedBy: 'blockList', reason: 'blocklisted' },
+      runtime: { status: 'disabled', stage: 'policy', reason: 'blocklisted' },
+      contributions: { tools: 3, commands: 0, hooks: 0, services: 0, providers: 0, channels: 0 },
+      referencedBy: [],
+    },
+    {
+      id: 'broken',
+      name: 'broken',
+      source: { path: '/plugins/broken', factory: false },
+      enable: { enabled: true, decidedBy: 'default' },
+      runtime: { status: 'failed', stage: 'manifest', reason: 'Plugin manifest is not valid JSON' },
+      contributions: { tools: 0, commands: 0, hooks: 0, services: 0, providers: 0, channels: 0 },
+      referencedBy: [],
+    },
+  ],
+  issues: [{ id: 'discovery', status: 'failed', stage: 'publish', reason: 'New discovery has no publishable plugins' }],
+  hash: 'h1',
+};
+
+const DETAIL_DATA = {
+  detail: {
+    ...LIST_DATA.plugins[0],
+    apiVersion: '1',
+    entry: './index.js',
+    engine: { octopi: '>=0 <1', compatible: true },
+    requiresPlugins: ['acme'],
+    legacyPluginIds: ['deepseek-old'],
+    secretOptions: ['token'],
+    configSchema: { type: 'object' },
+    entryConfig: { key: 'deepseek', values: { token: '[redacted]', region: 'cn' } },
+    contributes: { providers: ['deepseek'], tools: [], commands: [], hooks: ['message_sent'], services: [], channels: [] },
+    diagnostics: [{ id: 'deepseek', status: 'registered', stage: 'publish', reason: 'registered' }],
+  },
+  hash: 'h1',
+};
+
+const BROKEN_DETAIL = {
+  detail: {
+    ...LIST_DATA.plugins[2],
+    apiVersion: '1',
+    requiresPlugins: [],
+    legacyPluginIds: [],
+    // B1 fail-closed：manifest 不可读 → 密钥面未知 → 全量打码
+    secretOptions: null,
+    entryConfig: { key: 'broken', values: { apiKey: '[redacted]', region: '[redacted]' } },
+    contributes: { providers: [], tools: [], commands: [], hooks: [], services: [], channels: [] },
+    diagnostics: [
+      { id: 'broken', status: 'failed', stage: 'manifest', reason: 'Plugin manifest is not valid JSON' },
+    ],
+  },
+  hash: 'h1',
+};
+
+/** 桩掉 fetch：/plugins 列表 + /plugins/:id 详情 */
+function stubFetch(): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      const pathname = new URL(String(url)).pathname;
+      const respond = (data: unknown): unknown => ({
+        ok: true,
+        json: async () => ({ ok: true, data }),
+      }) as unknown as Response;
+      if (pathname.endsWith('/plugins/deepseek')) return respond(DETAIL_DATA);
+      if (pathname.endsWith('/plugins/broken')) return respond(BROKEN_DETAIL);
+      if (pathname.endsWith('/plugins')) return respond(LIST_DATA);
+      return respond(null);
+    }),
+  );
+}
+
+describe('PluginsPanel（P1 只读盘点）', () => {
+  beforeEach(() => {
+    setLang('zh');
+    stubFetch();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it('列表渲染三种运行态徽标（运行中/已禁用+判定来源/失败@阶段）与全局诊断横幅', async () => {
+    render(<PluginsPanel />);
+    await waitFor(() => expect(screen.getByTestId('plugin-row-deepseek')).toBeTruthy());
+    expect(screen.getByText('DeepSeek 方言')).toBeTruthy();
+    expect(screen.getByText('运行中')).toBeTruthy();
+    expect(screen.getByText(/已禁用/)).toBeTruthy();
+    expect(screen.getByText(/被 blockList 拦截/)).toBeTruthy();
+    expect(screen.getByText(/失败@manifest/)).toBeTruthy();
+    // 全局诊断 fail-loud：不静默吞
+    const issues = screen.getByTestId('plugin-global-issues');
+    expect(issues.textContent).toContain('New discovery has no publishable plugins');
+  });
+
+  it('点击行加载详情：secret 脱敏回显 + 反向引用 + 诊断', async () => {
+    render(<PluginsPanel />);
+    await waitFor(() => expect(screen.getByTestId('plugin-row-deepseek')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('plugin-row-deepseek'));
+    await waitFor(() => {
+      const detail = screen.getByTestId('plugin-detail');
+      expect(detail.textContent).toContain('[redacted]');
+      expect(detail.textContent).toContain('models.providers.deepseek-main');
+      expect(detail.textContent).toContain('message_sent');
+    });
+    // 密钥值绝不回显明文
+    expect(screen.getByTestId('plugin-detail').textContent).not.toContain('plain-token');
+  });
+
+  it('B1 fail-closed 呈现：manifest 不可读时明示全部脱敏，明文绝不回显', async () => {
+    render(<PluginsPanel />);
+    await waitFor(() => expect(screen.getByTestId('plugin-row-broken')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('plugin-row-broken'));
+    await waitFor(() => {
+      const detail = screen.getByTestId('plugin-detail');
+      expect(detail.textContent).toContain('配置值已全部脱敏');
+      expect(detail.textContent).toContain('[redacted]');
+    });
+    const text = screen.getByTestId('plugin-detail').textContent ?? '';
+    expect(text).not.toContain('sk-');
+    expect(text).not.toMatch(/"apiKey": "(?!\[redacted\])/);
+  });
+
+  it('空列表渲染空态文案', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        ({ ok: true, json: async () => ({ ok: true, data: { plugins: [], issues: [], hash: 'h' } }) }) as unknown as Response,
+      ),
+    );
+    render(<PluginsPanel />);
+    await waitFor(() => expect(screen.getByText(/未发现插件/)).toBeTruthy());
+  });
+});
