@@ -21,6 +21,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { resolveContainedFile } from '../../shared/paths/resolve-contained-file.js';
+import { restrictToOwner } from '../../../file-mode.js';
 import {
   EndpointConflictError,
   EndpointValidationError,
@@ -67,7 +68,19 @@ export class EndpointRegistry {
     private readonly dir: string,
     private readonly now: () => number = Date.now,
   ) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // 端点文件含收件人 PII + 配对码 hash/盐：收紧到仅本人（restrictToOwner 单源出口）。
+    // mkdir 的 mode 对已存在目录不生效——升级场景显式收紧 + 存量文件补一刀（同 jobs）。
+    mkdirSync(dir, { recursive: true });
+    restrictToOwner(dir, 'dir');
+    for (const entry of readdirSync(dir)) {
+      if (!ENDPOINT_FILE_RE.test(entry)) continue;
+      try {
+        restrictToOwner(join(dir, entry), 'file');
+      } catch (err) {
+        // 单个文件收紧失败显式告警不静默；目录已收紧，此后新写入安全
+        console.warn(`[notifications] cannot tighten ${entry}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 
   private pathOf(id: string): string {
@@ -228,6 +241,8 @@ export class EndpointRegistry {
     const text = `${JSON.stringify(raw, null, 2)}\n`;
     const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`;
     writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
+    // 真收紧到仅本人（Windows 上 mode 不生效）；同卷 rename 保留收紧后的 ACL
+    restrictToOwner(tmp, 'file');
     renameSync(tmp, path);
     return contentHash(text);
   }

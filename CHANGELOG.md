@@ -6,7 +6,24 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.146.2 (2026-12-14)
+## v0.146.3 (2026-12-14)
+
+### fix(activation): real permission tightening for jobs/ and notifications/ registries
+
+Owner-only access for job prompts and endpoint files is now **enforced**, not
+requested: both registries call `restrictToOwner` (the single cross-platform
+exit in `packages/engine/src/file-mode.ts` — POSIX chmod, Windows icacls) at
+construction and on every write. This closes the upgrade hole where
+`mkdirSync(mode:)` leaves pre-existing dirs/files untouched (loosened legacy
+`~/.octopi/jobs` and `~/.octopi/notifications` are re-tightened at startup;
+per-file failures warn loudly instead of vanishing) and the Windows hole where
+raw `mode` bits do nothing. Job writes also gained unique tmp names (the fixed
+`.tmp` staging could be clobbered by a concurrent writer). Pinned by
+`tests/registry-file-mode.test.ts` using the repo's cross-platform mode
+assertion helper (real artifact checks incl. the loose-legacy upgrade
+scenario). Approved by the product owner 2026-12-14 (「jobs 文件权限同化成
+0700/0600」); the notifications registry shares the same root shape and is
+tightened in the same stroke.
 
 ### feat(plugins): email factory channel adapter — SMTP send-side (P1 step 3)
 

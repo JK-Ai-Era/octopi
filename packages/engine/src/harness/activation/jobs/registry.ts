@@ -6,6 +6,7 @@
  * 写文件 = 临时文件 + rename 子替换。
  */
 
+import { randomBytes } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -16,6 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { restrictToOwner } from '../../../file-mode.js';
 import { resolveContainedFile } from '../../shared/paths/resolve-contained-file.js';
 import {
   JobConflictError,
@@ -56,7 +58,20 @@ export class JobRegistry {
    * @param dir - jobs/ 目录路径（缺省创建）
    */
   constructor(private readonly dir: string) {
+    // jobs/ 存任务 prompt（用户内容）：收紧到仅本人。restrictToOwner 是权限收紧单源出口
+    // （POSIX chmod / Windows icacls 真收紧——裸 mode 在 Windows 不生效）。mkdir 的 mode
+    // 对已存在目录不生效：升级场景必须显式收紧，并对存量任务文件补一刀（review #4）。
     mkdirSync(dir, { recursive: true });
+    restrictToOwner(dir, 'dir');
+    for (const entry of readdirSync(dir)) {
+      if (!JOB_FILE_RE.test(entry)) continue;
+      try {
+        restrictToOwner(join(dir, entry), 'file');
+      } catch (err) {
+        // 单个文件收紧失败（如 root 遗留）显式告警不静默；目录已收紧，此后新写入安全
+        console.warn(`[jobs] cannot tighten ${entry}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 
   private pathOf(id: string): string {
@@ -208,8 +223,11 @@ export class JobRegistry {
   }
 
   private writeAtomic(path: string, raw: Record<string, unknown>): void {
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+    // 唯一临时名防跨写者互踩（file-mode 的 writeSecretFileSync 用固定 .staging 名，故自组）
+    const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    // 真收紧到仅本人（Windows 上 mode 不生效）；同卷 rename 保留收紧后的 ACL
+    restrictToOwner(tmp, 'file');
     renameSync(tmp, path);
   }
 }
