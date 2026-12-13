@@ -68,4 +68,11 @@ export interface ChannelAdapter {
    * symmetry, so "started" is the truthful default, not a placeholder.
    */
   status?(): ChannelAdapterStatus;
+  /**
+   * Optional active connectivity probe (settings/管理面「体检」): performs a
+   * live check (e.g. SMTP verify) and reports the resulting state. Heavier
+   * than status() — call on demand from management surfaces, never from
+   * health polling.
+   */
+  check?(): Promise<ChannelAdapterStatus>;
 }

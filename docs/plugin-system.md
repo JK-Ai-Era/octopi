@@ -362,6 +362,11 @@ api.registerChannel('feishu', async (context) => {
   state. Adapters without `status()` are reported as `running` after a
   successful `start()` (the start/stop contract makes "started" the truthful
   default); a `status()` that throws degrades only that channel's health entry.
+- Adapters may also implement an optional `check(): Promise<ChannelAdapterStatus>`
+  — an active connectivity probe (e.g. SMTP verify) for management surfaces
+  (settings 体检). It is heavier than `status()`: call it on demand only, never
+  from health polling; it must report honestly (`degraded` when the probe cannot
+  confirm connectivity).
 - Messages carry `channel === adapter.name`; replies and command short-replies
   route back through the same adapter. `channelBindings` key on the channel
   label, and `session.dmScope: "per-conversation"` keys sessions per chat (one

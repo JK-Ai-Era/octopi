@@ -6,7 +6,34 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.146.1 (2026-12-14)
+## v0.146.2 (2026-12-14)
+
+### feat(plugins): email factory channel adapter — SMTP send-side (P1 step 3)
+
+New factory plugin `plugins/email` (shipped read-only via `dist/plugins`):
+per-account SMTP send-side adapter — one `channels[]` instance per mailbox
+(`channels[].name` is the channel label), recipients from `conversationId`
+(comma-separated), subject/html via `reply.metadata`, send failures degrade
+`status()` and rethrow. The Channel SPI gains an optional `check():
+Promise<ChannelAdapterStatus>` — an active connectivity probe for management
+surfaces (settings 体检; never called from health polling), documented in
+`docs/plugin-system.md` (+`.zh.md`). `nodemailer` joins `@octopi-agent/engine`
+dependencies.
+
+Hardening (independent review del-e4cbccb2, all 15 findings dispositioned):
+the entry now honors the real PluginLoader contract `export default { id,
+register }` (the previous `{ activate }` shape never registered on the actual
+loading path — pinned by a gold-path `PluginLoader.discover()` test); the
+secrets red line scans **any depth** (`auth: { pass }`, `tls.passphrase`, … all
+rejected — secrets only via `apiKey`), unknown option keys fail loud;
+`check()` reports `degraded` whenever `verify()` does not confirm connectivity
+(nodemailer returns `false` instead of throwing on transports without verify —
+the old code reported `running` without probing); lifecycle state is no longer
+conflated with probe results (`check()` is a pure probe; `stop()` clears
+`detail`; a send success no longer flips a never-started adapter to `running`);
+subject fallback handles empty content and truncates without splitting
+surrogates. Tests: 10 cases incl. real-loader gold path and `buildSmtpOptions`
+auth-wiring pin.
 
 ### feat(notifications): notification endpoint registry + pairing-code authorization
 

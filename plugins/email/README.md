@@ -1,0 +1,36 @@
+# Email Channel Adapter（出厂插件）
+
+SMTP 出站渠道适配器（邮件内置化 P1，设计见仓库 `arch/email.md` / `arch/notification-endpoints.md`）。
+一个 `channels[]` 条目 = 一个邮箱账号实例（实例名 `channels[].name`），支持同插件多实例。
+
+## 配置（octopi.json）
+
+```jsonc
+{
+  "channels": [
+    {
+      "plugin": "email",
+      "name": "email-work",                 // 渠道实例名（注册键/消息 label）
+      "apiKey": "${EMAIL_WORK_PASSWORD}",   // SMTP 密码（密钥只走 apiKey / 凭证通道）
+      "options": {
+        "address": "me@corp.com",           // 发件地址（From；默认也是 SMTP 登录用户）
+        "smtpUser": "auth@corp.com",        // 可选：登录用户 ≠ 发件地址时指定
+        "smtp": { "host": "smtp.corp.com", "port": 587, "secure": false },
+        "imap": { "host": "imap.corp.com", "port": 993, "secure": true }  // P2/P3 收信用
+      }
+    }
+  ]
+}
+```
+
+## 行为
+
+- `send(ChannelReply)`：`to` = `conversationId`（逗号分隔多收件人）；主题/html 走
+  `reply.metadata.subject` / `reply.metadata.html`，缺省主题 = 正文首行（≤120 字符），
+  空正文回落 `octopi notification`。
+- 发送失败：状态降级 `degraded` + `detail`，错误照常上抛（gateway 负责重试/notifyError）。
+- `check()`：SMTP `verify()` 活性体检（纯探针，不改生命周期状态）；`verify()` 不确认连通
+  时如实报 `degraded`。管理面「体检」按钮的接入在 P1 步骤 5（集成页）；IMAP 活探针随 P2。
+- **密钥红线**：`options` 任意深度禁止密钥形态键（`pass/password/auth/token/secret/…`）
+  ——含 nodemailer 的 `auth: { pass }` 嵌套形态；未知顶层键 fail-loud 拒收。
+- 入站（IMAP IDLE → 会话）随连接中心落地（`arch/connections.md`）。
