@@ -338,10 +338,14 @@ api.registerChannel('feishu', async (context) => {
   channel contribution. An unknown or disabled contribution id, or an unknown
   built-in `type`, fails daemon startup loudly (fail closed).
 - The factory is called per `channels` entry at startup (never at registration
-  time). Contribution ids are globally unique across plugins and double as the
-  channel label: the Host rejects `adapter.name` ≠ contribution id, duplicate
-  names are refused at `registerChannel`, and built-in channel ids (`http`) are
-  reserved. One instance per channel contribution id in v1.
+  time). Contribution ids are globally unique across plugins. Each `channels`
+  entry resolves to a **channel instance name** (`channels[].name`, falling back
+  to the contribution id) which is the channel label: the Host rejects
+  `adapter.name` ≠ instance name, duplicate names are refused at
+  `registerChannel`, and built-in labels (`http`, `ws`) are reserved — instance
+  names may not take them either. Several entries may name several instances of
+  the same contribution (e.g. two bots under one plugin id); each instance keeps
+  its own lifecycle and health entry.
 - The adapter contract is the Channel SPI (`start(handler)` receives normalized
   `ChannelMessage`s, `send(reply)` delivers a `ChannelReply`, `stop()` releases
   the transport). The Host drives `start`/`stop` with the Gateway lifecycle:
@@ -430,8 +434,9 @@ Contract:
   - several live at once: the error names the instance labels — capture
     per-instance handles in the factory closure instead (each factory call may
     close over its own). For providers the label is the `models.providers`
-    config key; for channels it is the contribution id (the gateway allows at
-    most one instance per channel id).
+    config key; for channels it is the channel instance name (the gateway keeps
+    one adapter per instance name; multi-instance contributions must capture
+    per-instance handles in the factory closure).
   - not a contribution of this plugin: cross-plugin lookup is not part of the
     v1 contract.
 - An instance whose retirement cannot be tracked (a frozen/sealed object) is

@@ -13,7 +13,10 @@ import {
   ToolPolicySchema,
 } from './shared.js';
 import { EffectPolicyConfigSchema } from './governance.js';
-import { PLUGIN_HOOK_NAMES } from '../harness/extension/plugin-ecosystem/plugins/manifest.js';
+import {
+  channelInstanceNameError,
+  PLUGIN_HOOK_NAMES,
+} from '../harness/extension/plugin-ecosystem/plugins/manifest.js';
 
 export const AgentConfigSchema = z.object({
   id: z.string({ error: 'Agent must have an id' }).min(1, 'Agent id cannot be empty'),
@@ -164,6 +167,8 @@ export const ChannelConfigSchema = z
     type: z.string().min(1).optional(),
     /** 插件 Channel 贡献 id（manifest contributes.channels）；与 type 二选一 */
     plugin: z.string().min(1).optional(),
+    /** 渠道实例名（可选，仅 plugin 路由）：缺省 = plugin 贡献 id；同插件多实例各自命名（如 feishu-bot-1、email-work） */
+    name: z.string().min(1).optional(),
     port: z.number().positive().optional(),
     host: NetworkHostSchema.optional(),
     path: z.string().optional(),
@@ -182,5 +187,19 @@ export const ChannelConfigSchema = z
         code: z.ZodIssueCode.custom,
         message: 'exactly one of type | plugin must be set',
       });
+    }
+    // name 仅 plugin 路由：type 内建适配器注册在自己的固定 label 下，name 不参与装配（不许静默忽略）
+    if (v.type !== undefined && v.name !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'name is only supported for plugin channels (built-in types register under their own label)',
+      });
+    }
+    // 实例名 = gateway 注册键/消息 label：与贡献 id 同形状、不占内置保留名（与贡献 id 守卫对称）
+    if (v.name !== undefined) {
+      const nameError = channelInstanceNameError(v.name);
+      if (nameError !== null) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `channels[].name ${nameError}` });
+      }
     }
   });

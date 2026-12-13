@@ -3210,7 +3210,7 @@ export class Gateway {
   registerChannel(adapter: ChannelAdapter, options?: { tenantId?: string }): void {
     if (this.channels.has(adapter.name)) {
       throw new Error(
-        `Channel "${adapter.name}" is already registered — v1 allows one instance per channel label; remove the duplicate channels[] entry`,
+        `Channel "${adapter.name}" is already registered — one adapter per channel instance name (channels[].name, or the plugin id when unnamed); rename the instance or remove the duplicate channels[] entry`,
       );
     }
     this.channels.set(adapter.name, adapter);

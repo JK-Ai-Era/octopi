@@ -6,6 +6,7 @@
 import Ajv, { type ErrorObject, type ValidateFunction } from 'ajv';
 import { z } from 'zod';
 import { assertManifestKeysUnique, assertUnique } from './contribution-kinds.js';
+import { BUILTIN_CHANNEL_IDS } from '../channel-types.js';
 
 export const PLUGIN_API_VERSION = '1' as const;
 
@@ -81,6 +82,23 @@ export const PLUGIN_SESSION_OP_NAMES = ['abort_run', 'new_session', 'set_model',
 export type PluginSessionOpName = (typeof PLUGIN_SESSION_OP_NAMES)[number];
 
 export const CONTRIBUTION_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_.-]*$/;
+
+/**
+ * 渠道实例名合法性（channels[].name）：与贡献 id 同形状，且不得占用内置消息 label
+ * （http/ws 是内置适配器的注册键/消息 label，见 channel-types.ts BUILTIN_CHANNEL_IDS）。
+ *
+ * @param name - 待校验的渠道实例名
+ * @returns 非法原因；合法返回 null
+ */
+export function channelInstanceNameError(name: string): string | null {
+  if (!CONTRIBUTION_NAME_RE.test(name)) {
+    return `must match ${CONTRIBUTION_NAME_RE} (same shape as the contribution id)`;
+  }
+  if ((BUILTIN_CHANNEL_IDS as readonly string[]).includes(name)) {
+    return `"${name}" is reserved by built-in adapters`;
+  }
+  return null;
+}
 const contributionName = z.string().regex(CONTRIBUTION_NAME_RE, 'must be a stable capability name');
 const pluginId = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/, 'must be a lowercase stable plugin id');
 

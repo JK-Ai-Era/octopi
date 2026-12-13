@@ -1798,6 +1798,12 @@ async function startGatewayBlocking(
       );
       gateway.registerChannel(adapter, entry.tenantId ? { tenantId: entry.tenantId } : undefined);
       console.log(`[CLI] Registered channel: ${adapter.name} (plugin:${entry.plugin})`);
+      // 改名即换注册键/消息 label：无隐式迁移，显式告警避免旧键引用静默失联（finding：rename 无提示）
+      if (entry.name !== undefined && entry.name !== entry.plugin) {
+        console.warn(
+          `[CLI] channel "${entry.plugin}" is named "${entry.name}" — bindings/jobs must key by the instance name; renaming an existing unnamed entry orphans references keyed by "${entry.plugin}" (manual migration, no implicit rewrite)`,
+        );
+      }
     }
   }
 

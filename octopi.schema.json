@@ -2598,6 +2598,10 @@
             "type": "string",
             "minLength": 1
           },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
           "port": {
             "type": "number",
             "exclusiveMinimum": 0

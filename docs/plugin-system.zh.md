@@ -288,7 +288,7 @@ api.registerChannel('feishu', async (context) => {
 ```
 
 - `plugin` 与 `type` 二选一恰好其一。`type: "http"` 选择内置 HTTP/WebSocket 通道；`plugin` 指向 channel 贡献。引用未注册/被禁用的贡献、或未知的内置 `type`，都在 daemon 启动时以真实原因失败（fail closed）。
-- 工厂按 `channels` 条目在启动时调用（绝不在注册时）。贡献 id 全局唯一且兼作通道标签：宿主拒绝 `adapter.name` ≠ 贡献 id，`registerChannel` 拒绝重名，内置通道 id（`http`）为保留名。v1 每个 channel 贡献 id 只支持一个实例。
+- 工厂按 `channels` 条目在启动时调用（绝不在注册时）。贡献 id 全局唯一。每条 `channels` 条目解析出**渠道实例名**（`channels[].name`，缺省=贡献 id）作为通道标签：宿主拒绝 `adapter.name` ≠ 实例名，`registerChannel` 拒绝重名，内置标签（`http`、`ws`）为保留名——实例名同样不得占用。同一贡献 id 可用多条条目命名多个实例（如一个插件下两个 bot），各自独立生命周期与健康项。
 - 适配器契约即 Channel SPI（`start(handler)` 接收规范化 `ChannelMessage`，`send(reply)` 投递 `ChannelReply`，`stop()` 释放传输面）。宿主按 Gateway 生命周期驱动 `start`/`stop`：服务先于通道启动、通道按注册逆序停止。单个通道 `start()` 失败会记日志、上报 issue、best-effort `stop()`（因此 `stop()` **必须容忍在 `start()` 失败后被调用**）并移出路由表——启动继续而该通道缺席；仅当**全部**通道失败或内置 `http` 通道失败（HTTP/WS 监听器缺失时不得报 Ready）才以真实原因 `AggregateError` 终止启动。
 - 适配器可实现可选的 `status()`（`{ state: 'running' | 'dormant' | 'degraded' | 'retiring', detail? }`）参与健康聚合：gateway `/health` 端点逐通道上报状态。未实现 `status()` 的适配器在 `start()` 成功后按 `running` 报告（start/stop 契约使"已启动"即真实缺省）；`status()` 抛错只降级该通道的健康项，不影响其余。
 - 消息携带 `channel === adapter.name`；回复与命令短回复经同一适配器路由。`channelBindings` 以通道标签为键；`session.dmScope: "per-conversation"` 按会话聚合（群聊全员共享一个会话）。
@@ -321,7 +321,7 @@ api.registerTool({ name: 'weixin_pair', /* ... */ }, async () => {
 - **恰好一个语义**：仅当恰好存在一个存活实例时查询成功，否则抛真实错误：
   - 从未实例化：`has no live instance (the Host has not instantiated it)`；
   - 已退役：`has no live instance (its instance was retired)`；
-  - 多个同时存活：错误会列出实例标签——此时应在工厂闭包中按实例捕获句柄（每次工厂调用都可闭包自己的）。provider 的标签是 `models.providers` 配置键；channel 的标签是贡献 id（gateway 每个 channel id 最多一个实例）；
+  - 多个同时存活：错误会列出实例标签——此时应在工厂闭包中按实例捕获句柄（每次工厂调用都可闭包自己的）。provider 的标签是 `models.providers` 配置键；channel 的标签是渠道实例名（gateway 每个实例名一个适配器；多实例贡献须在工厂闭包捕获 per-instance 句柄）；
   - 不是本插件的贡献：跨插件查询不在 v1 契约内。
 - 退役无法跟踪的实例（冻结/封闭对象）**不予登记**，宿主会显式告警；宿主自己的契约校验负责报告残缺适配器，注册表从不给对象打补丁。
 - 声明的返回类型是 SPI 结构视图（`ModelProvider`、`PluginChannelAdapterLike`）。SPI 之外的插件自有方法（如 weixin 适配器的 `pair()`）运行时真实存在；TypeScript 作者可转换到自己的适配器接口。

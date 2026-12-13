@@ -244,13 +244,19 @@ describe('createChannelAdapterFromConfig — plugin routing', () => {
     ).rejects.toThrow(/missing send/);
   });
 
-  it('factory result name must equal the contribution id', async () => {
+  it('factory result name must equal the channel instance name', async () => {
     await expect(
       createChannelAdapterFromConfig(
         { plugin: 'feishu' },
         resolve({ pluginId: 'demo', id: 'feishu', factory: () => goodAdapter('wrong') }),
       ),
-    ).rejects.toThrow(/must equal the contribution id/);
+    ).rejects.toThrow(/must equal the contribution id "feishu"/);
+    await expect(
+      createChannelAdapterFromConfig(
+        { plugin: 'feishu', name: 'feishu-bot-1' },
+        resolve({ pluginId: 'demo', id: 'feishu', factory: () => goodAdapter('feishu') }),
+      ),
+    ).rejects.toThrow(/must equal the channel instance name "feishu-bot-1"/);
   });
 
   it('passes channelName / apiKey / options through verbatim and binds the name', async () => {
@@ -272,6 +278,68 @@ describe('createChannelAdapterFromConfig — plugin routing', () => {
       apiKey: 'secret-ref',
       options: { appId: 'cli_1', policy: { dmMode: 'open' } },
     });
+  });
+
+  it('channels[].name names the instance; same plugin can build multiple instances', async () => {
+    const seenNames: unknown[] = [];
+    const factory = (ctx: Record<string, unknown>) => {
+      seenNames.push(ctx.channelName);
+      return goodAdapter(ctx.channelName as string);
+    };
+    const record = { pluginId: 'demo', id: 'feishu', factory };
+    const first = await createChannelAdapterFromConfig({ plugin: 'feishu', name: 'feishu-bot-1' }, resolve(record));
+    const second = await createChannelAdapterFromConfig({ plugin: 'feishu', name: 'feishu-bot-2' }, resolve(record));
+    const unnamed = await createChannelAdapterFromConfig({ plugin: 'feishu' }, resolve(record));
+    expect(first.name).toBe('feishu-bot-1');
+    expect(second.name).toBe('feishu-bot-2');
+    expect(unnamed.name).toBe('feishu');
+    expect(seenNames).toEqual(['feishu-bot-1', 'feishu-bot-2', 'feishu']);
+  });
+
+  it('registers accepted instances under the channel instance name (multi-instance safe)', async () => {
+    const labels: string[] = [];
+    const record = {
+      pluginId: 'demo',
+      id: 'feishu',
+      factory: (ctx: { channelName: string }) => goodAdapter(ctx.channelName),
+      acceptInstance: (_instance: object, label: string) => {
+        labels.push(label);
+        return true;
+      },
+    };
+    await createChannelAdapterFromConfig({ plugin: 'feishu', name: 'feishu-bot-1' }, resolve(record));
+    await createChannelAdapterFromConfig({ plugin: 'feishu', name: 'feishu-bot-2' }, resolve(record));
+    await createChannelAdapterFromConfig({ plugin: 'feishu' }, resolve(record));
+    // label 传实例名：实例表按 (kind,key,label) 顶替，label 相同会把先注册的实例标成 retired
+    expect(labels).toEqual(['feishu-bot-1', 'feishu-bot-2', 'feishu']);
+  });
+
+  it('rejects empty / malformed / reserved instance names at the assembly gate', async () => {
+    const record = { pluginId: 'demo', id: 'feishu', factory: () => goodAdapter('x') };
+    await expect(
+      createChannelAdapterFromConfig({ plugin: 'feishu', name: '' }, resolve(record)),
+    ).rejects.toThrow(/must match/);
+    await expect(
+      createChannelAdapterFromConfig({ plugin: 'feishu', name: 'feishu bot' }, resolve(record)),
+    ).rejects.toThrow(/must match/);
+    await expect(
+      createChannelAdapterFromConfig({ plugin: 'feishu', name: 'ws' }, resolve(record)),
+    ).rejects.toThrow(/reserved/);
+  });
+});
+
+describe('ChannelConfigSchema — instance name gates', () => {
+  it('rejects instance names colliding with built-in adapters', () => {
+    expect(ChannelConfigSchema.safeParse({ plugin: 'feishu', name: 'http' }).success).toBe(false);
+    expect(ChannelConfigSchema.safeParse({ plugin: 'feishu', name: 'ws' }).success).toBe(false);
+  });
+
+  it('rejects malformed names and name on the type route; allows named plugin entries', () => {
+    expect(ChannelConfigSchema.safeParse({ plugin: 'feishu', name: 'bad name!' }).success).toBe(false);
+    expect(ChannelConfigSchema.safeParse({ plugin: 'feishu', name: '' }).success).toBe(false);
+    expect(ChannelConfigSchema.safeParse({ type: 'http', name: 'public-http' }).success).toBe(false);
+    expect(ChannelConfigSchema.safeParse({ plugin: 'feishu', name: 'feishu-bot-1' }).success).toBe(true);
+    expect(ChannelConfigSchema.safeParse({ plugin: 'feishu' }).success).toBe(true);
   });
 });
 

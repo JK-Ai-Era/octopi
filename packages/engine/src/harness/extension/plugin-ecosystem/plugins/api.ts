@@ -230,7 +230,12 @@ export interface PluginProviderRegistration {
  * for one `channels` config instance.
  */
 export interface PluginChannelFactoryContext {
-  /** The `channels` entry's `plugin` contribution id being instantiated. */
+  /**
+   * Channel instance name: the `channels` entry's `name` when set, else its
+   * `plugin` contribution id. The built adapter MUST set `name` to this value —
+   * it is the Gateway registry key (multi-instance contributions each get
+   * their own entry, e.g. two feishu bots under one contribution id).
+   */
   channelName: string;
   /** `${ENV_VAR}` placeholders already expanded; empty string means keyless. */
   apiKey: string;

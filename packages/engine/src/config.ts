@@ -7,6 +7,7 @@ import type { ModelConfig as _ModelConfig } from './harness/shared/types/agent-d
 import { getRunScope } from './harness/run/run-scope.js';
 import type { ModelProvider } from '@octopi-agent/core/interfaces/model-provider.js';
 import type { PluginProviderModelEntry } from './harness/extension/plugin-ecosystem/plugins/api.js';
+import { channelInstanceNameError } from './harness/extension/plugin-ecosystem/plugins/manifest.js';
 import type { BrowserStealthConfig } from './harness/extension/plugin-ecosystem/tools/browser-types.js';
 import { DEFAULT_CONTEXT_WINDOW } from '@octopi-agent/core/types/model-info.js';
 
@@ -397,6 +398,8 @@ export interface ChannelConfig {
   type?: string;
   /** 插件 Channel 贡献 id（manifest contributes.channels）；与 type 二选一 */
   plugin?: string;
+  /** 渠道实例名（可选，仅 plugin 路由）：缺省 = plugin 贡献 id；同插件多实例各自命名（如 feishu-bot-1、email-work） */
+  name?: string;
   /** 端口（HTTP channel 用） */
   port?: number;
   /**
@@ -1609,7 +1612,7 @@ export async function createProviderFromConfig(
  *
  * @param entry - channels[] 配置条目
  * @param resolvePluginChannel - 解析插件 Channel 工厂（`entry.plugin` 必需）
- * @returns ChannelAdapter 实例（最小契约校验，name 硬绑定贡献 id）
+ * @returns ChannelAdapter 实例（最小契约校验，name 绑定渠道实例名 `entry.name ?? 贡献 id`）
  */
 export async function createChannelAdapterFromConfig(
   entry: ChannelConfig,
@@ -1624,6 +1627,15 @@ export async function createChannelAdapterFromConfig(
     throw new Error(`Channel type "${entry.type}" has no built-in adapter (built-ins: http); use "plugin" for plugin channels`);
   }
   const ref = entry.plugin;
+  // 渠道实例名：entry.name 显式命名（同插件多实例，如 feishu-bot-1 / email-work）；
+  // 缺省回落贡献 id —— 存量单实例行为不变。装配闸自卫：直调/测试绕过 schema 也拒坏名。
+  if (entry.name !== undefined) {
+    const nameError = channelInstanceNameError(entry.name);
+    if (nameError !== null) {
+      throw new Error(`Channel "${ref}": channels[].name ${nameError}`);
+    }
+  }
+  const channelName = entry.name ?? ref;
   const record = resolvePluginChannel(ref);
   if (!record) {
     throw new Error(
@@ -1631,24 +1643,29 @@ export async function createChannelAdapterFromConfig(
     );
   }
   const built = await record.factory({
-    channelName: ref,
+    channelName,
     apiKey: entry.apiKey ?? '',
     options: entry.options ?? {},
   });
-  // 最小契约校验 + name 绑定：工厂结果必须挂在贡献 id 下，
+  // 最小契约校验 + name 绑定：工厂结果必须挂在渠道实例名下，
   // 否则 gateway 按 adapter.name 注册、回复按 msg.channel 路由都会错位
   for (const member of ['start', 'send', 'stop'] as const) {
     if (typeof built?.[member] !== 'function') {
-      throw new Error(`Channel "${ref}": plugin channel factory returned an invalid ChannelAdapter (missing ${member})`);
+      throw new Error(`Channel "${channelName}": plugin channel factory returned an invalid ChannelAdapter (missing ${member})`);
     }
   }
-  if (built.name !== ref) {
-    throw new Error(`Channel "${ref}": plugin channel factory returned adapter.name "${built.name}"; it must equal the contribution id "${ref}"`);
+  if (built.name !== channelName) {
+    throw new Error(
+      entry.name === undefined
+        ? `Channel "${channelName}": plugin channel factory returned adapter.name "${built.name}"; it must equal the contribution id "${ref}"`
+        : `Channel "${channelName}": plugin channel factory returned adapter.name "${built.name}"; it must equal the channel instance name "${channelName}" (channels[].name)`,
+    );
   }
-  // 出生 = 宿主验收：校验通过后登记实例，与 provider 同语义
-  if (record.acceptInstance && !record.acceptInstance(built, ref)) {
+  // 出生 = 宿主验收：校验通过后登记实例，与 provider 同语义。
+  // label 传渠道实例名（同贡献多实例不互顶替；热更替换同名实例仍正确退役旧者）
+  if (record.acceptInstance && !record.acceptInstance(built, channelName)) {
     console.warn(
-      `Channel "${ref}": plugin channel instance cannot be retirement-tracked (frozen); contribution lookup will report it as never instantiated`,
+      `Channel "${channelName}": plugin channel instance cannot be retirement-tracked (frozen); contribution lookup will report it as never instantiated`,
     );
   }
   return built;
