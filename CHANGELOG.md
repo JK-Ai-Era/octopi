@@ -6,7 +6,38 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.146.3 (2026-12-14)
+## v0.146.4 (2026-12-14)
+
+### feat(jobs): notification selection migrates to endpoint instances (P1 step 4)
+
+`JobNotifySpec` gains the `instance` shape — `notify = { "instance": "endpoint-*",
+"template" }` replaces `{channel, target}` (design `arch/notification-endpoints.md`
+§4). Resolution (`notifications/resolve-notify.ts`) routes instance-shaped jobs
+through the endpoint registry with **two gates**: the endpoint must be `enabled`
+AND paired (pairing-code authorization means nothing without this闸); legacy
+`{channel,target}` keeps working verbatim with a `JobService.open` startup
+warning (all hosts, not just gateway) and **no implicit rewrite**. Every
+resolution failure is a loud `notifyError` (`endpoint_not_found` /
+`endpoint_not_paired` / `endpoint_disabled` / `endpoint_invalid: <id>: <reason>` /
+`notify_target_missing` / `endpoint_registry_unavailable`) — never a silent skip.
+Endpoint-level `rateLimit` is now **enforced** on the send path (persisted
+hour/day windows, checked outside the retry loop, counted on success only).
+
+Hardening (independent review del-968e6e76, all 12 findings dispositioned):
+the WebUI job form and SDK DTO no longer silently erase `instance` on edit (the
+old round-trip dropped it and the job quietly stopped notifying — pinned by the
+form's `instance:<id>` encoding); validation fails loud on malformed notify
+input (`{instance: ''}`, stray `target`, non-string fields) instead of
+downgrading to "none"; `instance` ids are shape-checked at save time
+(`ENDPOINT_ID_RE` single-sourced in `notifications/types.ts`, reused by jobs);
+`contentHash` extracted to `harness/shared/hash.ts` (breaks the latent
+jobs↔notifications cycle); the job-tool guard now covers bare `target` and the
+schema description documents `template` again; design-doc section cites fixed
+(§4).
+
+Tests: 9 notify-shape/resolution cases (incl. pending-pairing, disabled,
+corrupt file, registry-missing) + 2 rate-limit cases (window rollover, perDay
+independence).
 
 ### fix(activation): real permission tightening for jobs/ and notifications/ registries
 

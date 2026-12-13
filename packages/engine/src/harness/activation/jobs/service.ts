@@ -20,6 +20,7 @@ import {
   promptHashOf,
   MAX_TIMEOUT_MS,
   type JobDefinition,
+  isLegacyNotify,
   type JobRun,
 } from './types.js';
 
@@ -112,6 +113,18 @@ export class JobService {
   async open(opts?: { arm?: boolean }): Promise<void> {
     if (this.opened) return;
     this.registry = new JobRegistry(this.options.jobsDir);
+    // 旧形状通知（channel/target）只读兼容 + 启动告警（arch/notification-endpoints.md §4：
+    // 无隐式重写）。放 service.open 而非 gateway：所有 JobService 宿主都有迁移信号。
+    {
+      const legacy = this.registry.load().records.filter((r) => isLegacyNotify(r.job.notify));
+      if (legacy.length > 0) {
+        console.warn(
+          `[jobs] ${legacy.length} job(s) use legacy notify {channel,target}; switch to notify.instance in the Jobs page: ${legacy
+            .map((r) => r.job.id)
+            .join(', ')}`,
+        );
+      }
+    }
     this.store = await JobStore.create(
       this.options.dbPath !== undefined ? { dbPath: this.options.dbPath } : undefined,
     );

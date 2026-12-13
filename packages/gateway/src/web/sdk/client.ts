@@ -359,7 +359,12 @@ export interface JobInputDto {
     compactAfterSuccess?: boolean;
   };
   prompt: string;
-  notify?: { channel: string; target?: string; template?: 'brief' | 'full' };
+  notify?: {
+    instance?: string;
+    channel?: string;
+    target?: string;
+    template?: 'brief' | 'full';
+  };
   catchUp?: 'skip' | 'fire_once';
 }
 

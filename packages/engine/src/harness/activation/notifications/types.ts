@@ -45,6 +45,14 @@ export type EndpointPairing =
   | { state: 'paired'; pairedAt: number };
 
 /** 通知端点声明（endpoint-*.json 文件内容） */
+/** 限速窗口记账（epoch 小时/天 key；窗口翻篇计数归零） */
+export interface EndpointRateWindow {
+  hourKey: number;
+  hourCount: number;
+  dayKey: number;
+  dayCount: number;
+}
+
 export interface NotificationEndpoint {
   /** 端点 id（= 文件名去 .json，如 endpoint-daily-report） */
   id: string;
@@ -58,6 +66,8 @@ export interface NotificationEndpoint {
   template: EndpointTemplate;
   /** 限速护栏（缺省全局默认） */
   rateLimit?: EndpointRateLimit;
+  /** 发送限速窗口记账（EndpointService.recordSend 推进；按 epoch 小时/天 key 归零） */
+  rateWindow?: EndpointRateWindow;
   /** 启停开关（停用不进选择器） */
   enabled: boolean;
   /** 配对授权状态 */
@@ -94,9 +104,22 @@ export class EndpointConflictError extends Error {
 
 /**
  * 文件内容 hash（乐观锁）。单一事实源：实现暂居 jobs/types.ts
- * （`contentHash`），与 JobRegistry 共用同一实现；将来抽到共享工具时改 import 即可。
+ * `contentHash` 已抽取到 `harness/shared/hash.ts`（单源，与 JobRegistry 共用）。
  */
-export { contentHash } from '../jobs/types.js';
+export { contentHash } from '../../shared/hash.js';
+
+/** 端点 id 形状（与文件名规则同源；jobs 声明面写入时也用它早失败——review #5） */
+export const ENDPOINT_ID_RE = /^endpoint-[a-zA-Z0-9_.-]+$/;
+
+/**
+ * 端点 id 形状判定
+ *
+ * @param id - 待判定 id
+ * @returns 是否合法端点 id
+ */
+export function isEndpointId(id: string): boolean {
+  return ENDPOINT_ID_RE.test(id);
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -212,5 +235,16 @@ export function validateEndpointDefinition(
     createdAt,
     // updatedAt 只在写入时推进（registry.create/update 设值）；读路径原样回环，不伪造"刚刚改过"
     updatedAt: optionalPositiveInt(raw.updatedAt, 'updatedAt') ?? now,
+    // 限速窗口记账透传（recordSend 推进；形状坏则丢弃并在下次发送重建——计数窗口本就易失）
+    ...(isPlainObject(raw.rateWindow)
+      ? {
+          rateWindow: {
+            hourKey: Number(raw.rateWindow.hourKey) || 0,
+            hourCount: Number(raw.rateWindow.hourCount) || 0,
+            dayKey: Number(raw.rateWindow.dayKey) || 0,
+            dayCount: Number(raw.rateWindow.dayCount) || 0,
+          },
+        }
+      : {}),
   };
 }

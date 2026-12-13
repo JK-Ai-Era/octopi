@@ -103,7 +103,12 @@ export function jobFormFromDef(job: JobListItemDto['job']): JobFormState {
     autoArchive: job.session?.autoArchive !== false,
     compactAfterSuccess: job.session?.compactAfterSuccess !== false,
     prompt: job.prompt,
-    notifyChannel: notify.channel === 'none' ? 'none' : notify.channel,
+    // instance 形状编码进 notifyChannel（`instance:<id>`）——保存原样回写，绝不静默丢（review #1）
+    notifyChannel: notify.instance
+      ? `instance:${notify.instance}`
+      : notify.channel === 'none' || notify.channel === undefined
+        ? 'none'
+        : notify.channel,
     notifyTarget: notify.target ?? '',
     notifyTemplate: notify.template === 'full' ? 'full' : 'brief',
     catchUp: job.catchUp === 'fire_once' ? 'fire_once' : 'skip',
@@ -130,8 +135,9 @@ export function jobFormToInput(f: JobFormState): JobInputDto {
           }),
     },
     prompt: f.prompt,
-    notify:
-      f.notifyChannel === 'none'
+    notify: f.notifyChannel.startsWith('instance:')
+      ? { instance: f.notifyChannel.slice('instance:'.length), template: f.notifyTemplate }
+      : f.notifyChannel === 'none'
         ? { channel: 'none', template: f.notifyTemplate }
         : { channel: f.notifyChannel, target: f.notifyTarget.trim(), template: f.notifyTemplate },
     catchUp: f.catchUp,
@@ -364,6 +370,11 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
                 onChange={(e) => set('notifyChannel', e.target.value)}
               >
                 <option value="none">{t('jobs.detail.notifyNone')}</option>
+                {f.notifyChannel.startsWith('instance:') && (
+                  <option value={f.notifyChannel}>
+                    {`端点 ${f.notifyChannel.slice('instance:'.length)}`}
+                  </option>
+                )}
                 {props.channels.map((c) => (
                   <option key={c.name} value={c.name}>
                     {c.name}

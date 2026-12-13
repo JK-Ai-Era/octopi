@@ -7,7 +7,9 @@
  * @layer harness/activation/jobs — agent-runtime 域；不 import orchestration（arch/agent-runtime.md §7）。
  */
 
-import { createHash } from 'node:crypto';
+import { contentHash } from '../../shared/hash.js';
+export { contentHash };
+import { ENDPOINT_ID_RE, isEndpointId } from '../notifications/types.js';
 import { parseCron, nextFireTime } from '@octopi-agent/core/primitives/cron.js';
 // 跨域只走 types：时长解析纯函数与其会话侧共用同一实现（单源，勿另抄）
 import { parseDurationMs } from '../../session/schedules/types.js';
@@ -54,14 +56,32 @@ export interface JobSessionSpec {
   compactAfterSuccess?: boolean;
 }
 
-/** 结果通知（arch/jobs.md §4） */
+/** 结果通知（arch/jobs.md §4；端点实例选择 arch/notification-endpoints.md §4） */
 export interface JobNotifySpec {
-  /** 'none' 或 IM 渠道 label（gateway.getChannelStatuses 滤内置枚举） */
-  channel: string;
-  /** 目标会话 conversationId */
+  /**
+   * 新形状（2026-12-14 起）：通知端点实例 id（`endpoint-*`）——选择器选端点、不填渠道参数。
+   * 与旧形状 channel/target 互斥（校验强制）；id 形状在写入时校验（save 时失败，不等点火）。
+   */
+  instance?: string;
+  /**
+   * 旧形状（只读兼容，写新任务用 instance）：'none' | IM 渠道 label
+   * （gateway.getChannelStatuses 滤内置枚举）
+   */
+  channel?: string;
+  /** 旧形状目标 conversationId */
   target?: string;
   /** brief=任务简报 | full=结果全文 */
   template: 'brief' | 'full';
+}
+
+/**
+ * 旧形状判定（启动告警/迁移提示用；arch/notification-endpoints.md §5 无隐式重写）
+ *
+ * @param notify - 通知声明（缺省视为不通知）
+ * @returns 是否旧形状（channel/target）
+ */
+export function isLegacyNotify(notify: JobNotifySpec | undefined): boolean {
+  return notify !== undefined && notify.instance === undefined && notify.channel !== undefined && notify.channel !== 'none';
 }
 
 /** 任务声明（jobs/job-*.json 文件体） */
@@ -134,9 +154,7 @@ export interface JobState {
  * @param content - 文件字节或提示词文本
  * @returns sha256 hex  16 位
  */
-export function contentHash(content: string): string {
-  return createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
-}
+// （实现已抽取至 ../../shared/hash.ts 单源；本文件顶部 import + 再导出）
 
 /** 回冲突（hash 乐观锁不匹配） */
 export class JobConflictError extends Error {
@@ -267,18 +285,49 @@ export function validateJobDefinition(
       sRaw.compactAfterSuccess === undefined ? true : sRaw.compactAfterSuccess === true;
   }
 
-  // notify
+  // notify（arch/notification-endpoints.md §4：instance 新形状 / channel+target 旧形状只读兼容）
   const nRaw = (raw.notify && typeof raw.notify === 'object' ? raw.notify : {}) as Record<
     string,
     unknown
   >;
-  const notify: JobNotifySpec = {
-    channel: typeof nRaw.channel === 'string' && nRaw.channel.trim() ? nRaw.channel.trim() : 'none',
-    template: nRaw.template === 'full' ? 'full' : 'brief',
-  };
-  if (typeof nRaw.target === 'string' && nRaw.target.trim()) notify.target = nRaw.target.trim();
-  if (notify.channel !== 'none' && !notify.target) {
-    problems.push('notify.target is required when notify.channel is not "none"');
+  const template: 'brief' | 'full' = nRaw.template === 'full' ? 'full' : 'brief';
+  let notify: JobNotifySpec;
+  const instanceRaw = nRaw.instance;
+  const instance =
+    typeof instanceRaw === 'string' && instanceRaw.trim() ? instanceRaw.trim() : undefined;
+  const channel =
+    typeof nRaw.channel === 'string' && nRaw.channel.trim() ? nRaw.channel.trim() : undefined;
+  const target =
+    typeof nRaw.target === 'string' && nRaw.target.trim() ? nRaw.target.trim() : undefined;
+  // fail-loud：声明了字段但形状坏（空串/非字符串/游离 target）→ 显式问题，绝不静默降级成 none
+  if (instanceRaw !== undefined && instance === undefined) {
+    problems.push('notify.instance must be a non-empty string');
+  }
+  if (nRaw.channel !== undefined && channel === undefined) {
+    problems.push('notify.channel must be a non-empty string');
+  }
+  if (nRaw.target !== undefined && target === undefined) {
+    problems.push('notify.target must be a non-empty string');
+  }
+  if (target !== undefined && channel === undefined && instance === undefined) {
+    problems.push('notify.target requires notify.channel (legacy shape)');
+  }
+  if (instance !== undefined) {
+    if (channel !== undefined || target !== undefined) {
+      problems.push('notify.instance is mutually exclusive with notify.channel/target (new shape replaces them)');
+    }
+    if (!isEndpointId(instance)) {
+      problems.push(`notify.instance must match ${ENDPOINT_ID_RE} (endpoint-*)`);
+    }
+    notify = { instance, template };
+  } else if (channel !== undefined && channel !== 'none') {
+    // 旧形状：只读兼容 + 无隐式重写（升级提示见 JobService.open 的启动告警）
+    if (!target) {
+      problems.push('notify.target is required when notify.channel is not "none" (legacy shape; prefer notify.instance)');
+    }
+    notify = { channel, target, template };
+  } else {
+    notify = { channel: 'none', template };
   }
 
   const catchUp: JobDefinition['catchUp'] = raw.catchUp === 'fire_once' ? 'fire_once' : 'skip';

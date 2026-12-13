@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { resolveContainedFile } from '../../shared/paths/resolve-contained-file.js';
 import { restrictToOwner } from '../../../file-mode.js';
 import {
+  ENDPOINT_ID_RE,
   EndpointConflictError,
   EndpointValidationError,
   contentHash,
@@ -50,7 +51,7 @@ export interface EndpointRegistryLoadResult {
 }
 
 const ENDPOINT_FILE_RE = /^endpoint-.+\.json$/;
-const ENDPOINT_ID_RE = /^endpoint-[a-zA-Z0-9_.-]+$/;
+// ENDPOINT_ID_RE 单源在 ./types.ts（jobs 声明面共用同一判定）
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

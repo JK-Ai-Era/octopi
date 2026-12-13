@@ -438,9 +438,11 @@ export function JobsWorkspace(props: JobsWorkspaceProps): React.ReactElement {
                 <div>
                   <span className="jobs-hint">{t('jobs.detail.notify')}</span>
                   <div>
-                    {selected.job.notify && selected.job.notify.channel !== 'none'
-                      ? `${selected.job.notify.channel}（${selected.job.notify.template ?? 'brief'}）`
-                      : t('jobs.detail.notifyNone')}
+                    {selected.job.notify && selected.job.notify.instance
+                      ? `端点 ${selected.job.notify.instance}（${selected.job.notify.template ?? 'brief'}）`
+                      : selected.job.notify && selected.job.notify.channel && selected.job.notify.channel !== 'none'
+                        ? `${selected.job.notify.channel}（${selected.job.notify.template ?? 'brief'}）`
+                        : t('jobs.detail.notifyNone')}
                   </div>
                 </div>
               </div>

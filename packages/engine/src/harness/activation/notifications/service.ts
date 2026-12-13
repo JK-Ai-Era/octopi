@@ -113,6 +113,62 @@ export class EndpointService {
   }
 
   /**
+   * 发送限速闸（arch/notification-endpoints.md §3 端点级 rateLimit）：超限抛错，
+   * 绝不静默放行；未配置 rateLimit 的端点不限。
+   *
+   * @param id - 端点 id
+   * @throws Error 超限（endpoint_rate_limited）或端点不存在
+   */
+  checkSendAllowed(id: string): void {
+    const record = this.registry.read(id);
+    if (!record) throw new Error(`endpoint_not_found: ${id}`);
+    const limit = record.endpoint.rateLimit;
+    if (!limit) return;
+    const now = this.now();
+    const hourKey = Math.floor(now / 3_600_000);
+    const dayKey = Math.floor(now / 86_400_000);
+    const win = record.endpoint.rateWindow;
+    const hourCount = win?.hourKey === hourKey ? win.hourCount : 0;
+    const dayCount = win?.dayKey === dayKey ? win.dayCount : 0;
+    if (
+      (limit.perHour !== undefined && hourCount >= limit.perHour) ||
+      (limit.perDay !== undefined && dayCount >= limit.perDay)
+    ) {
+      throw new Error(
+        `endpoint_rate_limited: "${id}" (hour ${hourCount}/${limit.perHour ?? '∞'}, day ${dayCount}/${limit.perDay ?? '∞'})`,
+      );
+    }
+  }
+
+  /**
+   * 发送成功后记账（推进端点文件 rateWindow；hash 乐观锁写回）
+   *
+   * @param id - 端点 id
+   */
+  recordSend(id: string): void {
+    const now = this.now();
+    const hourKey = Math.floor(now / 3_600_000);
+    const dayKey = Math.floor(now / 86_400_000);
+    this.registry.update(id, (raw) => {
+      const prev = (raw.rateWindow ?? {}) as {
+        hourKey?: number;
+        hourCount?: number;
+        dayKey?: number;
+        dayCount?: number;
+      };
+      return {
+        ...raw,
+        rateWindow: {
+          hourKey,
+          hourCount: prev.hourKey === hourKey ? (prev.hourCount ?? 0) + 1 : 1,
+          dayKey,
+          dayCount: prev.dayKey === dayKey ? (prev.dayCount ?? 0) + 1 : 1,
+        },
+      };
+    });
+  }
+
+  /**
    * 发起配对：生成 6 位码 → scrypt 落盘 → 经渠道发到目标。
    * 明文码不出现在返回值/文件/日志——只随 sendPairingCode 送达目标。
    * 锁定期内拒绝发码（防"重发重置计数"绕锁 + 防刷目标信箱）。

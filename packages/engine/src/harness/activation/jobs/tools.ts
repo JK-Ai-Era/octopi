@@ -109,10 +109,15 @@ export async function executeJobToolAction(
     case 'create': {
       // 通知渠道/目标是人类绑定面（arch/jobs.md §4/§3.6）：工具面不得代选——
       // 防提示注入把无人值守输出推到任意会话（出站消息通道）。
-      const notify = args.notify as { channel?: unknown } | undefined;
-      if (notify && notify.channel !== undefined && notify.channel !== 'none') {
+      const notify = args.notify as { channel?: unknown; instance?: unknown; target?: unknown } | undefined;
+      if (
+        notify &&
+        ((notify.channel !== undefined && notify.channel !== 'none') ||
+          notify.instance !== undefined ||
+          notify.target !== undefined)
+      ) {
         throw new Error(
-          'job_forbidden: notification channel/target are human-configured (set them in the Jobs page)',
+          'job_forbidden: notification channel/target/instance are human-configured (set them in the Jobs page)',
         );
       }
       const agentId = typeof args.agentId === 'string' ? args.agentId.trim() : '';
@@ -255,7 +260,7 @@ export function createJobToolDefinitions(bridge: JobToolBridge): RegisteredTool[
           notify: {
             type: 'object',
             description:
-              'Result notification: {"channel":"none"|"feishu"|"weixin","target":"...","template":"brief"|"full"}. Optional.',
+              'Result notification: {"channel":"none"} (default), optional "template":"brief"|"full" — channels/targets/instances are human-configured in the Jobs page (tool calls setting them are rejected).',
           },
         },
       },

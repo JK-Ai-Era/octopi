@@ -630,6 +630,10 @@ export class Gateway {
   private sessionSchedules?: import('@octopi-agent/engine/harness/session/schedules/service.js').SessionScheduleService;
   /** 配置驱动定时任务（arch/jobs.md）；进程级单例 + jobs/ + jobs.db */
   private jobService?: import('@octopi-agent/engine/harness/activation/jobs/service.js').JobService;
+  /** 通知端点注册表（arch/notification-endpoints.md）：~/.octopi/notifications/，jobs 通知解析用 */
+  private endpointRegistry?: import('@octopi-agent/engine/harness/activation/notifications/registry.js').EndpointRegistry;
+  /** 通知端点服务（配对码发信 + 发送限速；arch/notification-endpoints.md §3.1/§3） */
+  private endpointService?: import('@octopi-agent/engine/harness/activation/notifications/service.js').EndpointService;
   /** 租户与定义面（arch/multi-tenancy.md，Q12）：registry.db 进程内单例 */
   private registry?: import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService;
   /** registry 托管 agent 运行时桥（T2）：家当物化 + 定义换装；宿主注入（daemon，start 前） */
@@ -1368,6 +1372,27 @@ export class Gateway {
       );
       const { getOctopiHome } = await import('@octopi-agent/engine/paths.js');
       const { join } = await import('node:path');
+      const { EndpointRegistry } = await import(
+        '@octopi-agent/engine/harness/activation/notifications/registry.js'
+      );
+      this.endpointRegistry = new EndpointRegistry(join(getOctopiHome(), 'notifications'));
+      const { EndpointService } = await import(
+        '@octopi-agent/engine/harness/activation/notifications/service.js'
+      );
+      // 配对码发信 = 端点的 channel 实例 + 目标（arch/notification-endpoints.md §3.1：
+      // 明文码只随这条消息送达目标）。同时承载发送限速记账。
+      this.endpointService = new EndpointService(this.endpointRegistry, async (endpoint, code) => {
+        const adapter = this.channels.get(endpoint.channel);
+        if (!adapter) {
+          throw new Error(`channel_not_found: ${endpoint.channel}`);
+        }
+        await adapter.send({
+          channel: endpoint.channel,
+          conversationId: endpoint.target,
+          content: `端点「${endpoint.name}」配对码：${code}（10 分钟内有效）`,
+          metadata: { subject: '[octopi] 通知端点配对' },
+        });
+      });
       this.jobService = new JobService({
         jobsDir: join(getOctopiHome(), 'jobs'),
         dbPath: join(getOctopiHome(), 'jobs.db'),
@@ -4969,10 +4994,27 @@ export class Gateway {
     summary: string,
     runId?: string,
   ): Promise<string | undefined> {
-    const channel = job.notify?.channel;
-    const target = job.notify?.target;
-    if (!channel || channel === 'none' || !target) {
+    // 路由解析（arch/notification-endpoints.md §5）：instance 查端点注册表（配对闸），
+    // 旧形状 channel/target 只读兼容；解析失败 fail-loud 进 notifyError，绝不静默跳过。
+    const { resolveJobNotifyRoute } = await import(
+      '@octopi-agent/engine/harness/activation/notifications/resolve-notify.js'
+    );
+    const resolution = resolveJobNotifyRoute(job.notify, this.endpointRegistry);
+    if (resolution.kind === 'skip') {
       return undefined;
+    }
+    if (resolution.kind === 'error') {
+      return resolution.error;
+    }
+    const { channel, target } = resolution;
+    const endpointId = job.notify?.instance;
+    if (endpointId && this.endpointService) {
+      // 限速闸在重试环外：超限直接进 notifyError，不浪费重试
+      try {
+        this.endpointService.checkSendAllowed(endpointId);
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
     }
     const ok = outcome.status === 'ran' || outcome.status === 'accepted';
     // full 模板超长时 fail-loud 标注（arch/jobs.md §4.1：不静默截）；
@@ -4998,13 +5040,18 @@ export class Gateway {
       }
       await adapter.send({ channel, conversationId: target, content });
     };
+    const recordSend = (): void => {
+      if (endpointId && this.endpointService) this.endpointService.recordSend(endpointId);
+    };
     try {
       await sendOnce();
+      recordSend();
       return undefined;
     } catch (err) {
       const first = err instanceof Error ? err.message : String(err);
       try {
         await sendOnce();
+        recordSend();
         return undefined;
       } catch (err2) {
         const second = err2 instanceof Error ? err2.message : String(err2);
