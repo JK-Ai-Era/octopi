@@ -6,6 +6,16 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.145.1 (2026-12-14)
+
+### fix(webui): trim the service-restart hint sentence
+
+Drop the redundant lead sentence from the Settings → Services restart hint
+(both languages); the remaining text covers the actual caveats (brief
+unavailability, in-flight sessions listed and confirmed).
+
+---
+
 ## v0.145.0 (2026-12-14)
 
 ### feat(service): service restart API + guided restart in the console (restart only)
