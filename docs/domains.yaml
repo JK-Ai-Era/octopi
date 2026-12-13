@@ -307,6 +307,7 @@ module_catalog:
   - { id: activation, domain: activation }
   - { id: activation/sources, domain: activation }
   - { id: activation/jobs, domain: activation }
+  - { id: activation/notifications, domain: activation }
 
   # Run
   - { id: run, domain: run }

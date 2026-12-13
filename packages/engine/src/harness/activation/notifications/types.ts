@@ -1,0 +1,216 @@
+/**
+ * NotificationEndpoint types — 通知端点声明（arch/notification-endpoints.md）
+ *
+ * 真源：~/.octopi/notifications/endpoint-*.json（一端点一文件）。
+ * 人可手改；写回走 hash 乐观锁（registry.ts，并发冲突显式报错，绝不静默覆盖）。
+ * 一个端点 = 渠道实例 + 渠道语义地址 + 配对授权状态（配置端点即授权，
+ * 配对码回填前仅"待配对"，不进发送选择器）。
+ */
+
+/** 结果消息模板（brief=简报 / full=全文，jobs 同源语义） */
+export type EndpointTemplate = 'brief' | 'full';
+
+/** 发送限速护栏（可配置；缺省走全局默认，见 arch/email.md §5） */
+export interface EndpointRateLimit {
+  /** 每小时发送上限（正整数） */
+  perHour?: number;
+  /** 每日发送上限（正整数） */
+  perDay?: number;
+}
+
+/**
+ * 配对授权状态（arch/notification-endpoints.md §4）：
+ * - `unpaired`：未发码（新建或改目标后的初始态）
+ * - `pending`：已发码待回填（10 分钟过期；连错 5 次锁 15 分钟；重发即换码）
+ * - `paired`：已配对生效（进发送选择器）
+ *
+ * 改 `channel`/`target` = 作废重配（service 层强制回到 `unpaired`）。
+ * codeHash/scrypt 加盐存储；明文码只随发码消息送达目标（sendPairingCode），不进返回值/不落盘。
+ */
+export type EndpointPairing =
+  | { state: 'unpaired' }
+  | {
+      state: 'pending';
+      /** scrypt(code, salt) 十六进制 */
+      codeHash: string;
+      /** 每码独立盐 */
+      codeSalt: string;
+      /** 过期时间（epoch ms，缺省发码后 10 分钟） */
+      expiresAt: number;
+      /** 已尝试回填次数（≥5 锁定） */
+      attempts: number;
+      /** 锁定截止（epoch ms；连错 5 次后 15 分钟） */
+      lockedUntil?: number;
+    }
+  | { state: 'paired'; pairedAt: number };
+
+/** 通知端点声明（endpoint-*.json 文件内容） */
+export interface NotificationEndpoint {
+  /** 端点 id（= 文件名去 .json，如 endpoint-daily-report） */
+  id: string;
+  /** 展示名（进选择器的人话，如「日报→我」） */
+  name: string;
+  /** 渠道实例名（channels[].name ?? 插件贡献 id） */
+  channel: string;
+  /** 渠道语义地址（email=收件人地址；feishu=conversationId） */
+  target: string;
+  /** 默认消息模板 */
+  template: EndpointTemplate;
+  /** 限速护栏（缺省全局默认） */
+  rateLimit?: EndpointRateLimit;
+  /** 启停开关（停用不进选择器） */
+  enabled: boolean;
+  /** 配对授权状态 */
+  pairing: EndpointPairing;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 端点声明非法（文件不落盘） */
+export class EndpointValidationError extends Error {
+  /** @param message - 具体非法原因 */
+  constructor(message: string) {
+    super(message);
+    this.name = 'EndpointValidationError';
+  }
+}
+
+/** 并发写冲突（hash 乐观锁失败，绝不静默覆盖） */
+export class EndpointConflictError extends Error {
+  /**
+   * @param id - 端点 id
+   * @param expectedHash - 调用方持有的 hash
+   * @param actualHash - 文件当前 hash
+   */
+  constructor(
+    readonly id: string,
+    readonly expectedHash: string,
+    readonly actualHash: string,
+  ) {
+    super(`endpoint_conflict: "${id}" was modified concurrently (expected ${expectedHash}, actual ${actualHash})`);
+    this.name = 'EndpointConflictError';
+  }
+}
+
+/**
+ * 文件内容 hash（乐观锁）。单一事实源：实现暂居 jobs/types.ts
+ * （`contentHash`），与 JobRegistry 共用同一实现；将来抽到共享工具时改 import 即可。
+ */
+export { contentHash } from '../jobs/types.js';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function requireNonEmptyString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new EndpointValidationError(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+
+function optionalPositiveInt(value: unknown, field: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new EndpointValidationError(`${field} must be a positive integer`);
+  }
+  return value;
+}
+
+function validatePairing(raw: unknown): EndpointPairing {
+  if (!isPlainObject(raw) || typeof raw.state !== 'string') {
+    throw new EndpointValidationError('pairing must be an object with a state');
+  }
+  switch (raw.state) {
+    case 'unpaired':
+      return { state: 'unpaired' };
+    case 'pending': {
+      const codeHash = requireNonEmptyString(raw.codeHash, 'pairing.codeHash');
+      const codeSalt = requireNonEmptyString(raw.codeSalt, 'pairing.codeSalt');
+      const expiresAt = optionalPositiveInt(raw.expiresAt, 'pairing.expiresAt');
+      if (expiresAt === undefined) {
+        throw new EndpointValidationError('pairing.pending requires expiresAt');
+      }
+      if (typeof raw.attempts !== 'number' || !Number.isInteger(raw.attempts) || raw.attempts < 0) {
+        throw new EndpointValidationError('pairing.attempts must be a non-negative integer');
+      }
+      const attempts = raw.attempts;
+      const lockedUntil = optionalPositiveInt(raw.lockedUntil, 'pairing.lockedUntil');
+      return {
+        state: 'pending',
+        codeHash,
+        codeSalt,
+        expiresAt,
+        attempts,
+        ...(lockedUntil === undefined ? {} : { lockedUntil }),
+      };
+    }
+    case 'paired': {
+      const pairedAt = optionalPositiveInt(raw.pairedAt, 'pairing.pairedAt');
+      if (pairedAt === undefined) {
+        throw new EndpointValidationError('pairing.paired requires pairedAt');
+      }
+      return { state: 'paired', pairedAt };
+    }
+    default:
+      throw new EndpointValidationError(`pairing.state must be unpaired | pending | paired, got "${raw.state}"`);
+  }
+}
+
+/**
+ * 校验端点声明（先校验后落盘：改坏的声明不许进文件）
+ *
+ * @param raw - 原始 JSON 对象（未知键不丢，返回值只取已知字段）
+ * @param id - 端点 id（= 文件名去 .json）
+ * @param now - 当前时间（epoch ms，供 updatedAt 归一）
+ * @returns 校验后的端点声明
+ * @throws {EndpointValidationError} 声明非法
+ */
+export function validateEndpointDefinition(
+  raw: Record<string, unknown>,
+  id: string,
+  now: number,
+): NotificationEndpoint {
+  const name = requireNonEmptyString(raw.name, 'name');
+  const channel = requireNonEmptyString(raw.channel, 'channel');
+  const target = requireNonEmptyString(raw.target, 'target');
+  const template = raw.template ?? 'brief';
+  if (template !== 'brief' && template !== 'full') {
+    throw new EndpointValidationError(`template must be brief | full, got "${String(template)}"`);
+  }
+  const enabled = raw.enabled ?? true;
+  if (typeof enabled !== 'boolean') {
+    throw new EndpointValidationError('enabled must be a boolean');
+  }
+  let rateLimit: EndpointRateLimit | undefined;
+  if (raw.rateLimit !== undefined) {
+    if (!isPlainObject(raw.rateLimit)) {
+      throw new EndpointValidationError('rateLimit must be an object');
+    }
+    const perHour = optionalPositiveInt(raw.rateLimit.perHour, 'rateLimit.perHour');
+    const perDay = optionalPositiveInt(raw.rateLimit.perDay, 'rateLimit.perDay');
+    rateLimit = {
+      ...(perHour === undefined ? {} : { perHour }),
+      ...(perDay === undefined ? {} : { perDay }),
+    };
+  }
+  const pairing = validatePairing(raw.pairing ?? { state: 'unpaired' });
+  // id 真源 = 文件名；文件里的 id 只作自描述，不一致即 fail-loud（绝不静默改写）
+  if (raw.id !== undefined && raw.id !== id) {
+    throw new EndpointValidationError(`id "${String(raw.id)}" does not match filename-derived id "${id}"`);
+  }
+  const createdAt = optionalPositiveInt(raw.createdAt, 'createdAt') ?? now;
+  return {
+    id,
+    name,
+    channel,
+    target,
+    template,
+    ...(rateLimit === undefined ? {} : { rateLimit }),
+    enabled,
+    pairing,
+    createdAt,
+    // updatedAt 只在写入时推进（registry.create/update 设值）；读路径原样回环，不伪造"刚刚改过"
+    updatedAt: optionalPositiveInt(raw.updatedAt, 'updatedAt') ?? now,
+  };
+}

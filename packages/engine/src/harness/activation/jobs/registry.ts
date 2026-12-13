@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { resolveContainedFile } from '../../shared/paths/resolve-contained-file.js';
 import {
   JobConflictError,
   JobValidationError,
@@ -59,7 +60,8 @@ export class JobRegistry {
   }
 
   private pathOf(id: string): string {
-    return join(this.dir, `${id}.json`);
+    // containment 单源护栏：id 可来自 API/手改，不许逃出 jobs/
+    return resolveContainedFile(this.dir, `${id}.json`);
   }
 
   /**

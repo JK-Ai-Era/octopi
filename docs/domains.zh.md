@@ -230,3 +230,4 @@
 | 2026-09-26 | **域优先目录落地**：`packages/engine/src/harness/` 顶层 = 10 域 + observability + shared；tool-effect 并入 execution-environment；knowledge 契约合一；孤儿文件归 session/ 与 run/ |
 | 2026-09-26 | 初版：10 产品域（Memory/Knowledge 分立；Collaboration 独立且计入）；清单 `domains.yaml` |
 | 2026-10-12 | 清单补登 `session/attachments` `activation/sources` `context/constitution` `memory/sqlite`；document-extract 计入横切能力（能力 3 + 基建 3）；tool-effect 并入 execution-environment 落账；移除过期孤儿注记；目录清单 CI 校验落地（`tests/architecture/domains-catalog.test.ts`） |
+| 2026-12-14 | 清单补登 `activation/notifications`（通知端点注册表 + 配对码授权，邮件内置化 P1；见 `arch/notification-endpoints.md`） |

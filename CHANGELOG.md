@@ -6,7 +6,36 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.146.0 (2026-12-14)
+## v0.146.1 (2026-12-14)
+
+### feat(notifications): notification endpoint registry + pairing-code authorization
+
+New `activation/notifications` module (email-integration P1 step 2, design at
+`arch/notification-endpoints.md` §3/§3.1): `EndpointRegistry` — one endpoint per
+file under `~/.octopi/notifications/endpoint-*.json` (hash optimistic lock,
+atomic unique-tmp+rename writes, unknown JSON keys preserved, dir 0700 / files
+0600, clock injectable) — plus `EndpointService`, the pairing-code authorization
+state machine: 6-digit code delivered only through the channel callback (never
+returned, persisted, or logged), scrypt-hashed per-code salt, 10-minute expiry,
+5 wrong attempts lock 15 minutes **and refuse re-issue during cooldown** (a
+resend used to reset the counter, voiding the lock), target changes void pairing,
+and a failed delivery rolls `pending` back so no undelivered code is left on
+disk. The public `PairingIssue` projection carries no pairing material.
+
+Hardening (independent review del-a0d00632, all findings dispositioned):
+endpoint ids are containment-checked through a shared single-source path guard
+(`harness/shared/paths/resolve-contained-file.ts`) on every registry entry —
+`read`/`update`/`delete` used to accept `../` ids and could reach any
+endpoint-shaped file; `updatedAt` no longer fabricates a fresh timestamp on
+every read (it round-trips); ids are persisted and filename-mismatched `id`
+fields fail loud. The same containment guard is applied to `JobRegistry.pathOf`
+(same root shape). Honest lock wording: detected conflicts fail loud;
+cross-process undetected races remain last-writer-wins (true CAS needs file
+locks — documented give-up).
+
+`docs/domains.yaml` registers `activation/notifications` (catalog CI); docs
+change-log rows added in both languages. Tests: 17 new cases covering traversal,
+lock cooldown, re-issue, expiry, rollback, conflicts, and timestamp round-trip.
 
 ### feat(engine): channel instance names — one plugin contribution, many channel instances
 
