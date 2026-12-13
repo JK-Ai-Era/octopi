@@ -1,7 +1,7 @@
 /**
  * i18n 分片：misc — FileDelivery / ClientToolCallCard / ErrorCard /
- * error-classify / MarkdownMessage / OpFeedback / DescriptionSourceBadge。
- * 契约见 arch/i18n-extraction-spec.md。
+ * error-classify / MarkdownMessage / OpFeedback / DescriptionSourceBadge /
+ * ServiceRestartButton。契约见 arch/i18n-extraction-spec.md。
  *
  * @module
  */
@@ -68,6 +68,16 @@ export const zh = {
   'descriptionSourceBadge.heuristicTitle': '此描述由启发式规则（名称/路径推断）生成；人工描述优先于它',
   'descriptionSourceBadge.blockedSecretLabel': '启发式 · 密钥封锁',
   'descriptionSourceBadge.blockedSecretTitle': '抽样含密钥形态，素材未外发（fail-safe）；描述为启发式兜底',
+
+  'serviceRestart.label': '重启服务',
+  'serviceRestart.probing': '检测中…',
+  'serviceRestart.restarting': '重启中，等待服务恢复…',
+  'serviceRestart.recovered': '服务已恢复',
+  'serviceRestart.failed': '重启失败：{error}',
+  'serviceRestart.waitTimeout': '等待服务恢复超时——请检查服务状态（gateway.log）',
+  'serviceRestart.confirmLine': '{title}（{agents} · {runs} 个 run）',
+  'serviceRestart.confirmRuns':
+    '以下会话正在运行中，重启服务会中断这些会话：\n{list}\n\n确定要重启吗？（取消 = 不重启）',
 } as const;
 
 export const en: Record<keyof typeof zh, string> = {
@@ -136,4 +146,14 @@ export const en: Record<keyof typeof zh, string> = {
   'descriptionSourceBadge.blockedSecretLabel': 'Heuristic · secret blocked',
   'descriptionSourceBadge.blockedSecretTitle':
     'Sample contained secret-like material, so nothing was sent out (fail-safe); the description falls back to heuristics',
+
+  'serviceRestart.label': 'Restart service',
+  'serviceRestart.probing': 'Checking…',
+  'serviceRestart.restarting': 'Restarting — waiting for the service to come back…',
+  'serviceRestart.recovered': 'Service is back',
+  'serviceRestart.failed': 'Restart failed: {error}',
+  'serviceRestart.waitTimeout': 'Timed out waiting for the service to recover — check service status (gateway.log)',
+  'serviceRestart.confirmLine': '{title} ({agents} · {runs} run(s))',
+  'serviceRestart.confirmRuns':
+    'These sessions have runs in flight — restarting will interrupt them:\n{list}\n\nRestart anyway? (Cancel = do not restart)',
 };

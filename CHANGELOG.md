@@ -6,6 +6,45 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.145.0 (2026-12-14)
+
+### feat(service): service restart API + guided restart in the console (restart only)
+
+`POST /api/v1/service/restart` restarts the gateway service — restart only,
+never a stop — and refuses to interrupt runs silently: it first lists the
+sessions with runs in flight (`409 service_restart_runs_active` +
+`runningSessions`), and only an acknowledgment covering those sessions passes
+the gate (re-checked at confirm time, so runs that started inside the
+confirmation window get their own refusal). Unauthenticated deployments get
+`503 service_restart_unauthenticated` (same gate as plugin toggles — restart is
+not a pure stop-the-bleed move); deployments without service-control wiring
+(embedded / manual run) get `503 service_restart_unavailable` instead of a fake
+success.
+
+- **Mechanics**: the gateway spawns a detached `octopi serve respawn <pid>`
+  helper — wait for the dying gateway to exit, then `serveStartCommand` (the
+  single daemon-spawn source: pid file, port preflight, readiness wait, log
+  marker) — and shuts itself down gracefully after the 202 flushes. WebUI is
+  intentionally left running (unlike `serve restart`, which stops it): the
+  restart swaps the gateway process tree only. Repeat triggers are idempotent
+  (one respawn helper); a stuck old process is force-killed past a 30s grace,
+  and a helper that cannot converge fails loud in gateway.log instead of
+  half-restarting.
+- **Console**: Settings → Services gains a service-management card with the
+  restart button — with runs in flight the confirmation dialog lists the
+  sessions ("restart will interrupt them") and Cancel aborts; after the
+  go-ahead the button polls `/health` and confirms recovery by **instance
+  identity** (`startedAt` changes across the restart; servers without it fall
+  back to observe-outage-then-reachability, so the old process's last breath is
+  never mistaken for the new instance; timeout reports failure honestly). The
+  Plugins page's "needs restart" banner now offers the same guided restart
+  inline, so enable/disable → restart is one guided flow.
+- `AgentRuntime.listActiveRuns()` is the preflight data source: registration is
+  dispatch-level (gateway process), so runs executing in run-serve children
+  still show up; in-run sub-runs ride their parent session's entry.
+
+---
+
 ## v0.144.1 (2026-12-12)
 
 ### feat(run): narrow agent builds to what the run needs (B2 decision)

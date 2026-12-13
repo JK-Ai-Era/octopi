@@ -1085,6 +1085,94 @@ export async function serveRestartCommand(args: CliArgs): Promise<void> {
   await serveStartCommand(args);
 }
 
+/** 服务重启助手的进程面依赖（测试注入用；缺省走真实实现） */
+export interface ServeRespawnDeps {
+  isProcessAlive: (pid: number) => boolean;
+  killProcess: (pid: number, opts?: { timeoutMs?: number }) => Promise<boolean>;
+  delay: (ms: number) => Promise<void>;
+  now: () => number;
+  /** pid 文件登记的网关（强杀归属校验用；null = 无登记） */
+  readPidFile: () => { pid: number } | null;
+  start: (args: CliArgs) => Promise<void>;
+}
+
+/** 等旧进程退出的宽限上限（超时未退 = 停机卡死，走强杀兜底） */
+const RESPAWN_WAIT_MS = 30_000;
+/** 强杀后二次等待上限（仍活 = 无法收敛，fail-loud 收场） */
+const RESPAWN_FORCE_WAIT_MS = 10_000;
+
+/**
+ * `octopi serve respawn <pid>`（内部子命令）：服务重启 API 的 respawn 助手。
+ *
+ * 由 POST /api/v1/service/restart 从网关进程内拉起（detached，输出并入 gateway.log）：
+ * 等旧网关进程退出后重拉守护进程（`serveStartCommand` 单源，pid 文件/端口预检/
+ * 就绪等待/日志标记都在那）。不用 `serve restart` 的 stop+start 是因为 stop 会顺带
+ * 停 WebUI——重启服务只换网关进程树，控制台静态面保持在线。
+ *
+ * @param args - CLI 参数；`target` = 等待退出的旧网关 pid，config/port 透传给 start
+ * @param deps - 进程面依赖（测试注入；缺省真实实现）
+ * @returns 旧进程退出后完成守护进程重拉（失败 fail-loud 退出码 1，不静默半重启）
+ */
+export async function serveRespawnCommand(
+  args: CliArgs,
+  deps: ServeRespawnDeps = {
+    isProcessAlive,
+    killProcess,
+    delay,
+    now: () => Date.now(),
+    readPidFile,
+    start: serveStartCommand,
+  },
+): Promise<void> {
+  const waitPid = Number(args.target);
+  if (!Number.isInteger(waitPid) || waitPid <= 0) {
+    console.error(
+      '❌ serve respawn: missing/invalid <pid> (usage: octopi serve respawn <pid> [--config <path>] [--port <n>])',
+    );
+    return process.exit(1);
+  }
+  if (waitPid === process.pid) {
+    console.error('❌ serve respawn: <pid> must be the dying gateway, not the respawn helper');
+    return process.exit(1);
+  }
+
+  // 归属校验（评审 m5）：强杀不可逆，只对「pid 文件登记的网关」执行；手动误用
+  // （指向无关进程）时等待照旧、拒绝强杀，fail-loud 收场，不误杀无关进程
+  const owned = deps.readPidFile()?.pid === waitPid;
+
+  // 等旧进程退出（API 重启路径：旧网关回完 202 后自行优雅停机）。
+  // 超时未退 = 停机卡死：强杀兜底（重启必须收敛），仍不退则 fail-loud 收场。
+  const waitDeadline = deps.now() + RESPAWN_WAIT_MS;
+  while (deps.isProcessAlive(waitPid)) {
+    if (deps.now() > waitDeadline) {
+      if (!owned) {
+        console.error(
+          `❌ serve respawn: PID ${waitPid} is not the recorded gateway (pid file mismatch/absent) — refusing to force-kill`,
+        );
+        return process.exit(1);
+      }
+      console.warn(
+        `⚠️  Old Gateway PID ${waitPid} did not exit within ${RESPAWN_WAIT_MS / 1000}s — force killing...`,
+      );
+      await deps.killProcess(waitPid, { timeoutMs: 5000 });
+      break;
+    }
+    await deps.delay(200);
+  }
+  const forceDeadline = deps.now() + RESPAWN_FORCE_WAIT_MS;
+  while (deps.isProcessAlive(waitPid) && deps.now() <= forceDeadline) {
+    await deps.delay(200);
+  }
+  if (deps.isProcessAlive(waitPid)) {
+    console.error(
+      `❌ serve respawn: old Gateway PID ${waitPid} is still alive after kill — not starting a replacement (resolve manually: octopi serve stop)`,
+    );
+    return process.exit(1);
+  }
+
+  await deps.start(args);
+}
+
 /** 读运行中网关的特权状态（ops P4；不可达时如实返回 null，不编造） */
 async function fetchPrivilegedMarker(
   port: number,
@@ -1169,6 +1257,9 @@ export async function serveCommand(args: CliArgs): Promise<void> {
       return serveStopCommand(args);
     case 'restart':
       return serveRestartCommand(args);
+    case 'respawn':
+      // 内部子命令（服务重启 API 的助手；不进帮助文本，见 serveRespawnCommand）
+      return serveRespawnCommand(args);
     case 'status':
       return serveStatusCommand(args);
     case 'fg':
@@ -1178,7 +1269,7 @@ export async function serveCommand(args: CliArgs): Promise<void> {
       return serveFgCommand(args);
     default:
       console.error(`Unknown serve subcommand: ${args.subcommand}`);
-      console.error('Valid subcommands: start, stop, restart, status, fg');
+      console.error('Valid subcommands: start, stop, restart, status, fg (respawn is internal)');
       process.exit(1);
   }
 }
@@ -1354,6 +1445,51 @@ async function startGatewayBlocking(
     // 残留写路径不投影——M4 过渡面，随 §9.6 收口；boot 前 ensureSessionIndexFresh 对齐存量）。
     // index 仍传给 history port 供检索查询（读侧不受影响）。
   });
+
+  // 服务重启面接线（POST /api/v1/service/restart 的执行腿）：拉起 respawn 助手
+  // （`serve respawn`：等本进程退出后重拉守护进程）+ 延迟优雅停机让 202 先刷出。
+  // fg / daemon 同一语义（与 `octopi serve restart` 一致：重启后是守护进程）。
+  // 闭包引用下方 shutdown / listenPort：调用发生在 start 完成后，无 TDZ 窗口。
+  gatewayConfig.serviceControl = {
+    restart: async () => {
+      // fg 直跑时也受理（与 `octopi serve restart` 同语义：重启后是守护进程）——
+      // 如实提示，不让前台用户误以为还挂在终端上（评审 n3）
+      if (process.env.OCTOPI_DAEMON !== '1') {
+        console.log(
+          '[CLI] restart requested outside daemon mode — the replacement service will run as a background daemon (octopi serve status/stop)',
+        );
+      }
+      const cliPath = resolve(process.argv[1]);
+      const helperArgs = ['serve', 'respawn', String(process.pid), '--port', String(listenPort)];
+      if (configPath) helperArgs.push('--config', configPath);
+      // 与 serveStartCommand 同口径：先建日志目录再 open（缺目录时 ENOENT 会把重启打成 500）
+      mkdirSync(dirname(getGatewayLogPath()), { recursive: true });
+      const logFd = openSync(getGatewayLogPath(), 'a');
+      let helper: ReturnType<typeof spawn>;
+      try {
+        helper = spawn(process.execPath, [cliPath, ...helperArgs], {
+          detached: true,
+          stdio: ['ignore', logFd, logFd],
+          env: { ...process.env, OCTOPI_DAEMON: '1' },
+        });
+      } finally {
+        closeSync(logFd);
+      }
+      // spawn 失败是异步事件（'error'）：确认 'spawn' 才算安排成功——否则上抛 500，
+      // 不发「已重启」假账
+      await new Promise<void>((resolveReady, rejectSpawn) => {
+        helper.once('spawn', resolveReady);
+        helper.once('error', rejectSpawn);
+      });
+      helper.on('error', (err) => {
+        // 晚到错误：重启已受理、响应已发，这里如实记日志 + 防未处理异常崩溃（评审 m4）
+        console.error('[CLI] respawn helper error after accept:', err);
+      });
+      helper.unref();
+      // 202 响应先刷出去，再优雅停机（gateway.stop 收 run 子进程；助手等本进程退出）
+      setTimeout(() => void shutdown(), 750);
+    },
+  };
 
   const gateway = new Gateway(gatewayConfig, gatewayStoreForHistory);
 

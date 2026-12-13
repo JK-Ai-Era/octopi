@@ -234,7 +234,8 @@ describe('PluginsPanel（P1 只读盘点）', () => {
     await waitFor(() => {
       const banner = screen.getByTestId('plugin-restart-banner');
       expect(banner.textContent).toContain('需重启生效');
-      expect(banner.textContent).toContain('octopi serve restart');
+      // 引导重启：横幅内直接给出重启入口（不再是纯 CLI 提示）
+      expect(banner.querySelector('[data-testid="service-restart-button"]')).toBeTruthy();
     });
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(confirmSpy.mock.calls[0]![0]).toContain('models.providers.deepseek-main');

@@ -398,6 +398,7 @@ blockList → allowList → entries[id].enabled → manifest.enabledByDefault �
 - 依赖必须自身合格。依赖不会自动启用插件，也不会绕过 allow/block。依赖禁用或失败时，依赖它的插件同样拒绝。
 - 重复 ID、冲突的旧 ID 别名、重复声明的能力会被拒绝，不由扫描顺序决定保留谁。
 - `loadPaths`、allow/block 和逐插件启停属于安全配置，修改需要重启并触发配置漂移保护；业务配置不会以明文复制到指纹诊断字段。
+- **引导重启**：`POST /api/v1/service/restart`（控制台 设置 → 服务，以及插件页「需重启生效」横幅）重启网关服务——只重启，不停止。重启前会列出有在途 Run 的会话并要求显式确认（重启会中断它们），受理后等待新实例就绪。启用/禁用变更在该次重启后才生效。
 
 ### 允许 Agent 使用插件 Tool
 

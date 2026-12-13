@@ -186,6 +186,9 @@ export const zh = {
   'serviceSettings.connected': '已连接 {base}（agents: {count}）',
   'serviceSettings.rejected': '连接被拒（HTTP {status}）——请检查 API Key。',
   'serviceSettings.unreachable': '连不上：{error}',
+  'serviceSettings.manageTitle': '服务管理',
+  'serviceSettings.manageHint':
+    '重启网关服务以加载配置与插件变更（只重启，不停止）。重启期间服务短暂不可用；有正在运行的会话时会先列出并要求确认。',
 
   // ConfigBackupPanel
   'configBackup.title': '配置备份 / 回滚',
@@ -413,6 +416,9 @@ export const en: Record<keyof typeof zh, string> = {
   'serviceSettings.connected': 'Connected to {base} (agents: {count})',
   'serviceSettings.rejected': 'Rejected (HTTP {status}) — check the API Key.',
   'serviceSettings.unreachable': 'Unreachable: {error}',
+  'serviceSettings.manageTitle': 'Service management',
+  'serviceSettings.manageHint':
+    'Restart the gateway service to load config and plugin changes (restart only — no stop). The service is briefly unavailable during restart; if runs are in flight, their sessions are listed and must be confirmed.',
 
   // ConfigBackupPanel
   'configBackup.title': 'Config backup / rollback',

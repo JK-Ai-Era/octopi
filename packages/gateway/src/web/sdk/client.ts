@@ -1227,6 +1227,30 @@ export interface BrowserInstallJobDto {
   truncated: boolean;
 }
 
+/** 服务重启预检行：在途 Run 的会话（409 载荷与确认清单） */
+export interface ServiceRestartRunningSessionDto {
+  sessionId: string;
+  /** 在途 Run 归属 agent（同会话多 agent 时并列） */
+  agentIds: string[];
+  /** 会话标题（无标题为 null） */
+  title: string | null;
+  /** 该会话在途 Run 数 */
+  runCount: number;
+}
+
+/** 服务重启受理结果（POST /service/restart） */
+export type ServiceRestartResultDto =
+  /** 重启已安排（服务即将退出并拉起新实例） */
+  | { status: 'restarting' }
+  /** 在途 Run 会话未被确认——带清单再确认后重试 */
+  | { status: 'runs_active'; runningSessions: ServiceRestartRunningSessionDto[] }
+  /**
+   * HTTP 503：部署未接线重启能力 / 无认证部署，或服务暂不可达（如反代瞬时 503）。
+   * error 为服务端原因原文；调用方可凭前缀（`service_restart_*`）区分永久/瞬时，
+   * 未区分前一律按可重试处理（按钮保持可再点）。
+   */
+  | { status: 'unavailable'; error: string };
+
 export class OctopiClient {
   private options: Required<Pick<OctopiClientOptions, 'wsPath' | 'restPath' | 'autoReconnect' | 'reconnectBaseDelayMs' | 'reconnectMaxDelayMs' | 'now'>> & OctopiClientOptions;
   private baseUrl: string;
@@ -1278,6 +1302,8 @@ export class OctopiClient {
     privileged?: { active: boolean; reasons: string[] };
     /** Knowledge 运行时状态（WebUI 生命周期标记的 seed/重连同步源） */
     knowledge?: 'starting' | 'disabled' | 'ready' | 'degraded';
+    /** 本实例启动时刻（epoch ms）：重启恢复判定区分新旧实例（缺省 = 旧服务端不提供） */
+    startedAt?: number;
   }> {
     const data = await this.getJson('/health');
     return {
@@ -1285,6 +1311,7 @@ export class OctopiClient {
       agents: (data?.data?.agents as AgentSummary[]) ?? [],
       privileged: (data?.data?.privileged as { active: boolean; reasons: string[] } | undefined) ?? undefined,
       knowledge: (data?.data?.knowledge as 'starting' | 'disabled' | 'ready' | 'degraded' | undefined) ?? undefined,
+      startedAt: (data?.data?.startedAt as number | undefined) ?? undefined,
     };
   }
 
@@ -1983,6 +2010,46 @@ export class OctopiClient {
   ): Promise<PluginAdminWriteResultDto | null> {
     const data = await this.patchJson(`/plugins/${encodeURIComponent(id)}/config`, input);
     return (data?.data as PluginAdminWriteResultDto | null | undefined) ?? null;
+  }
+
+  /**
+   * 服务重启（只重启，不停止）：在途 Run 的会话须被显式确认后才中断（409 语义）。
+   * - `runs_active`：acknowledgedSessionIds 未覆盖当前在途会话（含确认窗口内新增的
+   *   Run）——带清单回 UI 再确认；
+   * - `unavailable`：部署未接线重启能力或无认证部署（503），error 为服务端原因原文；
+   * - 其余 HTTP 错误按 SDK 全局约定抛错（含 401 归因上报）。
+   *
+   * @param acknowledgedSessionIds - 已确认可中断的会话 id（首次探测传 []）
+   * @returns 重启受理结果
+   */
+  async requestServiceRestart(acknowledgedSessionIds: string[]): Promise<ServiceRestartResultDto> {
+    const response = await fetch(`${this.restBase}/service/restart`, {
+      method: 'POST',
+      headers: {
+        ...this.buildHeaders(),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ acknowledgedSessionIds }),
+    });
+    if (response.status === 409 || response.status === 503) {
+      const parsed = (await response.json().catch(() => null)) as {
+        error?: string;
+        data?: { runningSessions?: ServiceRestartRunningSessionDto[] };
+      } | null;
+      if (response.status === 409) {
+        return {
+          status: 'runs_active',
+          runningSessions: parsed?.data?.runningSessions ?? [],
+        };
+      }
+      return {
+        status: 'unavailable',
+        error: parsed?.error ?? `HTTP 503: ${response.statusText}`,
+      };
+    }
+    const body = await this.parseJsonAuthAware<{ ok?: boolean }>(response);
+    if (body?.ok) return { status: 'restarting' };
+    throw new Error('service_restart: unexpected response (ok=false)');
   }
 
   /**

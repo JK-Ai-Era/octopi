@@ -140,6 +140,17 @@ import type {
 // Web REST 骨架所需的 Gateway 扩展类型
 // ================================================================
 
+/** 服务重启预检行：在途 Run 的会话（POST /service/restart 409 载荷与确认清单） */
+export interface ServiceRunningSession {
+  sessionId: string;
+  /** 在途 Run 归属 agent（同会话多 agent 时并列） */
+  agentIds: string[];
+  /** 会话标题（meta 投影；无标题为 null） */
+  title: string | null;
+  /** 该会话在途 Run 数 */
+  runCount: number;
+}
+
 /** Pending approval 请求载荷（SEC-7 单模型） */
 export interface PendingApprovalRequest {
   id: string;
@@ -519,6 +530,14 @@ export class Gateway {
   private started = false;
   private starting = false;
   private stopping = false;
+  /** 服务重启已安排（requestServiceRestart 幂等闸：不拉第二个 respawn 助手） */
+  private serviceRestartPending = false;
+  /** 本服务实例的启动时刻（/health startedAt：重启恢复判定的新旧实例身份依据） */
+  private readonly serviceStartedAt = Date.now();
+  /** 重启探测/安排在途（并发触发共享同一次结果，防双助手；完成后清空） */
+  private serviceRestartProbe: Promise<
+    { restarting: true } | { restarting: false; runningSessions: ServiceRunningSession[] }
+  > | null = null;
   /**
    * 启动窗口期（channels 逐个 start、gateway_start hook 未完）的入站消息缓冲，
    * started=true 后按序回放。上限防御内存膨胀；超限拒收（fail loud）。
@@ -4155,6 +4174,87 @@ export class Gateway {
       ...meta,
       running: this.runtime.hasActiveRunForSession(meta.id),
     }));
+  }
+
+  /**
+   * 本服务实例启动时刻（epoch ms）：/health 的 `startedAt` 数据源，
+   * 重启恢复判定以此区分新旧实例（比「见过一次断连」启发式结构性可靠）。
+   *
+   * @returns 实例启动时刻（epoch ms）
+   */
+  getServiceStartedAt(): number {
+    return this.serviceStartedAt;
+  }
+
+  /**
+   * 服务重启预检：在途 Run 归属会话清单（重启会中断这些会话）。
+   * 数据源 = 激活宿主 activeRuns（消息/定时/任务/委派触发的 Run 都在此登记）；
+   * run 内部子 run 不单独登记，其父会话在列——中断波及面如实覆盖。
+   *
+   * @returns 在途 Run 会话（按会话聚合；标题从会话 meta 投影取）
+   */
+  async listRunningSessions(): Promise<ServiceRunningSession[]> {
+    const active = this.runtime.listActiveRuns();
+    if (active.length === 0) return [];
+    const bySession = new Map<string, { agentIds: Set<string>; runCount: number }>();
+    for (const run of active) {
+      const entry = bySession.get(run.sessionId) ?? { agentIds: new Set<string>(), runCount: 0 };
+      entry.agentIds.add(run.agentId);
+      entry.runCount += 1;
+      bySession.set(run.sessionId, entry);
+    }
+    // 标题来源 = store.list 的 meta 投影（store.load 是全量转录，查询面不碰）
+    const metas = await this.store.list();
+    const titleById = new Map(metas.map((meta) => [meta.id, meta.title ?? null]));
+    return Array.from(bySession.entries()).map(([sessionId, entry]) => ({
+      sessionId,
+      agentIds: Array.from(entry.agentIds),
+      title: titleById.get(sessionId) ?? null,
+      runCount: entry.runCount,
+    }));
+  }
+
+  /**
+   * 服务重启（POST /service/restart 语义单源）：在途 Run 会话必须被显式确认，
+   * 未确认即拒并返回清单；全部确认（或无在途 Run）才交 serviceControl 安排重启。
+   * 二次调用核对当次快照——确认清单过期（新 Run 出现）会再次拒。确认以确认时刻的
+   * 快照为准：安排后到停机之间（亚秒窗口）新开的 Run 不再复核（如实口径，不承诺零缺口）。
+   *
+   * 并发语义：探测/安排在途时后来的调用共享同一次结果（不拉第二个 respawn 助手）；
+   * 重启已安排后幂等返回 restarting。
+   *
+   * @param acknowledgedSessionIds - 调用方已确认可中断的会话 id
+   * @returns restarting=true 已安排重启；否则返回未被确认的在途会话清单
+   * @throws Error `service_restart_unavailable` — 部署未接线 serviceControl
+   */
+  async requestServiceRestart(
+    acknowledgedSessionIds: string[],
+  ): Promise<{ restarting: true } | { restarting: false; runningSessions: ServiceRunningSession[] }> {
+    if (!this.config.serviceControl) {
+      throw new Error(
+        'service_restart_unavailable: this deployment has no service control wiring (embedded or manual run) — restart the host process instead',
+      );
+    }
+    // 重启已安排：幂等返回，不拉第二个 respawn 助手
+    if (this.serviceRestartPending) return { restarting: true };
+    // 并发触发（双击/双标签页/代理重试）：共享在途探测结果——抢先置位在任何 await 之前，
+    // 否则两次调用都会穿过闸、各拉一个助手（pid 文件竞态，评审 M1）
+    if (this.serviceRestartProbe) return this.serviceRestartProbe;
+    const probe = (async () => {
+      const runningSessions = await this.listRunningSessions();
+      const acked = new Set(acknowledgedSessionIds);
+      const unacked = runningSessions.filter((s) => !acked.has(s.sessionId));
+      if (unacked.length > 0) return { restarting: false as const, runningSessions };
+      await this.config.serviceControl!.restart();
+      this.serviceRestartPending = true;
+      return { restarting: true as const };
+    })();
+    this.serviceRestartProbe = probe;
+    try {
+      return await probe;
+    } finally {
+      this.serviceRestartProbe = null;
+    }
   }
 
   /**

@@ -95,6 +95,19 @@ export interface GatewayConfig {
     expectedMaxConcurrentRuns?: number;
     coalesceBufferLimit?: number;
   };
+  /**
+   * 服务进程控制面（宿主注入，如 `octopi serve` 的 daemon 接线）：
+   * restart() 安排本服务进程退出并由宿主拉起新实例（重启服务）。
+   * 缺省 = 部署未接线（内嵌/直跑场景）——重启 API 报 `service_restart_unavailable`，
+   * 不伪造成功。
+   */
+  serviceControl?: {
+    /**
+     * 安排服务重启（拉起 respawn 助手 + 让本进程退出）。
+     * @returns 已安排（不代表新实例已就绪）
+     */
+    restart(): Promise<void>;
+  };
   /** SessionSchedule 预算与兜底 tick */
   schedules?: {
     maxOpenPerSession?: number;

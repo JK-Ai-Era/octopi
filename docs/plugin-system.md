@@ -595,6 +595,7 @@ blockList → allowList → entries[id].enabled → manifest.enabledByDefault �
 - A dependency must itself be eligible. Dependencies do not auto-enable a plugin or bypass allow/block. A failed or disabled dependency rejects its dependents.
 - Duplicate IDs, conflicting legacy aliases, and duplicate declared capabilities are rejected rather than resolved by scan order.
 - `loadPaths`, allow/block, and per-plugin enablement are security-sensitive configuration. Changes require a host restart and trigger configuration-drift protection; business config is not copied in plaintext into the fingerprint's diagnostic fields.
+- **Guided restart**: `POST /api/v1/service/restart` (Settings → Services in the console, and the "needs restart" banner on the Plugins page) restarts the gateway service — restart only, never a stop. It first lists any sessions with runs in flight, which must be explicitly acknowledged (restart interrupts them), and then waits for the new instance to come back. Enable/disable changes take effect only after that restart.
 
 ### Allow an Agent to use a Plugin Tool
 

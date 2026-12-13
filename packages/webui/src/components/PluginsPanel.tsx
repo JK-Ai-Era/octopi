@@ -15,6 +15,7 @@ import {
 } from '@octopi-agent/gateway/web/sdk/client';
 import { resolveDefaultBase } from '../gateway-base';
 import { getConsoleKey } from '../console-key';
+import { ServiceRestartButton } from './ServiceRestartButton';
 import { useT } from '../i18n/react';
 import type { MessageKey } from '../i18n/core';
 
@@ -260,7 +261,7 @@ export function PluginsPanel(): JSX.Element {
           style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '6px 10px', borderRadius: 6, background: 'rgba(46, 160, 67, 0.12)' }}
         >
           <span>{t('pluginsPanel.restartBanner')}</span>
-          <code>octopi serve restart</code>
+          <ServiceRestartButton client={client} className="btn-primary small" />
           <button className="btn-ghost small" onClick={() => setPendingRestart(false)}>
             {t('pluginsPanel.dismiss')}
           </button>

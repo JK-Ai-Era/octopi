@@ -209,10 +209,53 @@ export class WebApiRouter {
             channels: this.gateway.getChannelStatuses(),
             // 适配插件问题（跳过+归因方案响亮面）：不加载的 provider 点名到因
             providerPluginIssues,
+            // 实例身份（epoch ms）：重启恢复判定区分新旧实例（ServiceRestartButton）
+            startedAt: this.gateway.getServiceStartedAt(),
             // ops P4：常驻 PRIVILEGED 标记（不是一次性 toast）的数据源
             privileged: await this.gateway.getPrivilegedStatus(),
           },
         });
+      }
+
+      // ── 服务重启面（只重启，不停止）：在途 Run 的会话须被显式确认后才中断 ──
+      // 语义单源在 gateway.requestServiceRestart（409 载荷 = 未确认的在途会话）。
+      if (relativePath === '/service/restart' && method === 'POST') {
+        // 与插件启停同闸（拍板 #2 精神）：重启会中断在途会话，不是纯止血方向——
+        // 无认证部署拒收，不给匿名中断服务的能力
+        if (!this.approverIdentity) {
+          return this.json(res, 503, {
+            ok: false,
+            error:
+              'service_restart_unauthenticated: restarting the service requires an authenticated deployment (apiKey)',
+          });
+        }
+        const body = ((await this.readBody(req)) ?? {}) as { acknowledgedSessionIds?: unknown };
+        const acked = body.acknowledgedSessionIds;
+        if (!Array.isArray(acked) || acked.some((id) => typeof id !== 'string')) {
+          return this.json(res, 400, {
+            ok: false,
+            error:
+              'acknowledgedSessionIds is required (array of session ids; [] = none acknowledged)',
+          });
+        }
+        try {
+          const result = await this.gateway.requestServiceRestart(acked as string[]);
+          if (!result.restarting) {
+            return this.json(res, 409, {
+              ok: false,
+              error:
+                'service_restart_runs_active: these sessions have runs in flight — acknowledge them to restart (restart will interrupt them)',
+              data: { runningSessions: result.runningSessions },
+            });
+          }
+          return this.json(res, 202, { ok: true, data: { restarting: true } });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (message.startsWith('service_restart_unavailable')) {
+            return this.json(res, 503, { ok: false, error: message });
+          }
+          return this.json(res, 500, { ok: false, error: message });
+        }
       }
 
       // ── Web 向导面（arch/product-onboarding.md §1/§7）：状态机单源在 engine，此面只做 HTTP ──

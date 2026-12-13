@@ -199,6 +199,23 @@ export class AgentRuntime {
   }
 
   /**
+   * 在途 Run 快照（服务重启预检等运维面用）：进程内 activeRuns 的只读投影。
+   *
+   * 注：执行面在独立进程（run-serve-child）不影响本快照——所有经 dispatch 的 Run
+   * （消息/定时/任务/委派触发）都在本进程登记 ActiveRun；但 run 内部子 run 不经
+   * dispatch、不在此列（其父会话在列，重启中断必然波及）。
+   *
+   * @returns 在途 Run 清单（requestId/agentId/sessionId）
+   */
+  listActiveRuns(): Array<Pick<ActiveRun, 'requestId' | 'agentId' | 'sessionId'>> {
+    return Array.from(this.activeRuns.values()).map((run) => ({
+      requestId: run.requestId,
+      agentId: run.agentId,
+      sessionId: run.sessionId,
+    }));
+  }
+
+  /**
    * 监听 Runtime 事件。
    * - `on(listener)`：全部事件
    * - `on(type, listener)`：按类型过滤（对齐 arch 签名）
