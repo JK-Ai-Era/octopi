@@ -24,9 +24,9 @@ Usage:
 Commands:
   init              Initialize Octopi directory structure and config
   doctor            Diagnose deployment/config issues (local rules, no LLM)
-  serve start       Start the Gateway server (background daemon)
-  serve stop        Stop the Gateway server
-  serve restart     Restart the Gateway server
+  serve start       Start the Gateway server + Web UI (background daemon)
+  serve stop        Stop the Gateway server + Web UI
+  serve restart     Restart the Gateway server only (Web UI untouched)
   serve status      Show Gateway server status
   serve fg          Start the Gateway server in foreground (for debugging)
   chat  (or tui)        Interactive TUI chat with an agent

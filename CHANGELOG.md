@@ -6,6 +6,20 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.145.2 (2026-12-14)
+
+### fix(cli): unify the restart semantics across CLI and API
+
+`octopi serve restart` now means exactly what the restart API means: the
+gateway process tree only (the gateway plus the run/knowledge services it
+manages) — the Web UI is left untouched. Full-stack restart is explicit:
+`octopi serve stop` + `octopi serve start` (start/stop own the Web UI
+lifecycle; restart never touches it — the ownership matrix is pinned by
+tests/cli-serve-lifecycle.test.ts). The API's respawn helper shares the same
+start half (`serveStartCommand({ webui: false })`).
+
+---
+
 ## v0.145.1 (2026-12-14)
 
 ### fix(webui): trim the service-restart hint sentence
@@ -35,8 +49,8 @@ success.
   helper — wait for the dying gateway to exit, then `serveStartCommand` (the
   single daemon-spawn source: pid file, port preflight, readiness wait, log
   marker) — and shuts itself down gracefully after the 202 flushes. WebUI is
-  intentionally left running (unlike `serve restart`, which stops it): the
-  restart swaps the gateway process tree only. Repeat triggers are idempotent
+  intentionally left running: the restart swaps the gateway process tree only.
+  Repeat triggers are idempotent
   (one respawn helper); a stuck old process is force-killed past a 30s grace,
   and a helper that cannot converge fails loud in gateway.log instead of
   half-restarting.

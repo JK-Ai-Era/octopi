@@ -776,9 +776,17 @@ export async function ensureDaemonConfig(args: CliArgs): Promise<string | undefi
   return result.configPath;
 }
 
+/**
+ * `octopi serve start`：起网关守护进程 + WebUI（全栈起停语义，大哥拍板 2026-12-14）。
+ * `opts.webui === false` 时只起网关树（restart/respawn 用——WebUI 不动）。
+ *
+ * @param args - CLI 参数（config/port）
+ * @param opts - privilegedRetry：特权声明重试标记；webui：是否挂 WebUI 生命周期（缺省 true）
+ * @returns 拉起并确认就绪后退出进程（失败 fail-loud 退出码 1）
+ */
 export async function serveStartCommand(
   args: CliArgs,
-  opts: { privilegedRetry?: boolean } = {},
+  opts: { privilegedRetry?: boolean; webui?: boolean } = {},
 ): Promise<void> {
   const privilegedRetry = opts.privilegedRetry === true;
   const configPath = await ensureDaemonConfig(args);
@@ -798,7 +806,7 @@ export async function serveStartCommand(
     if (occupant.startedAt) console.log(`   Started: ${occupant.startedAt}`);
     if (occupant.config) console.log(`   Config:  ${occupant.config}`);
     console.log(`\nUse 'octopi serve status' to inspect, 'octopi serve restart' to restart, or 'octopi serve stop' to stop.`);
-    await webuiStartCommand(configPath, { soft: true });
+    if (opts.webui !== false) await webuiStartCommand(configPath, { soft: true });
     process.exit(0);
   }
 
@@ -1008,14 +1016,26 @@ export async function serveStartCommand(
     console.log('   Run serve: (no run instance line yet — see gateway.log)');
   }
 
-  // Web UI 为可选：失败不拖垮 Gateway（跨平台/无 web 依赖时仍可 serve）
-  await webuiStartCommand(configPath, { soft: true });
+  // Web UI 为可选：失败不拖垮 Gateway（跨平台/无 web 依赖时仍可 serve）。
+  // 生命周期归属：start/stop 挂 WebUI（全栈起停）；restart/respawn 传 webui:false 只换网关树
+  if (opts.webui !== false) await webuiStartCommand(configPath, { soft: true });
 
   console.log(`\nUse 'octopi serve stop' to stop, 'octopi serve status' to check.`);
   process.exit(0);
 }
 
-export async function serveStopCommand(args: Pick<CliArgs, 'port' | 'config'> = {}): Promise<void> {
+/**
+ * `octopi serve stop`：停网关 + WebUI（全栈起停语义，大哥拍板 2026-12-14）。
+ * `opts.webui === false` 时只停网关树（restart 用——WebUI 不动）。
+ *
+ * @param args - CLI 参数（port/config）
+ * @param opts - webui：是否挂 WebUI 生命周期（缺省 true）
+ * @returns 停止完成（残留进程时保留 pid 文件并 fail-loud 提示）
+ */
+export async function serveStopCommand(
+  args: Pick<CliArgs, 'port' | 'config'> = {},
+  opts: { webui?: boolean } = {},
+): Promise<void> {
   const resolved = resolveGatewayPid(args);
   const pidFile = readPidFile();
 
@@ -1028,7 +1048,7 @@ export async function serveStopCommand(args: Pick<CliArgs, 'port' | 'config'> = 
       removePidFile();
       console.log('ℹ️  No running Gateway found (cleaned PID file if any).');
     }
-    await webuiStopCommand(args.config);
+    if (opts.webui !== false) await webuiStopCommand(args.config);
     return;
   }
 
@@ -1076,13 +1096,21 @@ export async function serveStopCommand(args: Pick<CliArgs, 'port' | 'config'> = 
 
   console.log(anyStillAlive ? '⚠️  Gateway not fully stopped.' : '✅ Gateway stopped.');
 
-  await webuiStopCommand(args.config);
+  if (opts.webui !== false) await webuiStopCommand(args.config);
 }
 
+/**
+ * `octopi serve restart`：重启网关进程树（gateway + 它拉起的 run/knowledge 等子服务随树换代）。
+ * **不碰 WebUI**——与 POST /api/v1/service/restart 同一个语义（「重启」全产品单义，
+ * 大哥拍板 2026-12-14）；全栈重启（含 WebUI）= `octopi serve stop` + `octopi serve start`。
+ *
+ * @param args - CLI 参数（port/config）
+ * @returns 网关树换代完成（WebUI 保持在线）
+ */
 export async function serveRestartCommand(args: CliArgs): Promise<void> {
-  await serveStopCommand(args);
+  await serveStopCommand(args, { webui: false });
   await delay(500);
-  await serveStartCommand(args);
+  await serveStartCommand(args, { webui: false });
 }
 
 /** 服务重启助手的进程面依赖（测试注入用；缺省走真实实现） */
@@ -1105,9 +1133,11 @@ const RESPAWN_FORCE_WAIT_MS = 10_000;
  * `octopi serve respawn <pid>`（内部子命令）：服务重启 API 的 respawn 助手。
  *
  * 由 POST /api/v1/service/restart 从网关进程内拉起（detached，输出并入 gateway.log）：
- * 等旧网关进程退出后重拉守护进程（`serveStartCommand` 单源，pid 文件/端口预检/
- * 就绪等待/日志标记都在那）。不用 `serve restart` 的 stop+start 是因为 stop 会顺带
- * 停 WebUI——重启服务只换网关进程树，控制台静态面保持在线。
+ * 等旧网关进程退出后重拉守护进程（`serveStartCommand({ webui: false })` 单源——与
+ * `octopi serve restart` 同义：只换网关进程树，WebUI 不动；start/stop 的 WebUI 归属
+ * 是全栈起停语义，restart/respawn 不挂）。
+ * 不整条复用 `serveRestartCommand`：其 stop 核心是外杀语义（含无条件清端口占用者），
+ * 本助手的旧网关是自停——端口归属交给 start 预检（陌生占用 fail-loud，不代杀）。
  *
  * @param args - CLI 参数；`target` = 等待退出的旧网关 pid，config/port 透传给 start
  * @param deps - 进程面依赖（测试注入；缺省真实实现）
@@ -1121,7 +1151,8 @@ export async function serveRespawnCommand(
     delay,
     now: () => Date.now(),
     readPidFile,
-    start: serveStartCommand,
+    // start 半程与 `serve restart` 同源且不挂 WebUI（重启=只换网关树，大哥拍板 2026-12-14）
+    start: (a) => serveStartCommand(a, { webui: false }),
   },
 ): Promise<void> {
   const waitPid = Number(args.target);
