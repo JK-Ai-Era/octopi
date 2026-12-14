@@ -27,7 +27,7 @@
 
 import { createTransport } from 'nodemailer';
 import { buildImapOptions, probeImap } from './imap.mjs';
-import { registerEmailAttachmentTool, registerEmailReadTools } from './tools.mjs';
+import { registerEmailAttachmentTool, registerEmailReadTools, registerEmailSendTools } from './tools.mjs';
 
 /** 任意深度禁止出现的密钥形态键名（密钥只走 apiKey / 凭证通道） */
 const BANNED_SECRET_KEYS = new Set([
@@ -46,7 +46,17 @@ const BANNED_SECRET_KEYS = new Set([
 ]);
 
 /** options 顶层允许的键（未知键 fail-loud——与 feishu-channel 校验严格度对齐） */
-const ALLOWED_OPTION_KEYS = new Set(['address', 'smtpUser', 'imapUser', 'smtp', 'imap']);
+const ALLOWED_OPTION_KEYS = new Set([
+  'address',
+  'smtpUser',
+  'imapUser',
+  'smtp',
+  'imap',
+  // 发送授权第二级配置（arch/email.md §5）：白名单/模式/护栏
+  'contacts',
+  'sendConfirm',
+  'sendGuardrails',
+]);
 
 /**
  * @param {unknown} value - 待校验值
@@ -140,6 +150,31 @@ function buildEmailChannelAdapter(context) {
   requireNonEmptyString(smtp.host, 'smtp.host');
   assertNoSecretKeys(smtp, 'smtp');
   const imap = validateImapOptions(opts);
+  // 发送授权配置形状启动期校验（review L4：安全旋钮不等发送时才 fail-loud）
+  if (opts.contacts !== undefined) {
+    const contacts = opts.contacts;
+    if (
+      typeof contacts !== 'object' ||
+      contacts === null ||
+      (contacts.allow !== undefined && !Array.isArray(contacts.allow))
+    ) {
+      throw new Error('email channel: options.contacts.allow must be an array of addresses/domains');
+    }
+  }
+  if (
+    opts.sendConfirm !== undefined &&
+    !['always', 'recipients-known', 'never'].includes(String(opts.sendConfirm))
+  ) {
+    throw new Error(
+      `email channel: options.sendConfirm invalid: ${String(opts.sendConfirm)} (expected always | recipients-known | never)`,
+    );
+  }
+  if (
+    opts.sendGuardrails !== undefined &&
+    (typeof opts.sendGuardrails !== 'object' || opts.sendGuardrails === null)
+  ) {
+    throw new Error('email channel: options.sendGuardrails must be an object');
+  }
   const transport = createTransport(buildSmtpOptions(smtp, apiKey ?? '', address, opts.smtpUser));
 
   let started = false;
@@ -195,6 +230,46 @@ function buildEmailChannelAdapter(context) {
         detail = undefined;
       } catch (err) {
         // 发送失败如实降级并上抛（不吞错；gateway 走重试/notifyError 语义）
+        state = 'degraded';
+        detail = err instanceof Error ? err.message : String(err);
+        throw err;
+      }
+    },
+
+    /**
+     * 完整信封发送（P2 步 D 工具面用）。与通知面 send 的信封语义显式分离（语义即契约：
+     * 通知的 conversationId→to 折叠不适用于任意信封），状态/错误口径对称 send。
+     *
+     * @param {{ to: string[], cc?: string[], bcc?: string[], subject: string, text: string, html?: string,
+     *          attachments?: Array<{ filename: string, content: Buffer }>,
+     *          inReplyTo?: string, references?: string[] }} message - 完整信封
+     * @returns {Promise<{ messageId: string }>} 服务器回执 messageId（无回执 = 空串，如实）
+     */
+    async sendEnvelope(message) {
+      const to = (message?.to ?? []).map((item) => String(item));
+      if (to.length === 0) {
+        throw new Error(`email channel "${channelName}": sendEnvelope requires at least one recipient`);
+      }
+      try {
+        const info = await transport.sendMail({
+          from: address,
+          to,
+          ...(message.cc?.length ? { cc: message.cc.map((item) => String(item)) } : {}),
+          ...(message.bcc?.length ? { bcc: message.bcc.map((item) => String(item)) } : {}),
+          subject: String(message.subject ?? ''),
+          text: String(message.text ?? ''),
+          ...(typeof message.html === 'string' ? { html: message.html } : {}),
+          ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+          ...(message.inReplyTo ? { inReplyTo: message.inReplyTo } : {}),
+          ...(message.references?.length
+            ? { references: message.references.map((item) => String(item)) }
+            : {}),
+        });
+        state = started ? 'running' : 'dormant';
+        detail = undefined;
+        return { messageId: typeof info?.messageId === 'string' ? info.messageId : '' };
+      } catch (err) {
+        // 对称 send：失败如实降级并上抛（工具面据此记 failed 审计并 rethrow）
         state = 'degraded';
         detail = err instanceof Error ? err.message : String(err);
         throw err;
@@ -266,5 +341,6 @@ export default {
     });
     registerEmailReadTools(api, accounts);
     registerEmailAttachmentTool(api, accounts);
+    registerEmailSendTools(api, accounts);
   },
 };

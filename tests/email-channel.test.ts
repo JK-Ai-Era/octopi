@@ -39,7 +39,8 @@ function captureFactory(): Factory {
       factory = f;
     },
     registerTool: () => undefined,
-  });
+    stateDir: '/tmp/octopi-email-channel-state',
+  } as Parameters<typeof plugin.register>[0]);
   expect(factory).toBeTypeOf('function');
   return factory!;
 }

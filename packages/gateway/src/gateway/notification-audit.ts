@@ -91,6 +91,7 @@ const DETAIL_ALLOWED_KEYS = new Set([
   'changed',
   'field',
   'reason',
+  'reasons',
   'attempts',
   'error',
   'rollback',
@@ -101,6 +102,18 @@ const DETAIL_ALLOWED_KEYS = new Set([
   'lockedUntil',
   'expiresAt',
   'by',
+  // email 工具发送事件（type=email_send/email_reply，P2 步 D）：收件人/主题/结果/审批归因
+  'to',
+  'cc',
+  'bcc',
+  'subject',
+  'decision',
+  'escalated',
+  'result',
+  'approver',
+  'messageId',
+  'excerpt',
+  'kind',
 ]);
 
 /** 读回投影只透出的标量 detail 值（嵌套对象/数组一律不透，#7） */

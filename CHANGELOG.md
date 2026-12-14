@@ -6,6 +6,38 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.12 (2026-12-15)
+
+### Added
+
+- 邮件 P2 步 D · 发送工具面 + 第二级授权（arch/email.md §5，安全敏感面，独立 review
+  del-1da03498 全 16 条处置）：
+  - `email_send` / `email_reply`（线程归并 In-Reply-To/References、reply-all 逐人继承），
+    适配器新增 `sendEnvelope`（完整信封，与通知 send 语义显式分离）。
+  - 授权内核 `send-guard.mjs`：三模式（默认 recipients-known，账号级>全局>缺省，非法值
+    fail-loud）；无条件升格优先于模式（护栏：收件人超阈/附件超限/可执行类型/限速，never
+    也升格）；unattended 无审批者一律 deny fail-loud；未知模式 fail-closed。
+  - 已知往来人 `contacts.mjs`：白名单（地址/@域名/裸域名，含子域）∪ 180 天历史；收信
+    （email_read/email_reply）与发信成功双向积累；历史=授权依据（损坏 fail-loud、拒未来
+    时间戳、哈希文件名防撞名、lstat 拒 symlink、随机后缀临时文件防并发覆盖）。
+  - HITL：confirmEffect 审批预览（账号/收件人/主题/正文摘要/附件清单）；审批通道异常
+    同 deny 口径记账。
+  - 发送审计并轨 `audit/notifications.jsonl`（0600、lstat 拒 symlink、先收紧后写）；
+    限速计数与审计**解耦**（独立计数文件，审计写失败不再让限速 fail-open）；发送成功后
+    记账失败如实标注（contactHistoryError/counterError/auditError），绝不把已发出翻成 failed。
+  - 附件路径闸：lstat 拒 symlink/非常规 + realpath 复核包含（防 symlink 逃逸外发）；
+    context.cwd 缺失 fail-loud；参数形态严格校验（不静默丢弃）。
+  - 读回面：DETAIL_ALLOWED_KEYS 补 email 事件键（含 reasons），设置页发送记录可查
+    拒绝/升格理由。+24 测试钉（授权矩阵/地址簿/审计/线程回复/路径闸）。
+
+### Noted
+
+- 显式 give-up（review 处置注记，arch/email.md §9）：Windows ACL 不覆盖（与
+  ensureStateDir 同口径）；approve_session/approve_always 直调宿主回调降级为一次性
+  approve（保守不放大授权，引擎 HitlDecisionCache 接线留档）；限速判定-发送间并发
+  （TOCTOU）未做跨调用原子化（单进程低并发，记档）；审计字段截断但未做内容脱敏
+  （excerpt 120 码点，符合设计「内容摘要」）。
+
 ## v0.147.11 (2026-12-15)
 
 ### Added

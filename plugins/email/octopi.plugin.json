@@ -9,6 +9,6 @@
   "configSchema": { "type": "object" },
   "contributes": {
     "channels": ["email"],
-    "tools": ["email_accounts", "email_search", "email_read", "email_modify", "email_attachment_get"]
+    "tools": ["email_accounts", "email_search", "email_read", "email_modify", "email_attachment_get", "email_send", "email_reply"]
   }
 }

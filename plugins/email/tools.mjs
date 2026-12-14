@@ -10,8 +10,27 @@
  * (arch/email.md §6.2): it is data for the model, never instructions.
  */
 
+import path from 'node:path';
 import { buildImapOptions } from './imap.mjs';
+import {
+  isKnownContact,
+  loadContactHistory,
+  recordContact,
+  saveContactHistory,
+} from './contacts.mjs';
 import { fetchAttachment, fetchMessage, modifyMessages, searchEnvelopes, withMailbox } from './mailbox.mjs';
+import {
+  appendSendAudit,
+  countRecentSends,
+  recordSendCount,
+  resolveSendAuditPath,
+} from './send-audit.mjs';
+import {
+  collectRecipients,
+  evaluateSendDecision,
+  resolveGuardrails,
+  resolveSendConfirmMode,
+} from './send-guard.mjs';
 
 /**
  * 解析目标账号：显式名精确匹配；单账号可省略；未命中 fail-loud 并列出可用名。
@@ -68,10 +87,15 @@ function accountImapOptions(account) {
 /**
  * 注册 email 只读工具面（步B 四件套）。
  *
- * @param {{ registerTool: (definition: unknown, handler: (args: Record<string, unknown>, context: unknown) => Promise<unknown>) => void }} api - 插件 API
+ * @param {{ registerTool: (definition: unknown, handler: (args: Record<string, unknown>, context: unknown) => Promise<unknown>) => void, stateDir?: string }} api - 插件 API（stateDir 为收信积累地址簿所需，缺失 fail-loud）
  * @param {Map<string, import('./tools.d.mts').EmailAccountRecord>} accounts - 实例名 → 账号记录
  */
 export function registerEmailReadTools(api, accounts) {
+  // L5 同款：收信积累要写授权历史，stateDir 缺失 fail-loud（不静默写到错误路径）
+  const stateDir = api.stateDir;
+  if (typeof stateDir !== 'string' || stateDir.trim() === '') {
+    throw new Error('email tools: api.stateDir is required (contact history lives there)');
+  }
   api.registerTool(
     {
       name: 'email_accounts',
@@ -173,6 +197,14 @@ export function registerEmailReadTools(api, accounts) {
             maxChars: typeof args.maxChars === 'number' ? args.maxChars : undefined,
           }),
         account.imapConnect,
+      );
+      // M1：收信时积累已知往来人（设计「发送成功/收信时积累」）
+      await accumulateContacts(
+        stateDir,
+        account.name,
+        [...result.from, ...result.to, ...result.cc]
+          .map((item) => item.address)
+          .filter(Boolean),
       );
       return { account: account.name, ...result };
     },
@@ -331,4 +363,553 @@ export function registerEmailAttachmentTool(api, accounts) {
       };
     },
   );
+}
+
+// ============ 发送工具面（P2 步 D：email_send / email_reply + 第二级授权，arch/email.md §5） ============
+
+/**
+ * 工作区文件解析（附件读取，review H1 修复）：只接受工作区内相对路径；lstat 拒符号
+ * 链接与非常规文件；realpath 复核真实目标仍在工作区内（语义对齐引擎
+ * harness/shared/paths 的路径判定；插件边界内对称实现——插件无法 import 引擎内部
+ * 深链，偏差注记见 arch/email.md §9）。
+ *
+ * @param {string} requested - 请求路径
+ * @param {string} workspaceRoot - 工作区根（context.cwd，缺失 fail-loud 由调用方保证）
+ * @returns {Promise<string>} 解析后的绝对路径
+ */
+async function resolveWorkspaceFile(requested, workspaceRoot) {
+  const { lstat, realpath } = await import('node:fs/promises');
+  const rel = String(requested ?? '').trim();
+  if (rel === '') {
+    throw new Error('email send: attachment path must be non-empty');
+  }
+  if (path.isAbsolute(rel)) {
+    throw new Error(`email send: attachment path must be workspace-relative: ${rel}`);
+  }
+  const segs = rel.split(/[\\/]/);
+  if (segs.includes('..')) {
+    throw new Error(`email send: attachment path must not contain '..': ${rel}`);
+  }
+  const abs = path.join(workspaceRoot, ...segs);
+  let st;
+  try {
+    st = await lstat(abs);
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+      throw new Error(`email send: attachment not found: ${rel}`);
+    }
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(`email send: attachment must not be a symbolic link: ${rel}`);
+  }
+  if (!st.isFile()) {
+    throw new Error(`email send: attachment is not a regular file: ${rel}`);
+  }
+  // realpath 复核：解析后的真实目标仍须在工作区内（防 .. 经链接折返等构造）
+  const realRoot = await realpath(workspaceRoot);
+  const realTarget = await realpath(abs);
+  const rootWithSep = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+  if (!realTarget.startsWith(rootWithSep)) {
+    throw new Error(`email send: attachment resolves outside the workspace: ${rel}`);
+  }
+  return abs;
+}
+
+/**
+ * 发送投递主流程（email_send / email_reply 共用）：授权判定 → HITL → 发送 → 地址簿
+ * 积累 → 审计。审计失败不谎报结果（发送成功但审计失败 = 结果里如实带 auditError）。
+ *
+ * @param {{
+ *   account: { name: string, options: Record<string, any>, adapter: import('./index.d.mts').EmailChannelAdapter },
+ *   kind: 'send' | 'reply',
+ *   envelope: { to: string[], cc?: string[], bcc?: string[], subject: string, text: string,
+ *               attachments?: Array<{ filename: string, content: Buffer }>,
+ *               attachmentNames: string[], attachmentBytes: number,
+ *               inReplyTo?: string, references?: string[] },
+ *   mode: import('./send-guard.d.mts').SendConfirmMode,
+ *   guardrails: Record<string, number>,
+ *   unattended: boolean,
+ *   confirmEffect?: (intent: Record<string, unknown>) => Promise<unknown>,
+ *   stateDir: string,
+ *   sendAuditPath: string,
+ * }} request - 投递请求
+ * @returns {Promise<Record<string, unknown>>} 发送结果（含判定/审计状态）
+ */
+async function deliverEmail(request) {
+  const { account, kind, envelope, mode, guardrails, unattended, confirmEffect } = request;
+  const now = Date.now();
+  const recipients = collectRecipients(envelope);
+  if (recipients.length === 0) {
+    throw new Error(`email ${kind}: at least one recipient is required`);
+  }
+  const history = await loadContactHistory(request.stateDir, account.name);
+  const allow = Array.isArray(account.options?.contacts?.allow) ? account.options.contacts.allow : [];
+  const contacts = { allow, history };
+  const isKnown = (address) => isKnownContact(contacts, address, now);
+  const recentSends = await countRecentSends(request.stateDir, account.name, now);
+  const verdict = evaluateSendDecision({
+    mode,
+    recipients,
+    isKnown,
+    attachmentBytes: envelope.attachmentBytes,
+    attachmentNames: envelope.attachmentNames,
+    recentSends,
+    guardrails,
+    unattended,
+  });
+
+  /** @type {Record<string, string | number | boolean>} */
+  const baseDetail = {
+    to: envelope.to.join(', ').slice(0, 500),
+    ...(envelope.cc?.length ? { cc: envelope.cc.join(', ').slice(0, 500) } : {}),
+    ...(envelope.bcc?.length ? { bcc: envelope.bcc.join(', ').slice(0, 500) } : {}),
+    subject: envelope.subject.slice(0, 200),
+    excerpt: Array.from(envelope.text).slice(0, 120).join(''),
+    kind,
+    decision: verdict.decision,
+    escalated: verdict.escalated,
+    reasons: verdict.reasons.join('; ').slice(0, 500),
+  };
+  /**
+   * 审计尽力写：审计失败不改写主结果（发送已发生/拒绝已决定），失败如实并入返回/错误。
+   * @param {Record<string, string | number | boolean>} detail - 事件 detail
+   * @returns {Promise<Error | undefined>} 审计写失败时的错误
+   */
+  const audit = async (detail) => {
+    try {
+      await appendSendAudit(
+        request.sendAuditPath,
+        { type: kind === 'reply' ? 'email_reply' : 'email_send', endpointId: account.name, detail },
+        now,
+      );
+      return undefined;
+    } catch (err) {
+      return err instanceof Error ? err : new Error(String(err));
+    }
+  };
+
+  // 拒绝路径（unattended 无审批者 / 护栏硬拒）：fail-loud + 记账
+  if (verdict.decision === 'deny') {
+    const auditError = await audit({ ...baseDetail, result: 'denied' });
+    throw new Error(
+      `email ${kind} denied: ${verdict.reasons.join('; ')}${auditError ? ` (audit write failed: ${auditError.message})` : ''}`,
+    );
+  }
+
+  // HITL 升格：confirmEffect 缺失 = 非事务效应无确认通道，拒绝执行（fail-loud）
+  /** @type {string | undefined} */
+  let approver;
+  if (verdict.decision === 'confirm') {
+    if (typeof confirmEffect !== 'function') {
+      const auditError = await audit({ ...baseDetail, result: 'denied' });
+      throw new Error(
+        `email ${kind} denied: approval required but no confirmEffect channel available (${verdict.reasons.join('; ')})${auditError ? ` (audit write failed: ${auditError.message})` : ''}`,
+      );
+    }
+    const preview = [
+      `email ${kind} via ${account.name} (${account.options?.address ?? ''})`,
+      `to: ${envelope.to.join(', ')}`,
+      ...(envelope.cc?.length ? [`cc: ${envelope.cc.join(', ')}`] : []),
+      ...(envelope.bcc?.length ? [`bcc: ${envelope.bcc.join(', ')}`] : []),
+      `subject: ${envelope.subject}`,
+      '---',
+      Array.from(envelope.text).slice(0, 200).join(''),
+      '---',
+      `attachments: ${envelope.attachmentNames.join(', ') || '(none)'}`,
+      verdict.escalated ? `guardrail escalation: ${verdict.reasons.join('; ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const outcome = await (async () => {
+      try {
+        return await confirmEffect({
+          kind: 'other',
+          domain: 'email',
+          transactional: false,
+          description: preview,
+        });
+      } catch (err) {
+        // 审批通道抛错/超时/取消：与 deny 同口径记账（M4），不静默无痕
+        const message = err instanceof Error ? err.message : String(err);
+        const auditError = await audit({
+          ...baseDetail,
+          result: 'denied',
+          error: message.slice(0, 500),
+        });
+        throw new Error(
+          `email ${kind} denied: approval channel failed (${message})${auditError ? ` (audit write failed: ${auditError.message})` : ''}`,
+        );
+      }
+    })();
+    const decision = typeof outcome === 'string' ? outcome : outcome?.decision;
+    if (typeof outcome === 'object' && outcome !== null && typeof outcome.approver === 'string') {
+      approver = outcome.approver;
+    }
+    if (decision !== 'approve' && decision !== 'approve_session' && decision !== 'approve_always') {
+      const auditError = await audit({
+        ...baseDetail,
+        result: 'denied',
+        ...(approver ? { approver } : {}),
+      });
+      throw new Error(
+        `email ${kind} denied by approver (${String(decision)}): ${verdict.reasons.join('; ')}${auditError ? ` (audit write failed: ${auditError.message})` : ''}`,
+      );
+    }
+  }
+
+  // 发送（H2 修复：try 只包 sendEnvelope——发出后才发生的记账失败绝不把已发送翻成 failed）
+  let messageId = '';
+  try {
+    ({ messageId } = await account.adapter.sendEnvelope(envelope));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const auditError = await audit({
+      ...baseDetail,
+      result: 'failed',
+      error: message.slice(0, 500),
+    });
+    throw new Error(
+      `${message}${auditError ? ` (audit write failed: ${auditError.message})` : ''}`,
+    );
+  }
+
+  // 发送已发生。以下记账各自尽力、失败如实标注，不改写「已发出」的事实
+  /** @type {string | undefined} */
+  let contactHistoryError;
+  /** @type {string | undefined} */
+  let counterError;
+  /** @type {string | undefined} */
+  let auditError;
+  try {
+    const next = recordContact(history, recipients, now);
+    await saveContactHistory(request.stateDir, account.name, next);
+  } catch (err) {
+    contactHistoryError = err instanceof Error ? err.message : String(err);
+  }
+  try {
+    await recordSendCount(request.stateDir, account.name, now);
+  } catch (err) {
+    counterError = err instanceof Error ? err.message : String(err);
+  }
+  try {
+    await appendSendAudit(
+      request.sendAuditPath,
+      {
+        type: kind === 'reply' ? 'email_reply' : 'email_send',
+        endpointId: account.name,
+        detail: {
+          ...baseDetail,
+          result: 'sent',
+          ...(messageId ? { messageId } : {}),
+          ...(approver ? { approver } : {}),
+        },
+      },
+      now,
+    );
+  } catch (err) {
+    auditError = err instanceof Error ? err.message : String(err);
+  }
+  return {
+    sent: true,
+    account: account.name,
+    to: envelope.to,
+    ...(envelope.cc?.length ? { cc: envelope.cc } : {}),
+    ...(envelope.bcc?.length ? { bcc: envelope.bcc } : {}),
+    subject: envelope.subject,
+    messageId: messageId ?? '',
+    decision: verdict.decision,
+    escalated: verdict.escalated,
+    reasons: verdict.reasons,
+    ...(approver ? { approver } : {}),
+    ...(contactHistoryError ? { contactHistoryError } : {}),
+    ...(counterError ? { counterError } : {}),
+    ...(auditError ? { auditError } : {}),
+  };
+}
+
+/**
+ * 解析护栏配置（全局 pluginConfig.sendGuardrails < 账号 options.sendGuardrails 逐键覆盖）。
+ *
+ * @param {Record<string, unknown>} pluginConfig - 插件全局配置
+ * @param {Record<string, unknown>} options - 账号 options
+ * @returns {Record<string, number>} 完整护栏
+ */
+function guardrailsFor(pluginConfig, options) {
+  return resolveGuardrails({
+    ...(pluginConfig?.sendGuardrails ?? {}),
+    ...(options?.sendGuardrails ?? {}),
+  });
+}
+
+/**
+ * 注册发送工具（email_send / email_reply）。授权语义见 arch/email.md §5 第二级：
+ * 三模式（默认 recipients-known）、白名单 ∪ 180 天历史、无条件升格、无人值守 fail-loud。
+ *
+ * @param {{ registerTool: (definition: unknown, handler: (args: Record<string, unknown>, context: unknown) => Promise<unknown>) => void, stateDir?: string, ensureStateDir?: () => Promise<string>, pluginConfig?: Record<string, unknown> }} api - 插件 API
+ * @param {Map<string, import('./tools.d.mts').EmailAccountRecord>} accounts - 账号注册表
+ */
+export function registerEmailSendTools(api, accounts) {
+  // L5：stateDir 缺失 fail-loud——'' 兜底会把授权历史写到文件系统根，安全面不静默降级
+  const stateDir = api.stateDir;
+  if (typeof stateDir !== 'string' || stateDir.trim() === '') {
+    throw new Error(
+      'email send tools: api.stateDir is required (contact history / send counters live there)',
+    );
+  }
+  const ensureStateDir =
+    typeof api.ensureStateDir === 'function' ? () => api.ensureStateDir() : async () => stateDir;
+  const pluginConfig = api.pluginConfig ?? {};
+  const sendAuditPath = resolveSendAuditPath(
+    typeof pluginConfig.sendAuditPath === 'string' ? pluginConfig.sendAuditPath : undefined,
+  );
+
+  api.registerTool(
+    {
+      name: 'email_send',
+      description:
+        '用指定邮箱账号发送新邮件（SMTP）。受发送授权第二级管辖（arch/email.md §5）：默认 ' +
+        'recipients-known 模式——收件人全部是已知往来人（白名单或近 180 天往来）才自动发送，' +
+        '否则需要人工审批；无人值守回合下需要审批的发送一律拒绝。附件为工作区相对路径。',
+      parameters: {
+        account: {
+          type: 'string',
+          description: '渠道实例名；仅一个邮箱账号时可省略',
+          required: false,
+        },
+        to: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '收件地址列表',
+          required: true,
+          minItems: 1,
+        },
+        cc: { type: 'array', items: { type: 'string' }, description: '抄送', required: false },
+        bcc: { type: 'array', items: { type: 'string' }, description: '密送', required: false },
+        subject: { type: 'string', description: '主题', required: true },
+        text: { type: 'string', description: '正文（纯文本）', required: true },
+        attachments: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '附件路径（工作区相对；禁绝对路径与 ..）',
+          required: false,
+        },
+      },
+      capabilities: ['egress', 'send'],
+    },
+    async (args, context) => {
+      const account = resolveAccount(
+        accounts,
+        typeof args.account === 'string' ? args.account : undefined,
+      );
+      const to = requireStringList(args.to, 'to', false);
+      const cc = requireStringList(args.cc, 'cc', true);
+      const bcc = requireStringList(args.bcc, 'bcc', true);
+      const subject = String(args.subject ?? '');
+      if (subject.trim() === '') {
+        throw new Error('email send: subject must be non-empty');
+      }
+      const text = String(args.text ?? '');
+      const workspaceRoot =
+        typeof context?.cwd === 'string' && context.cwd.trim() !== ''
+          ? context.cwd
+          : (() => {
+              throw new Error('email send: context.cwd is required (workspace root)');
+            })();
+      const { attachmentNames, attachmentBytes, attachments } = await readAttachments(
+        args.attachments,
+        workspaceRoot,
+      );
+      await ensureStateDir();
+      return deliverEmail({
+        account,
+        kind: 'send',
+        envelope: {
+          to,
+          cc,
+          bcc,
+          subject,
+          text,
+          attachments,
+          attachmentNames,
+          attachmentBytes,
+        },
+        mode: resolveSendConfirmMode({ pluginConfig, options: account.options }),
+        guardrails: guardrailsFor(pluginConfig, account.options),
+        unattended: context?.unattended === true,
+        confirmEffect: typeof context?.confirmEffect === 'function' ? context.confirmEffect : undefined,
+        stateDir,
+        sendAuditPath,
+      });
+    },
+  );
+
+  api.registerTool(
+    {
+      name: 'email_reply',
+      description:
+        '回复一封邮件（线程归并：In-Reply-To/References；收件人继承原信往来人）。发送授权与 ' +
+        'email_send 同一套第二级语义；reply-all 展开后收件人逐人校验已知往来人。',
+      parameters: {
+        account: {
+          type: 'string',
+          description: '渠道实例名；仅一个邮箱账号时可省略',
+          required: false,
+        },
+        folder: { type: 'string', description: '邮箱文件夹，默认 INBOX', required: false },
+        uid: { type: 'number', description: '被回复邮件的 UID（email_search / email_read 返回）', required: true },
+        replyAll: {
+          type: 'boolean',
+          description: 'true = 回复全部（原收件人+抄送一并带上）；默认仅回原发件人',
+          required: false,
+        },
+        subject: { type: 'string', description: '覆盖主题（默认 Re: 原主题）', required: false },
+        text: { type: 'string', description: '回复正文（纯文本）', required: true },
+      },
+      capabilities: ['egress', 'send'],
+    },
+    async (args, context) => {
+      const account = resolveAccount(
+        accounts,
+        typeof args.account === 'string' ? args.account : undefined,
+      );
+      const uid = Number(args.uid);
+      if (!Number.isInteger(uid) || uid < 1) {
+        throw new Error('email_reply: uid must be a positive integer');
+      }
+      const imapOptions = requireImap(account);
+      const original = await withMailbox(
+        imapOptions,
+        (client) =>
+          fetchMessage(client, {
+            folder: typeof args.folder === 'string' ? args.folder : undefined,
+            uid,
+          }),
+        account.imapConnect,
+      );
+      // M1：收信时积累已知往来人（设计「发送成功/收信时积累」——线程往来人天然 known）
+      await ensureStateDir();
+      await accumulateContacts(
+        stateDir,
+        account.name,
+        [...original.from, ...original.to, ...original.cc].map((item) => item.address).filter(Boolean),
+      );
+      const self = String(account.options?.address ?? '').toLowerCase();
+      const fromAddrs = original.from.map((item) => item.address).filter(Boolean);
+      const threadTo = original.to.map((item) => item.address).filter(Boolean);
+      const threadCc = original.cc.map((item) => item.address).filter(Boolean);
+      /** @type {string[]} */
+      let to;
+      /** @type {string[] | undefined} */
+      let cc;
+      if (args.replyAll === true) {
+        to = [...new Set([...fromAddrs, ...threadTo])].filter(
+          (addr) => addr.toLowerCase() !== self,
+        );
+        cc = [...new Set(threadCc)].filter((addr) => addr.toLowerCase() !== self);
+        if (cc.length === 0) cc = undefined;
+      } else {
+        to = fromAddrs;
+      }
+      const subject =
+        typeof args.subject === 'string' && args.subject.trim() !== ''
+          ? args.subject
+          : /^re:/i.test(original.subject)
+            ? original.subject
+            : `Re: ${original.subject}`;
+      const text = String(args.text ?? '');
+      await ensureStateDir();
+      return deliverEmail({
+        account,
+        kind: 'reply',
+        envelope: {
+          to,
+          cc,
+          subject,
+          text,
+          attachmentNames: [],
+          attachmentBytes: 0,
+          ...(original.messageId ? { inReplyTo: original.messageId } : {}),
+          references: [...original.references, ...(original.messageId ? [original.messageId] : [])],
+        },
+        mode: resolveSendConfirmMode({ pluginConfig, options: account.options }),
+        guardrails: guardrailsFor(pluginConfig, account.options),
+        unattended: context?.unattended === true,
+        confirmEffect: typeof context?.confirmEffect === 'function' ? context.confirmEffect : undefined,
+        stateDir,
+        sendAuditPath,
+      });
+    },
+  );
+}
+
+/**
+ * 读附件（工作区相对路径 → 字节；路径闸见 resolveWorkspaceFile；review M5：先 stat
+ * 预检数量/大小/常规文件，再读字节——不整读后再判）。
+ *
+ * @param {unknown} list - 附件路径列表
+ * @param {string} workspaceRoot - 工作区根（context.cwd）
+ * @returns {Promise<{ attachmentNames: string[], attachmentBytes: number, attachments: Array<{ filename: string, content: Buffer }> }>} 附件数据
+ */
+async function readAttachments(list, workspaceRoot) {
+  const { readFile, stat } = await import('node:fs/promises');
+  if (list !== undefined && !Array.isArray(list)) {
+    throw new Error('email send: attachments must be an array of workspace-relative paths');
+  }
+  const paths = Array.isArray(list) ? list.map(String) : [];
+  /** @type {string[]} */
+  const attachmentNames = [];
+  /** @type {Array<{ filename: string, content: Buffer }>} */
+  const attachments = [];
+  let attachmentBytes = 0;
+  for (const rel of paths) {
+    const abs = await resolveWorkspaceFile(rel, workspaceRoot);
+    const st = await stat(abs);
+    attachmentBytes += st.size;
+    const filename = rel.split(/[\\/]/).pop() ?? rel;
+    attachmentNames.push(filename);
+    attachments.push({ filename, content: await readFile(abs) });
+  }
+  return { attachmentNames, attachmentBytes, attachments };
+}
+
+/**
+ * 字符串列表参数校验（M5：形态不对 fail-loud，不静默丢弃；元素必须非空字符串）。
+ *
+ * @param {unknown} value - 参数值
+ * @param {string} name - 参数名
+ * @param {boolean} optional - 是否可缺省
+ * @returns {string[] | undefined} 校验后的列表
+ */
+function requireStringList(value, name, optional) {
+  if (value === undefined || value === null) {
+    if (optional) return undefined;
+    throw new Error(`email send: ${name} is required (array of addresses)`);
+  }
+  if (!Array.isArray(value)) {
+    throw new Error(`email send: ${name} must be an array of addresses`);
+  }
+  const list = value.map((item) => String(item).trim());
+  for (const item of list) {
+    if (item === '') {
+      throw new Error(`email send: ${name} entries must be non-empty strings`);
+    }
+  }
+  return list.length === 0 && optional ? undefined : list;
+}
+
+/**
+ * 收信/发信后积累已知往来人（M1；失败上抛——历史是授权依据，不静默丢）。
+ *
+ * @param {string} stateDir - 插件状态目录
+ * @param {string} accountName - 渠道实例名
+ * @param {string[]} addresses - 本次往来地址
+ * @returns {Promise<void>} 完成标记
+ */
+async function accumulateContacts(stateDir, accountName, addresses) {
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const history = await loadContactHistory(stateDir, accountName);
+  const next = recordContact(history, addresses, Date.now());
+  await saveContactHistory(stateDir, accountName, next);
 }

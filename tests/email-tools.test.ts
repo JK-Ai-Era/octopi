@@ -25,7 +25,8 @@ function captureAll(): { factory: Factory; tools: Map<string, CapturedTool> } {
     registerTool: (definition: CapturedTool['definition'], handler: ToolHandler) => {
       tools.set(definition.name, { definition, handler });
     },
-  });
+    stateDir: '/tmp/octopi-email-tools-state',
+  } as Parameters<typeof plugin.register>[0]);
   expect(factory).toBeTypeOf('function');
   return { factory: factory!, tools };
 }
@@ -158,18 +159,24 @@ const envelope = (uid: number, subject: string, seen: boolean) => ({
 });
 
 describe('工具注册（4 件套）', () => {
-  it('注册 email_accounts/email_search/email_read/email_modify/email_attachment_get，capabilities 与必填参数钉住', () => {
+  it('注册 7 件套，capabilities 与必填参数钉住', () => {
     const { tools } = captureAll();
     expect([...tools.keys()].sort()).toEqual([
       'email_accounts',
       'email_attachment_get',
       'email_modify',
       'email_read',
+      'email_reply',
       'email_search',
+      'email_send',
     ]);
     expect(tools.get('email_accounts')!.definition.capabilities).toEqual(['host-read']);
     expect(tools.get('email_attachment_get')!.definition.capabilities).toEqual(['egress', 'fs-write']);
     expect(tools.get('email_attachment_get')!.definition.parameters.attachment.required).toBe(true);
+    expect(tools.get('email_send')!.definition.capabilities).toEqual(['egress', 'send']);
+    expect(tools.get('email_reply')!.definition.capabilities).toEqual(['egress', 'send']);
+    expect(tools.get('email_send')!.definition.parameters.to.required).toBe(true);
+    expect(tools.get('email_reply')!.definition.parameters.uid.required).toBe(true);
     expect(tools.get('email_search')!.definition.capabilities).toEqual(['egress']);
     expect(tools.get('email_read')!.definition.capabilities).toEqual(['egress']);
     expect(tools.get('email_modify')!.definition.capabilities).toEqual(['egress']);

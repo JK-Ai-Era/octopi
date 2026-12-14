@@ -27,6 +27,24 @@ export type EmailChannelAdapter = ChannelAdapter & {
   status(): ChannelAdapterStatus;
   /** Active probe (management-surface 体检): SMTP verify + IMAP login probe when imap is configured; never mutates lifecycle state. */
   check(): Promise<ChannelAdapterStatus>;
+  /**
+   * Full-envelope send (tool surface; explicitly separate from the notification
+   * send's envelope semantics — semantics are contracts).
+   *
+   * @param message - full envelope
+   * @returns server message id ('' when the server returns none)
+   */
+  sendEnvelope(message: {
+    to: string[];
+    cc?: string[];
+    bcc?: string[];
+    subject: string;
+    text: string;
+    html?: string;
+    attachments?: Array<{ filename: string; content: Buffer }>;
+    inReplyTo?: string;
+    references?: string[];
+  }): Promise<{ messageId: string }>;
 };
 
 /**
@@ -56,6 +74,10 @@ declare const plugin: {
       definition: unknown,
       handler: (args: Record<string, unknown>, context: unknown) => Promise<unknown>,
     ): void;
+    /** Per-plugin state dir (0700; contact history etc.). */
+    stateDir?: string;
+    ensureStateDir?: () => Promise<string>;
+    pluginConfig?: Record<string, unknown>;
   }): void;
 };
 
