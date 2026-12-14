@@ -2494,11 +2494,15 @@ button.ctx-band {
   gap: 4px;
   font-size: 13px;
 }
-/* 通知端点复选行：checkbox 与名字同一行（覆盖 jobs-form-grid label 的纵向布局） */
-.jobs-notify-row {
+/* 通知端点复选行：一个端点一行，checkbox 与名字同排左对齐
+   （特异性压过 .jobs-form-grid label 的纵向布局——单 class 会被它盖掉） */
+.jobs-form-grid label.jobs-notify-row {
   flex-direction: row;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
+  width: 100%;
+  text-align: left;
 }
 .jobs-fieldset {
   border: 1px solid var(--color-border);

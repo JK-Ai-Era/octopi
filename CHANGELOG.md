@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.6 (2026-12-14)
+
+### Fixed
+
+- 通知端点复选行布局二次修复：v0.147.5 的单 class 规则被 `.jobs-form-grid label`（更高特异性）
+  覆盖，checkbox 仍被甩到名字上方；改用 `.jobs-form-grid label.jobs-notify-row` 钉死横向 +
+  左对齐（一个端点一行，checkbox 与名字同排）。
+
 ## v0.147.5 (2026-12-14)
 
 ### Fixed
