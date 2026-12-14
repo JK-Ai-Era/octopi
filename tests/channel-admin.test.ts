@@ -1,0 +1,299 @@
+/**
+ * 渠道实例管理（arch/integrations-ux.md）—— ConfigApplyService channels CRUD。
+ *
+ * 覆盖：secret→凭证库（`${cred:channel-<name>}` 引用入 config、明文不落 octopi.json）、
+ * 明文 apiKey 拒收、重名/引用检查、http 控制台条目不可管、乐观锁冲突、脱敏投影、体检委托。
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConfigConflictError } from '@octopi-agent/engine/config-admin/port.js';
+import { resolveCredentialRefSync } from '@octopi-agent/engine/harness/governance/credentials/vault-ref.js';
+import { redactSecretValues } from '@octopi-agent/engine/harness/governance/credentials/secret-registry.js';
+import { ConfigApplyService } from '@octopi-agent/gateway/gateway/config-apply.js';
+import type {
+  ConfigAdminPort,
+  ConfigAdminSnapshot,
+} from '@octopi-agent/engine/config-admin/port.js';
+
+let home: string;
+let savedHome: string | undefined;
+let savedKey: string | undefined;
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'octopi-channel-admin-'));
+  savedHome = process.env.OCTOPI_HOME;
+  savedKey = process.env.OCTOPI_CREDENTIALS_KEY;
+  process.env.OCTOPI_HOME = home;
+  process.env.OCTOPI_CREDENTIALS_KEY = '0f'.repeat(32);
+});
+
+afterEach(() => {
+  if (savedHome === undefined) delete process.env.OCTOPI_HOME;
+  else process.env.OCTOPI_HOME = savedHome;
+  if (savedKey === undefined) delete process.env.OCTOPI_CREDENTIALS_KEY;
+  else process.env.OCTOPI_CREDENTIALS_KEY = savedKey;
+  rmSync(home, { recursive: true, force: true });
+});
+
+function fakeConfigAdmin(initial: Record<string, unknown>): ConfigAdminPort {
+  const state = structuredClone(initial);
+  let seq = 0;
+  let hash = 'h0';
+  return {
+    read: (): ConfigAdminSnapshot => ({ raw: structuredClone(state), hash }),
+    write: async (mutate, expectedHash) => {
+      if (expectedHash !== hash) throw new ConfigConflictError(hash);
+      mutate(state);
+      seq += 1;
+      hash = `h${seq}`;
+      return { hash, backupPath: '/tmp/backup', warnings: [] };
+    },
+  } as ConfigAdminPort;
+}
+
+function fakeGateway(over: Record<string, unknown> = {}) {
+  return {
+    getChannelStatuses: () => [{ name: 'feishu', state: 'running' }],
+    listNotificationEndpoints: () => ({ endpoints: [], errors: [] }),
+    checkChannelInstance: async (name: string) => ({ name, state: 'not_active' }),
+    ...over,
+  };
+}
+
+function makeService(configAdmin: ConfigAdminPort, gateway: unknown): ConfigApplyService {
+  return new ConfigApplyService({
+    gateway,
+    configAdmin,
+    auditSink: vi.fn(),
+  } as never);
+}
+
+const baseConfig = {
+  channels: [
+    { type: 'http', port: 18180, apiKey: 'console-secret' },
+    { plugin: 'weixin', name: 'weixin', options: { corpid: 'corp' }, apiKey: '${WEIXIN_SECRET}' },
+  ],
+};
+
+describe('渠道实例管理', () => {
+  it('secret→凭证库；config 只存 ${cred:…} 引用；脱敏投影无明文', async () => {
+    const configAdmin = fakeConfigAdmin(baseConfig);
+    const service = makeService(configAdmin, fakeGateway());
+    const created = await service.createChannelInstance({
+      plugin: 'email',
+      name: 'email-work',
+      options: { address: 'me@corp.com', smtp: { host: 'smtp.corp.com', port: 587, secure: false } },
+      secret: 's3cret-pass',
+    });
+    expect(created.restartRequired).toBe(true);
+    // config 落引用，明文不进 octopi.json
+    const raw = configAdmin.read().raw as { channels: Array<Record<string, unknown>> };
+    const entry = raw.channels.find((c) => c.name === 'email-work')!;
+    expect(entry.apiKey).toBe('${cred:channel-email-work}');
+    expect(JSON.stringify(raw)).not.toContain('s3cret-pass');
+    // 凭证库可解析出明文
+    expect(resolveCredentialRefSync(home, 'channel-email-work')).toBe('s3cret-pass');
+    // 脱敏投影：只报 set/ref，不出值
+    const view = service.getChannelsView();
+    const projected = view.channels.find((c) => c.name === 'email-work')!;
+    expect(projected.secret).toEqual({ set: true, ref: 'cred' });
+    expect(JSON.stringify(view)).not.toContain('s3cret-pass');
+    // http 控制台条目不进投影
+    expect(view.channels.map((c) => c.name)).toEqual(['weixin', 'email-work']);
+  });
+
+  it('明文 apiKey 拒收（必须走 secret）；secret 与 apiKey 互斥', async () => {
+    const service = makeService(fakeConfigAdmin(baseConfig), fakeGateway());
+    await expect(
+      service.createChannelInstance({ plugin: 'email', name: 'x', options: {}, apiKey: 'plain' }),
+    ).rejects.toThrow(/channel_invalid.*\$\{/);
+    await expect(
+      service.createChannelInstance({
+        plugin: 'email',
+        name: 'x',
+        options: {},
+        apiKey: '${ENV_X}',
+        secret: 'p',
+      }),
+    ).rejects.toThrow(/channel_invalid.*mutually exclusive/);
+  });
+
+  it('重名 409 语义；更新/删除 http 条目拒收', async () => {
+    const service = makeService(fakeConfigAdmin(baseConfig), fakeGateway());
+    await expect(
+      service.createChannelInstance({ plugin: 'email', name: 'weixin', options: {} }),
+    ).rejects.toThrow(/channel_exists/);
+    await expect(service.updateChannelInstance('http', { options: {} })).rejects.toThrow(
+      /channel_not_found/,
+    );
+  });
+
+  it('删除引用检查：有端点引用 fail-loud（channel_in_use）', async () => {
+    const gateway = fakeGateway({
+      listNotificationEndpoints: () => ({
+        endpoints: [{ id: 'endpoint-a', channel: 'weixin' }],
+        errors: [],
+      }),
+    });
+    const service = makeService(fakeConfigAdmin(baseConfig), gateway);
+    await expect(service.deleteChannelInstance('weixin')).rejects.toThrow(/channel_in_use/);
+  });
+
+  it('删除成功后条目移除；乐观锁冲突传播 ConfigConflictError', async () => {
+    const configAdmin = fakeConfigAdmin(baseConfig);
+    const service = makeService(configAdmin, fakeGateway());
+    // 冲突先行（存在的实例 + 过期 hash → ConfigConflictError 透传）
+    await expect(service.updateChannelInstance('weixin', { options: {} }, 'stale-hash')).rejects.toThrow(
+      ConfigConflictError,
+    );
+    await service.deleteChannelInstance('weixin');
+    const raw = configAdmin.read().raw as { channels: Array<Record<string, unknown>> };
+    // http 控制台条目按设计保留（此面只管插件渠道实例）
+    expect(raw.channels).toHaveLength(1);
+    expect(raw.channels[0]!.type).toBe('http');
+  });
+
+  it('体检委托 gateway.checkChannelInstance（未注册如实 not_active）', async () => {
+    const service = makeService(fakeConfigAdmin(baseConfig), fakeGateway());
+    const result = await service.checkChannelInstance('weixin');
+    expect(result.state).toBe('not_active');
+  });
+
+  it('#4 options 密钥形态键拒绝（含嵌套）；明文只能走 secret', async () => {
+    const service = makeService(fakeConfigAdmin(baseConfig), fakeGateway());
+    await expect(
+      service.createChannelInstance({
+        plugin: 'email',
+        name: 'x',
+        options: { password: 'leak' },
+      }),
+    ).rejects.toThrow(/channel_invalid.*options\.password/);
+    await expect(
+      service.createChannelInstance({
+        plugin: 'email',
+        name: 'x',
+        options: { smtp: { auth: 'leak' } },
+      }),
+    ).rejects.toThrow(/channel_invalid.*options\.smtp\.auth/);
+  });
+
+  it('#5 无名旧式条目按有效名（=plugin）占名', async () => {
+    const configAdmin = fakeConfigAdmin({ channels: [{ plugin: 'email', options: {} }] });
+    const service = makeService(configAdmin, fakeGateway());
+    await expect(
+      service.createChannelInstance({ plugin: 'email', name: 'email', options: {} }),
+    ).rejects.toThrow(/channel_exists/);
+  });
+
+  it('#6 apiKey 只许本实例 cred 引用或 env 引用；跨域 ${cred:…} 拒绝', async () => {
+    const service = makeService(fakeConfigAdmin(baseConfig), fakeGateway());
+    await expect(
+      service.createChannelInstance({
+        plugin: 'email',
+        name: 'x',
+        options: {},
+        apiKey: '${cred:some-llm-key}',
+      }),
+    ).rejects.toThrow(/channel_invalid.*cross-binding/);
+    // 本实例 cred 引用与 env 引用放行
+    await expect(
+      service.createChannelInstance({
+        plugin: 'email',
+        name: 'x',
+        options: {},
+        apiKey: '${cred:channel-x}',
+      }),
+    ).resolves.toMatchObject({ restartRequired: true });
+    await expect(
+      service.createChannelInstance({
+        plugin: 'email',
+        name: 'y',
+        options: {},
+        apiKey: '${MY_SMTP_PASS}',
+      }),
+    ).resolves.toMatchObject({ restartRequired: true });
+  });
+
+  it('#2 明文经 vault-ref 解析后进打码注册表（redactSecretValues 覆盖）', async () => {
+    const service = makeService(fakeConfigAdmin(baseConfig), fakeGateway());
+    await service.createChannelInstance({
+      plugin: 'email',
+      name: 'scrub',
+      options: {},
+      secret: 'scrub-me-please',
+    });
+    expect(resolveCredentialRefSync(home, 'channel-scrub')).toBe('scrub-me-please');
+    const scrubbed = redactSecretValues({ note: 'value=scrub-me-please!' });
+    expect(JSON.stringify(scrubbed)).not.toContain('scrub-me-please');
+  });
+
+  it('#7 过期凭证拒绝解析（credential_ref_unresolved）', async () => {
+    const { CredentialStore } = await import(
+      '@octopi-agent/engine/harness/governance/credentials/store.js'
+    );
+    const store = await CredentialStore.openDefault(home);
+    store.set({
+      name: 'expired-cred',
+      kind: 'api_key',
+      secretValue: 'old',
+      expiresAt: Date.now() - 1000,
+    } as never);
+    expect(() => resolveCredentialRefSync(home, 'expired-cred')).toThrow(
+      /credential_ref_unresolved.*expired/,
+    );
+  });
+
+  it('#3 更新失败（冲突）不触碰现役密钥（写序反转回归钉）', async () => {
+    const configAdmin = fakeConfigAdmin(baseConfig);
+    const service = makeService(configAdmin, fakeGateway());
+    await service.createChannelInstance({
+      plugin: 'email',
+      name: 'rot',
+      options: {},
+      secret: 'old-pass',
+    });
+    await expect(
+      service.updateChannelInstance('rot', { secret: 'new-pass' }, 'stale-hash'),
+    ).rejects.toThrow(ConfigConflictError);
+    // 配置写失败 → 凭证库未被写入：现役密钥保持旧值（不静默换钥）
+    expect(resolveCredentialRefSync(home, 'channel-rot')).toBe('old-pass');
+  });
+
+  it('#1 FileConfigService 写前校验管线含 ${cred:…} 解析（blocker 全链回归钉）', async () => {
+    const { FileConfigService } = await import('../src/config-service.js');
+    const { CredentialStore } = await import(
+      '@octopi-agent/engine/harness/governance/credentials/store.js'
+    );
+    const configPath = join(home, 'octopi.json');
+    writeFileSync(
+      configPath,
+      readFileSync(join(process.cwd(), 'octopi.example.json'), 'utf8'),
+      'utf8',
+    );
+    const store = await CredentialStore.openDefault(home);
+    store.set({ name: 'channel-fcs', kind: 'api_key', secretValue: 'fcs-pass' });
+    const svc = new FileConfigService({ configPath });
+    const pushChannel = (raw: Record<string, unknown>, entry: Record<string, unknown>) => {
+      raw.channels = [...((raw.channels as unknown[] | undefined) ?? []), entry];
+    };
+    // 正向：引用可解析 → 写成功（修复前此写被 credential_ref_unresolved 炸掉）
+    const { hash } = svc.read();
+    await expect(
+      svc.write(
+        (raw) => pushChannel(raw, { plugin: 'email', name: 'fcs', apiKey: '${cred:channel-fcs}', options: {} }),
+        hash,
+      ),
+    ).resolves.toMatchObject({ hash: expect.any(String) });
+    // 反向：悬空引用 → 写 fail-loud（不放行 boot 即炸的配置）
+    const { hash: h2 } = svc.read();
+    await expect(
+      svc.write(
+        (raw) =>
+          pushChannel(raw, { plugin: 'email', name: 'fcs2', apiKey: '${cred:channel-missing}', options: {} }),
+        h2,
+      ),
+    ).rejects.toThrow(/credential_ref_unresolved/);
+  });
+});

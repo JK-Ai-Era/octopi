@@ -18,6 +18,7 @@ import { applyLegacyBudget, applyLegacyPluginConfigs, applyRemovedAttachmentKeys
 import { detectUnknownConfigKeys } from './config-schema/unknown-keys.js';
 import { detectRemoteIgnoredKnowledgeKeys, detectUnwiredConfigKeys } from './config-schema/unwired-keys.js';
 import { expandEnvPlaceholders as expandEnvPlaceholdersShared, loadOctopiEnvFile } from '@octopi-agent/engine/config-admin/env.js';
+import { resolveCredentialRefSync } from '@octopi-agent/engine/harness/governance/credentials/vault-ref.js';
 import { getOctopiHome } from './init.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -30,8 +31,11 @@ import { resolve } from 'node:path';
  * @param fileContent - 配置文件原始文本
  * @returns 展开后的文本
  */
-export function expandEnvPlaceholders(fileContent: string): string {
-  return expandEnvPlaceholdersShared(fileContent);
+export function expandEnvPlaceholders(
+  fileContent: string,
+  opts?: { resolveCredentialRef?: (name: string) => string },
+): string {
+  return expandEnvPlaceholdersShared(fileContent, opts);
 }
 
 /**
@@ -100,7 +104,10 @@ export function loadConfig(configPath?: string): NormalizedHarnessConfig {
 
   const fileContent = readFileSync(filePath, 'utf-8');
 
-  const expanded = expandEnvPlaceholders(fileContent);
+  const expanded = expandEnvPlaceholders(fileContent, {
+    // `${cred:NAME}` 凭证库引用（渠道 apiKey 等资源级密钥；env 占位符行为不变）
+    resolveCredentialRef: (name) => resolveCredentialRefSync(getOctopiHome(), name),
+  });
 
   const raw = JSON.parse(expanded) as Record<string, unknown>;
 

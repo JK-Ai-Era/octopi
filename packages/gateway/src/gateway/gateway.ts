@@ -3244,6 +3244,31 @@ export class Gateway {
   }
 
 
+  /**
+   * 渠道实例体检（管理面「体检」按钮）：调用适配器 `check()` 活探针。
+   * 未注册实例 / 无 check 能力如实回报（不装懂）。
+   *
+   * @param name - 渠道实例名（channels[].name）
+   * @returns 探针结果（state 取适配器口径；未注册=not_active，无能力=not_supported）
+   */
+  async checkChannelInstance(
+    name: string,
+  ): Promise<{ name: string; state: string; detail?: string }> {
+    const adapter = this.channels.get(name);
+    if (!adapter) {
+      return {
+        name,
+        state: 'not_active',
+        detail: 'channel adapter not registered (saved instances activate after restart)',
+      };
+    }
+    if (typeof adapter.check !== 'function') {
+      return { name, state: 'not_supported', detail: 'this channel adapter has no active probe (check())' };
+    }
+    const status = await adapter.check();
+    return { name, state: status.state, ...(status.detail ? { detail: status.detail } : {}) };
+  }
+
   registerChannel(adapter: ChannelAdapter, options?: { tenantId?: string }): void {
     if (this.channels.has(adapter.name)) {
       throw new Error(

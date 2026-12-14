@@ -346,6 +346,32 @@ export interface JobRunDto {
   createdAt: number;
 }
 
+/** 渠道实例脱敏投影（无密钥值；apiKey 只报 set/ref 形态） */
+export interface ChannelInstanceSummaryDto {
+  name: string;
+  plugin: string;
+  options: Record<string, unknown>;
+  secret: { set: boolean; ref: 'cred' | 'env' | 'other' | 'none' };
+  state?: string;
+  detail?: string;
+}
+
+/** 渠道实例声明（secret=明文入凭证库；apiKey=显式 ${…} 引用；互斥） */
+export interface ChannelInstanceInputDto {
+  plugin?: string;
+  name?: string;
+  options?: Record<string, unknown>;
+  secret?: string;
+  apiKey?: string;
+  expectedHash?: string;
+}
+
+/** 渠道实例管理 API（arch/integrations-ux.md；写后 restartRequired=true） */
+export interface ChannelInstanceWriteResultDto {
+  hash: string;
+  restartRequired: true;
+}
+
 /** 通知端点公共投影 DTO（= gateway `EndpointSummary` 类型别名：形状漂移即编译错误，review #12） */
 export type EndpointSummaryDto = import('../../gateway/endpoint-summary.js').EndpointSummary;
 
@@ -1837,6 +1863,60 @@ export class OctopiClient {
   }
 
   // ── 通知端点（arch/notification-endpoints.md §3.2；DTO 镜像 gateway endpointSummary，形状变更须同步）──
+
+  /** 渠道实例列表（脱敏投影 + hash 乐观锁） */
+  async listChannelInstances(): Promise<{
+    channels: ChannelInstanceSummaryDto[];
+    hash: string;
+  }> {
+    const data = await this.getJson('/channels/instances');
+    const view = data?.data as { channels?: ChannelInstanceSummaryDto[]; hash?: string } | undefined;
+    if (!view || !Array.isArray(view.channels) || typeof view.hash !== 'string') {
+      throw new Error('channel_list_invalid: malformed response from /channels/instances');
+    }
+    return { channels: view.channels, hash: view.hash };
+  }
+
+  /** 新建渠道实例（secret=明文→凭证库；写后 restartRequired） */
+  async createChannelInstance(
+    input: ChannelInstanceInputDto,
+  ): Promise<ChannelInstanceWriteResultDto> {
+    const data = await this.postJson('/channels/instances', input);
+    return data?.data as ChannelInstanceWriteResultDto;
+  }
+
+  /** 更新渠道实例（name 不可改；省略字段不动） */
+  async updateChannelInstance(
+    name: string,
+    input: ChannelInstanceInputDto,
+  ): Promise<ChannelInstanceWriteResultDto> {
+    const data = await this.patchJson(`/channels/instances/${encodeURIComponent(name)}`, input);
+    return data?.data as ChannelInstanceWriteResultDto;
+  }
+
+  /** 删除渠道实例（引用检查：有端点引用即 409；expectedHash 乐观锁可选） */
+  async deleteChannelInstance(
+    name: string,
+    expectedHash?: string,
+  ): Promise<ChannelInstanceWriteResultDto> {
+    const data = await this.deleteJson(
+      `/channels/instances/${encodeURIComponent(name)}${
+        expectedHash ? `?expectedHash=${encodeURIComponent(expectedHash)}` : ''
+      }`,
+    );
+    return data?.data as ChannelInstanceWriteResultDto;
+  }
+
+  /** 渠道实例体检（适配器 check() 活探针；未注册=not_active） */
+  async checkChannelInstance(
+    name: string,
+  ): Promise<{ name: string; state: string; detail?: string }> {
+    const data = await this.postJson(
+      `/channels/instances/${encodeURIComponent(name)}/check`,
+      {},
+    );
+    return data?.data as { name: string; state: string; detail?: string };
+  }
 
   /** 端点列表（通知选择器 / 集成页数据源）；响应缺 data.endpoints 时 fail-loud（不静默当空） */
   async listNotificationEndpoints(): Promise<{ endpoints: EndpointSummaryDto[] }> {

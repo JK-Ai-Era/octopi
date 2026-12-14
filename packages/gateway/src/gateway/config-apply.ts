@@ -33,7 +33,10 @@ import {
 } from '@octopi-agent/engine/config-admin/patch.js';
 import { expandEnvPlaceholders, expandEnvValues } from '@octopi-agent/engine/config-admin/env.js';
 import { assertSafeConfigName, assertSafePersonaFileName } from '@octopi-agent/engine/config-admin/name-guard.js';
-import { expandHomePath } from '@octopi-agent/engine/paths.js';
+import { CredentialStore } from '@octopi-agent/engine/harness/governance/credentials/store.js';
+import { resolveCredentialRefSync } from '@octopi-agent/engine/harness/governance/credentials/vault-ref.js';
+import { channelInstanceNameError } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
+import { expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
 import { redactProvider, redactEmbedding, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
 import type { RedactedEmbedding } from '@octopi-agent/engine/config-admin/redact.js';
 import {
@@ -203,6 +206,83 @@ function extractAgentIds(refs: string[]): string[] {
 
 /** `~` 展开复用 engine/paths 的单一实现（#15） */
 
+/** options 密钥形态键写入侧拒绝（与 email 插件 adapter 构建期守卫同语义的第二层防线；双层都 fail-closed） */
+const SECRET_SHAPED_OPTION_KEY = /pass|password|auth|token|secret|apikey|credential/i;
+
+/**
+ * options 密钥形态键递归拒绝（review #4：options 会落 octopi.json 并随投影回显，密钥只能走 secret）。
+ *
+ * @param options - 待写入的插件 options
+ * @param path - 错误信息里的路径前缀（递归用）
+ * @throws `channel_invalid: …`——发现密钥形态键
+ */
+function assertNoSecretShapedOptionKeys(
+  options: Record<string, unknown>,
+  path = 'options',
+): void {
+  for (const [key, value] of Object.entries(options)) {
+    if (SECRET_SHAPED_OPTION_KEY.test(key)) {
+      throw new Error(
+        `channel_invalid: ${path}.${key} looks like a secret — secrets go via secret (credential vault), never options`,
+      );
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      assertNoSecretShapedOptionKeys(value as Record<string, unknown>, `${path}.${key}`);
+    }
+  }
+}
+
+/**
+ * 渠道实例密钥入参规划（无副作用；review #3 的写序收口、#6 的引用面收口）。
+ *
+ * secret → 计划落凭证库（`channel-<name>`）并返回 `${cred:…}` 引用；apiKey 只接受
+ * 受控引用形态：本实例自己的 `${cred:channel-<name>}` 或 `${ENV}` 引用——任意跨域
+ * `${cred:…}` 拒绝（防把无关全局凭证绑到渠道经 SMTP 外送）。
+ *
+ * @param input - secret / apiKey 二选一（都省略=不动）
+ * @param name - 实例名（凭证名后缀与引用锚）
+ * @returns ref（写入 config apiKey 的引用字符串；''=清除）+ storeSecret（**配置写成功后**调用）
+ */
+function planChannelApiKey(
+  input: { secret?: string; apiKey?: string },
+  name: string,
+): { ref: string; storeSecret: () => Promise<void> } {
+  if (input.secret !== undefined && input.apiKey !== undefined) {
+    throw new Error('channel_invalid: secret and apiKey are mutually exclusive');
+  }
+  if (input.secret !== undefined) {
+    const secret = input.secret;
+    if (secret === '') return { ref: '', storeSecret: async () => undefined };
+    const credName = `channel-${name}`;
+    return {
+      ref: `\${cred:${credName}}`,
+      storeSecret: async () => {
+        const store = await CredentialStore.openDefault(getOctopiHome());
+        store.set({ name: credName, kind: 'api_key', secretValue: secret });
+      },
+    };
+  }
+  if (input.apiKey !== undefined) {
+    const ref = input.apiKey;
+    if (ref !== '') {
+      const ownCred = `\${cred:channel-${name}}`;
+      const isEnvRef = !ref.startsWith('${cred:') && /^\$\{[\w.-]+(?::-.*?)?\}$/.test(ref);
+      if (ref !== ownCred && !isEnvRef) {
+        throw new Error(
+          "channel_invalid: apiKey may only be this instance's own ${cred:channel-<name>} reference or a ${ENV} reference — cross-binding arbitrary credentials is refused",
+        );
+      }
+    }
+    return { ref, storeSecret: async () => undefined };
+  }
+  return { ref: '', storeSecret: async () => undefined };
+}
+
+/** `${cred:…}` 解析选项（loadConfig / 写前校验 / 热应用统一口径；review del-12d3576e #1/#10） */
+const CRED_EXPAND_OPTS = {
+  resolveCredentialRef: (name: string): string => resolveCredentialRefSync(getOctopiHome(), name),
+};
+
 export class ConfigApplyService {
   private readonly deps: ConfigApplyServiceDeps;
 
@@ -211,6 +291,246 @@ export class ConfigApplyService {
    */
   constructor(deps: ConfigApplyServiceDeps) {
     this.deps = deps;
+  }
+
+  // ── 渠道实例管理（arch/integrations-ux.md）：channels[] 向导式 CRUD ──
+  // 写回走 ConfigAdminPort（乐观锁 + 全量校验 + 备份 + 原子写）；密钥只落凭证库
+  // （apiKey 存 `${cred:channel-<name>}` 引用），明文不进 octopi.json / 不回显。
+  // 生效语义：渠道适配器启动时注册——写盘成功即 restartRequired（不做半吊子热加载）。
+  // 写串行化：vault + config 双写在锁内成对完成（review del-12d3576e #3 的竞态收口）。
+
+  /** 渠道实例写互斥（同名并发 create 的交叉绑定收口；单进程内有效） */
+  private channelWriteQueue: Promise<unknown> = Promise.resolve();
+
+  private withChannelWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.channelWriteQueue.then(fn, fn);
+    this.channelWriteQueue = next.catch(() => undefined);
+    return next;
+  }
+
+  /**
+   * 渠道实例列表（脱敏投影）：channels[] 条目（剔除 type=http 控制台条目）+ 运行时状态。
+   *
+   * @returns 实例投影 + 当前配置 hash（后续写操作的乐观锁）
+   */
+  getChannelsView(): {
+    channels: Array<{
+      name: string;
+      plugin: string;
+      options: Record<string, unknown>;
+      secret: { set: boolean; ref: 'cred' | 'env' | 'other' | 'none' };
+      state?: string;
+      detail?: string;
+    }>;
+    hash: string;
+  } {
+    const { raw, hash } = this.deps.configAdmin.read();
+    const entries = (raw.channels ?? []) as Array<Record<string, unknown>>;
+    const statuses = new Map(
+      this.deps.gateway.getChannelStatuses().map((s) => [s.name, s] as const),
+    );
+    const channels = entries
+      .filter((e) => e.type !== 'http')
+      .map((e) => {
+        const apiKey = typeof e.apiKey === 'string' ? e.apiKey : '';
+        // 注册键口径与装配一致：name 缺省回落插件 id（review #5）
+        const effectiveName = String(e.name ?? e.plugin ?? '');
+        const status = statuses.get(effectiveName);
+        return {
+          name: effectiveName,
+          plugin: String(e.plugin ?? e.type ?? ''),
+          options: (e.options ?? {}) as Record<string, unknown>,
+          // 脱敏投影：只报「设没设/引用形态」，绝不出值（密钥红线）
+          secret: {
+            set: apiKey !== '',
+            ref: ( /^\$\{cred:[\w.-]+\}$/.test(apiKey)
+              ? 'cred'
+              : /^\$\{[\w.-]+(?::-.*?)?\}$/.test(apiKey)
+                ? 'env'
+                : apiKey !== ''
+                  ? 'other'
+                  : 'none') as 'cred' | 'env' | 'other' | 'none',
+          },
+          ...(status?.state ? { state: status.state, detail: status.detail } : {}),
+        };
+      });
+    return { channels, hash };
+  }
+
+  /**
+   * 新建渠道实例（email 等插件渠道；type=http 控制台条目不在此面）。
+   *
+   * @param input - 实例声明
+   * @param input.plugin - 插件 id（email …）
+   * @param input.name - 实例名（唯一；同时是渠道 label / 凭证名后缀）
+   * @param input.options - 插件 options（禁密钥形态键，由校验兜底）
+   * @param input.secret - 明文密钥 → 落凭证库（`channel-<name>`），apiKey 存 `${cred:…}` 引用
+   * @param input.apiKey - 显式引用形态（`${ENV}` / `${cred:…}`）原样落盘；与 secret 互斥
+   * @param expectedHash - 乐观锁（可省略=无锁写）
+   * @returns 写后 hash + restartRequired（渠道适配器启动注册，需重启生效）
+   * @throws `channel_exists` / `channel_invalid` / {@link ConfigConflictError}
+   */
+  async createChannelInstance(
+    input: {
+      plugin: string;
+      name: string;
+      options: Record<string, unknown>;
+      secret?: string;
+      apiKey?: string;
+    },
+    expectedHash?: string,
+  ): Promise<{ hash: string; restartRequired: true }> {
+    return this.withChannelWriteLock(async () => {
+      const name = input.name?.trim() ?? '';
+      assertSafeConfigName(name);
+      const nameError = channelInstanceNameError(name);
+      if (nameError !== null) {
+        throw new Error(`channel_invalid: channels[].name ${nameError}`);
+      }
+      if (typeof input.plugin !== 'string' || input.plugin.trim() === '') {
+        throw new Error('channel_invalid: plugin is required');
+      }
+      assertNoSecretShapedOptionKeys(input.options ?? {});
+      const { raw, hash } = this.deps.configAdmin.read();
+      const entries = (raw.channels ?? []) as Array<Record<string, unknown>>;
+      // 有效注册名 = name ?? plugin（装配口径）：无名旧式条目同样占名（review #5）
+      if (entries.some((e) => (e.name ?? e.plugin) === name)) {
+        throw new Error(`channel_exists: channel instance "${name}" already exists`);
+      }
+      const planned = planChannelApiKey(input, name);
+      const entry: Record<string, unknown> = {
+        plugin: input.plugin.trim(),
+        name,
+        options: input.options ?? {},
+        ...(planned.ref ? { apiKey: planned.ref } : {}),
+      };
+      // 先写 config 再落凭证库（review #3）：失败域都响亮——config 失败=零变化；
+      // vault 失败=config 已带引用、boot 响亮 credential_ref_unresolved（re-save 修复）。
+      // 反向（vault 先行）的失败是静默换钥/并发交叉绑定，不可接受。
+      const written = await this.deps.configAdmin.write((rawMut) => {
+        const list = (rawMut.channels ?? []) as Array<Record<string, unknown>>;
+        list.push(entry);
+        rawMut.channels = list;
+      }, expectedHash ?? hash);
+      await planned.storeSecret();
+      this.audit('channel.create', `新建渠道实例 ${name}（${entry.plugin}）`, {
+        target: name,
+        hashBefore: hash,
+        hashAfter: written.hash,
+        backupPath: written.backupPath,
+      });
+      return { hash: written.hash, restartRequired: true };
+    });
+  }
+
+  /**
+   * 更新渠道实例（name 为身份不可改；options / 密钥可改）。
+   *
+   * @param name - 实例名
+   * @param input - 变更集（省略字段不动）
+   * @param expectedHash - 乐观锁（可省略=无锁写）
+   * @returns 写后 hash + restartRequired
+   * @throws `channel_not_found` / `channel_invalid` / {@link ConfigConflictError}
+   */
+  async updateChannelInstance(
+    name: string,
+    input: { options?: Record<string, unknown>; secret?: string; apiKey?: string },
+    expectedHash?: string,
+  ): Promise<{ hash: string; restartRequired: true }> {
+    return this.withChannelWriteLock(async () => {
+      const { raw, hash } = this.deps.configAdmin.read();
+      const entries = (raw.channels ?? []) as Array<Record<string, unknown>>;
+      // 有效注册名口径同 create（name ?? plugin）
+      const idx = entries.findIndex((e) => (e.name ?? e.plugin) === name);
+      if (idx < 0) throw new Error(`channel_not_found: channel instance "${name}" not found`);
+      if (entries[idx]!.type === 'http') {
+        throw new Error('channel_invalid: the http console channel is not managed here');
+      }
+      if (input.options !== undefined) assertNoSecretShapedOptionKeys(input.options);
+      const planned =
+        input.secret !== undefined || input.apiKey !== undefined
+          ? planChannelApiKey(input, name)
+          : undefined;
+      // 先写 config、成功后才落凭证库（update 的 ref 不变、只换库值——失败不触碰现役密钥）
+      const written = await this.deps.configAdmin.write((rawMut) => {
+        const list = (rawMut.channels ?? []) as Array<Record<string, unknown>>;
+        const target = list.find((e) => (e.name ?? e.plugin) === name);
+        if (!target) throw new Error(`channel_not_found: channel instance "${name}" not found`);
+        if (input.options !== undefined) target.options = input.options;
+        if (planned) {
+          if (planned.ref === '') delete target.apiKey;
+          else target.apiKey = planned.ref;
+        }
+      }, expectedHash ?? hash);
+      if (planned) await planned.storeSecret();
+      this.audit('channel.update', `更新渠道实例 ${name}`, {
+        target: name,
+        hashBefore: hash,
+        hashAfter: written.hash,
+        backupPath: written.backupPath,
+      });
+      return { hash: written.hash, restartRequired: true };
+    });
+  }
+
+  /**
+   * 删除渠道实例（引用检查：有通知端点引用即 fail-loud，不静默失效）。
+   *
+   * @param name - 实例名
+   * @param expectedHash - 乐观锁（可省略=无锁写）
+   * @returns 写后 hash + restartRequired
+   * @throws `channel_not_found` / `channel_in_use` / {@link ConfigConflictError}
+   */
+  async deleteChannelInstance(
+    name: string,
+    expectedHash?: string,
+  ): Promise<{ hash: string; restartRequired: true }> {
+    return this.withChannelWriteLock(async () => {
+      const { raw, hash } = this.deps.configAdmin.read();
+      const entries = (raw.channels ?? []) as Array<Record<string, unknown>>;
+      // 有效注册名口径同 create（name ?? plugin）
+      const idx = entries.findIndex((e) => (e.name ?? e.plugin) === name);
+      if (idx < 0) throw new Error(`channel_not_found: channel instance "${name}" not found`);
+      if (entries[idx]!.type === 'http') {
+        throw new Error('channel_invalid: the http console channel is not managed here');
+      }
+      // 引用检查（对齐 endpoint_in_use 口径）：端点挂在渠道实例上，删实例不能静默断链
+      const referencing = this.deps.gateway
+        .listNotificationEndpoints()
+        .endpoints.filter((ep) => ep.channel === name)
+        .map((ep) => String(ep.id));
+      if (referencing.length > 0) {
+        throw new Error(
+          `channel_in_use: "${name}" is referenced by endpoint(s): ${referencing.join(', ')} — delete or re-point those endpoints first`,
+        );
+      }
+      // give-up（review #11）：凭证库 `channel-<name>` 条目不随删清理（无删除 API），
+      // 留孤儿凭证——重建同名实例会覆盖，不构成泄漏面（vault 本身 0700 + 加密）。
+      const written = await this.deps.configAdmin.write((rawMut) => {
+        rawMut.channels = ((rawMut.channels ?? []) as Array<Record<string, unknown>>).filter(
+          (e) => (e.name ?? e.plugin) !== name,
+        );
+      }, expectedHash ?? hash);
+      this.audit('channel.delete', `删除渠道实例 ${name}`, {
+        target: name,
+        hashBefore: hash,
+        hashAfter: written.hash,
+        backupPath: written.backupPath,
+      });
+      return { hash: written.hash, restartRequired: true };
+    });
+  }
+
+  /**
+   * 渠道实例体检（SMTP verify 等纯探针；未注册实例如实报 not_active）。
+   *
+   * @param name - 实例名
+   * @returns 探针结果
+   */
+  async checkChannelInstance(
+    name: string,
+  ): Promise<{ name: string; state: string; detail?: string }> {
+    return this.deps.gateway.checkChannelInstance(name);
   }
 
   /**
@@ -554,7 +874,7 @@ export class ConfigApplyService {
         : undefined,
       secretOptionKeys,
     );
-    const provider = await this.deps.providerFactory(name, expandEnvValues(finalConfig));
+    const provider = await this.deps.providerFactory(name, expandEnvValues(finalConfig, CRED_EXPAND_OPTS));
 
     // 2) 写盘（乐观锁 + 全量校验 + 备份）；失败 → 运行时未动 + 撤销预构建实例的
     //    验收（live 必须始终等于宿主路由集）
@@ -571,7 +891,7 @@ export class ConfigApplyService {
 
     // 3) 热应用
     const affected = extractAgentIds(refsAfter);
-    await this.deps.gateway.replaceProvider(provider, expandEnvValues(finalConfig), affected);
+    await this.deps.gateway.replaceProvider(provider, expandEnvValues(finalConfig, CRED_EXPAND_OPTS), affected);
     this.audit('provider.upsert', `upsert provider（${appliedConfig.baseUrl ?? ''}）`, {
       target: name,
       hashBefore: expectedHash,
@@ -607,7 +927,7 @@ export class ConfigApplyService {
     const staged: Array<{ name: string; config: Record<string, unknown>; provider: unknown }> = [];
     for (const [name, cfg] of Object.entries(providers)) {
       if (!cfg || typeof cfg !== 'object') continue;
-      const expanded = expandEnvValues(cfg);
+      const expanded = expandEnvValues(cfg, CRED_EXPAND_OPTS);
       staged.push({ name, config: expanded, provider: await this.deps.providerFactory(name, expanded) });
     }
     for (const s of staged) {
@@ -896,8 +1216,8 @@ export class ConfigApplyService {
     const probeModel =
       knownModels[0]?.id ?? (typeof merged.defaultModel === 'string' ? merged.defaultModel : undefined);
     return discoverProviderModels({
-      baseUrl: expandEnvPlaceholders(String(merged.baseUrl ?? '')),
-      apiKey: expandEnvPlaceholders(rawKey),
+      baseUrl: expandEnvPlaceholders(String(merged.baseUrl ?? ''), CRED_EXPAND_OPTS),
+      apiKey: expandEnvPlaceholders(rawKey, CRED_EXPAND_OPTS),
       api: (probeApi ?? 'openai-completions') === 'anthropic-messages' ? 'anthropic-messages' : 'openai-completions',
       ...(probeModel ? { probeModel } : {}),
       ...(knownModels.length ? { knownModels } : {}),

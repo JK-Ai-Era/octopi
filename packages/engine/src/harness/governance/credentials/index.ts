@@ -5,6 +5,7 @@
 export { CredentialDatabase, resolveCredentialPaths } from './db.js';
 export type { CredentialDatabaseOptions, CredentialPaths } from './db.js';
 export { CredentialStore } from './store.js';
+export { resolveCredentialRefSync } from './vault-ref.js';
 export {
   loadCredentialMasterKey,
   encryptSecret,

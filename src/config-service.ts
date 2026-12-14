@@ -17,6 +17,7 @@ import {
   type ConfigAdminWriteResult,
 } from '@octopi-agent/engine/config-admin/port.js';
 import { expandEnvPlaceholders, applyConfigMigrations } from './config.js';
+import { resolveCredentialRefSync } from '@octopi-agent/engine/harness/governance/credentials/vault-ref.js';
 import { validateConfigOrThrow } from './config-schema.js';
 import { detectUnknownConfigKeys } from './config-schema/unknown-keys.js';
 import { getOctopiHome } from './init.js';
@@ -135,7 +136,11 @@ export class FileConfigService implements ConfigAdminPort {
     // 写前全量校验：与 loadConfig 同一管线（展开 → 迁移 → Zod + 交叉校验），
     // 保证写下去的配置一定能启动；失败即中止，盘上内容不变。
     // 未知键 fail-loud（P3）：Zod 会静默 strip typo，这里显式拒绝（对 raw 检查，占位符形态照常识别）。
-    const expanded = expandEnvPlaceholders(outText);
+    const expanded = expandEnvPlaceholders(outText, {
+      // 写前校验与 loadConfig 同口径展开（含 ${cred:…}）——否则含凭证引用的配置
+      // 在本管线被 credential_ref_unresolved 炸掉（review del-12d3576e #1）
+      resolveCredentialRef: (name) => resolveCredentialRefSync(getOctopiHome(), name),
+    });
     const parsed = JSON.parse(expanded) as Record<string, unknown>;
     applyConfigMigrations(parsed);
     // 未知键（P3 拍板方案3）：**告警不阻断**——warnings 随结果上抛，UI 提供手动

@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   OctopiClient,
+  type ChannelInstanceSummaryDto,
   type EndpointInputDto,
   type EndpointSummaryDto,
 } from '@octopi-agent/gateway/web/sdk/client';
@@ -51,6 +52,20 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     template: 'brief',
   });
   const [pairingCodes, setPairingCodes] = useState<PairingForm>({});
+  const [instances, setInstances] = useState<ChannelInstanceSummaryDto[]>([]);
+  const [instancesHash, setInstancesHash] = useState('');
+  const [showInstanceForm, setShowInstanceForm] = useState(false);
+  const [instanceDraft, setInstanceDraft] = useState({
+    plugin: 'email',
+    name: '',
+    address: '',
+    smtpUser: '',
+    smtpHost: '',
+    smtpPort: '587',
+    smtpSecure: false,
+    password: '',
+  });
+  const [checkResults, setCheckResults] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<EditForm>({});
   const [flash, setFlash] = useState<string | null>(null);
@@ -59,15 +74,18 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
   const refresh = useCallback(async () => {
     try {
       setError(null);
-      const [list, channelsView] = await Promise.all([
+      const [list, channelsView, instanceView] = await Promise.all([
         client.listNotificationEndpoints(),
         client.listJobChannels().catch(() => [] as ChannelRow[]),
+        client.listChannelInstances().catch(() => ({ channels: [], hash: '' })),
       ]);
       setEndpoints(list.endpoints);
       setLoadErrors(
         (list as unknown as { errors?: Array<{ path: string; error: string }> }).errors ?? [],
       );
       setChannels(channelsView as ChannelRow[]);
+      setInstances(instanceView.channels);
+      setInstancesHash(instanceView.hash);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -121,6 +139,67 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
       setDraft({ name: '', channel: '', target: '', template: 'brief' });
     });
 
+  // ── 渠道实例管理（arch/integrations-ux.md）：email 向导首发；feishu/weixin 后置手动 ──
+  const createInstance = () =>
+    run(async () => {
+      const d = instanceDraft;
+      if (!d.name.trim() || !d.address.trim() || !d.smtpHost.trim()) {
+        throw new Error(t('integrations.form.required'));
+      }
+      await client.createChannelInstance({
+        plugin: 'email',
+        name: d.name.trim(),
+        options: {
+          address: d.address.trim(),
+          ...(d.smtpUser.trim() ? { smtpUser: d.smtpUser.trim() } : {}),
+          smtp: {
+            host: d.smtpHost.trim(),
+            port: Number(d.smtpPort) || 587,
+            secure: d.smtpSecure,
+          },
+        },
+        ...(d.password ? { secret: d.password } : {}),
+        expectedHash: instancesHash || undefined,
+      });
+      setShowInstanceForm(false);
+      setInstanceDraft({
+        plugin: 'email',
+        name: '',
+        address: '',
+        smtpUser: '',
+        smtpHost: '',
+        smtpPort: '587',
+        smtpSecure: false,
+        password: '',
+      });
+      setFlash(t('integrations.instance.restartRequired'));
+    });
+
+  const deleteInstance = (name: string) =>
+    run(async () => {
+      if (!window.confirm(t('integrations.instance.deleteConfirm', { name }))) return;
+      await client.deleteChannelInstance(name);
+      setFlash(t('integrations.instance.restartRequired'));
+    });
+
+  const checkInstance = (name: string) =>
+    run(async () => {
+      const result = await client.checkChannelInstance(name);
+      const labels: Record<string, string> = {
+        running: t('integrations.instance.check.ok'),
+        degraded: t('integrations.instance.check.degraded'),
+        dormant: t('integrations.instance.check.degraded'),
+        retiring: t('integrations.instance.check.degraded'),
+        not_active: t('integrations.instance.check.notActive'),
+        not_supported: t('integrations.instance.check.notSupported'),
+      };
+      const label = labels[result.state] ?? result.state;
+      setCheckResults((prev) => ({
+        ...prev,
+        [name]: result.detail ? `${label} · ${result.detail}` : label,
+      }));
+    });
+
   const stateLabel = (ep: EndpointSummaryDto): string => {
     if (!ep.enabled) return t('integrations.state.disabled');
     if (ep.pairing.state === 'paired') return t('integrations.state.paired');
@@ -168,6 +247,145 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
           ))}
         </div>
       )}
+
+      {/* ── 渠道实例：出站/入站渠道的配置与管理（本页第一公民）── */}
+      <div className="jobs-list">
+        <h3>{t('integrations.channelsTitle')}</h3>
+        <div className="jobs-actions">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setShowInstanceForm((v) => !v)}
+          >
+            {t('integrations.instance.new')}
+          </button>
+        </div>
+        {showInstanceForm && (
+          <div className="jobs-form-panel">
+            <label>
+              {t('integrations.instance.form.plugin')}
+              <select
+                value={instanceDraft.plugin}
+                onChange={(e) => setInstanceDraft({ ...instanceDraft, plugin: e.target.value })}
+              >
+                <option value="email">{t('integrations.instance.form.pluginEmail')}</option>
+                <option value="feishu" disabled>
+                  {t('integrations.instance.form.pluginManual')}
+                </option>
+                <option value="weixin" disabled>
+                  {t('integrations.instance.form.pluginManual')}
+                </option>
+              </select>
+            </label>
+            <label>
+              {t('integrations.instance.form.name')}
+              <input
+                value={instanceDraft.name}
+                placeholder="email-work"
+                onChange={(e) => setInstanceDraft({ ...instanceDraft, name: e.target.value })}
+              />
+            </label>
+            <label>
+              {t('integrations.instance.form.address')}
+              <input
+                value={instanceDraft.address}
+                placeholder="me@corp.com"
+                onChange={(e) => setInstanceDraft({ ...instanceDraft, address: e.target.value })}
+              />
+            </label>
+            <label>
+              {t('integrations.instance.form.smtpUser')}
+              <input
+                value={instanceDraft.smtpUser}
+                onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpUser: e.target.value })}
+              />
+            </label>
+            <label>
+              {t('integrations.instance.form.smtpHost')}
+              <input
+                value={instanceDraft.smtpHost}
+                placeholder="smtp.corp.com"
+                onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpHost: e.target.value })}
+              />
+            </label>
+            <label>
+              {t('integrations.instance.form.smtpPort')}
+              <input
+                value={instanceDraft.smtpPort}
+                onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpPort: e.target.value })}
+              />
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={instanceDraft.smtpSecure}
+                onChange={(e) =>
+                  setInstanceDraft({ ...instanceDraft, smtpSecure: e.target.checked })
+                }
+              />
+              {t('integrations.instance.form.smtpSecure')}
+            </label>
+            <label>
+              {t('integrations.instance.form.password')}
+              <input
+                type="password"
+                value={instanceDraft.password}
+                onChange={(e) => setInstanceDraft({ ...instanceDraft, password: e.target.value })}
+              />
+            </label>
+            <p className="jobs-hint">{t('integrations.instance.secretHint')}</p>
+            <div className="jobs-actions">
+              <button type="button" className="btn-primary" onClick={() => void createInstance()}>
+                {t('integrations.form.save')}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setShowInstanceForm(false)}
+              >
+                {t('integrations.form.cancel')}
+              </button>
+            </div>
+          </div>
+        )}
+        {instances.map((inst) => (
+          <div key={inst.name} className="jobs-row">
+            <div className="jobs-row-main">
+              <strong>{inst.name}</strong>
+              <span className="jobs-hint">{inst.plugin}</span>
+              <span className={inst.state === 'running' ? 'jobs-status-ok' : 'jobs-hint'}>
+                {inst.state === 'running'
+                  ? t('integrations.instance.stateRunning')
+                  : t('integrations.instance.stateInactive')}
+              </span>
+              <span className="jobs-hint">
+                {inst.secret.set
+                  ? t('integrations.instance.secretSet')
+                  : t('integrations.instance.secretUnset')}
+              </span>
+              {checkResults[inst.name] && (
+                <span className="jobs-hint">{checkResults[inst.name]}</span>
+              )}
+            </div>
+            <div className="jobs-actions">
+              <button
+                type="button"
+                className="btn-secondary small"
+                onClick={() => void checkInstance(inst.name)}
+              >
+                {t('integrations.instance.check')}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost small"
+                onClick={() => void deleteInstance(inst.name)}
+              >
+                {t('integrations.instance.delete')}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
 
       {creating && (
         <div className="jobs-form-panel" ref={formRef}>
@@ -227,7 +445,7 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
         <p className="jobs-hint">…</p>
       ) : (
         <div className="jobs-list">
-          <h3>{t('integrations.channelsTitle')}</h3>
+          <h3>{t('integrations.endpointsTitle')}</h3>
           {/* 渠道实例是本页第一公民（出站/入站渠道管理）：分组无条件渲染，
               不因"暂无端点/表单未开"而消失——端点只是渠道下的出站目标 */}
           {endpoints.length === 0 && !creating && (

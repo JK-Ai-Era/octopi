@@ -17,6 +17,9 @@ import { createInterface } from 'node:readline/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { CliArgs } from '../args.js';
 import { agentHomeDir, agentWorkspaceDir, expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
+import { resolveCredentialRefSync } from '@octopi-agent/engine/harness/governance/credentials/vault-ref.js';
+// 根包装（2 参，含 ${cred:…} 解析）；config-migrations 的同名 1 参版留给迁移检查用
+import { expandEnvPlaceholders as expandEnvPlaceholdersWithCred } from '../../config.js';
 import { validateConfig } from '../../config-schema.js';
 import {
   applyConfigMigrations,
@@ -466,7 +469,16 @@ async function diagnoseConfigLayoutData(
       findings.push(...checkZod(rawUnexpanded));
       try {
         // 展开后的文本仅用于复检 apiKey 是否可解析；env 值可能破坏 JSON 结构
-        findings.push(...checkApiKeySemantics(JSON.parse(expandEnvPlaceholders(text))));
+        findings.push(
+      ...checkApiKeySemantics(
+        JSON.parse(
+          expandEnvPlaceholdersWithCred(text, {
+            // 与 loadConfig 同口径：${cred:…} 引用在此解析，不静默降级成"apiKey 缺失"误报
+            resolveCredentialRef: (name) => resolveCredentialRefSync(getOctopiHome(), name),
+          }),
+        ),
+      ),
+    );
       } catch {
         // 展开 parse 失败（例如 env 含未转义引号）：退回未展开形状做存在性检查，绝不写回展开文本
         findings.push(...checkApiKeySemantics(rawUnexpanded));

@@ -6,6 +6,71 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.0 (2026-12-14)
+
+### feat(integrations): channel-instance management (configure email accounts in the UI)
+
+The structural gap behind "nowhere to configure email": channel instances
+(`channels[]` entries = integration accounts) had no management write surface —
+the Integrations page could only manage endpoints. Now:
+
+- **Channel-instance CRUD API** (`/channels/instances*`): list (redacted
+  projection — only `set`/`ref` shape for secrets, never values), create,
+  update (name immutable), delete (endpoint reference check → `channel_in_use`
+  fail-loud), and an active probe (`check()` — reports `not_active` for
+  unregistered instances instead of pretending). Writes go through
+  `ConfigAdminPort` (optimistic lock + full validation + backup + atomic
+  write) behind the console write gate, audited to `audit/config.jsonl`.
+  The http console channel entry is not manageable here (refused).
+- **Secrets through the credential vault** (frozen policy "密钥只走 apiKey/
+  凭证通道"): the wizard's password field is stored AES-GCM in
+  `credentials.db` under `channel-<name>`; the config keeps only
+  `apiKey: "${cred:channel-<name>}"`. New `${cred:NAME}` reference syntax
+  resolved at config-expansion time by a sync vault resolver
+  (`vault-ref.ts`, three secret modes: encrypted/env/file) which also
+  registers plaintext into the secret-registry so scrubbing covers it.
+  `${ENV}` placeholders unchanged; expansion order is env-first-then-cred so
+  a password containing `${...}` is never re-expanded. Unresolved refs fail
+  loud (`credential_ref_unresolved`) — secrets never silently become empty.
+- **Integrations page channel-instance section**: email wizard (instance
+  name / From / SMTP host+port+TLS / login user / password), instance list
+  with runtime state + secret shape + check + delete, restart-required
+  notice (channel adapters register at startup — honest "activates after
+  restart" instead of a half hot-reload). feishu/weixin wizard deferred with
+  an explicit "edit config manually" hint.
+
+Explicit deferrals recorded in `arch/integrations-ux.md` §7: save-time probe
+(F1's "保存即体检" is physically unavailable before the adapter registers),
+IM-channel wizards (F2), instance edit form, and vault-entry cleanup on
+instance delete (orphans are re-pairable, vault stays 0700+encrypted).
+
+Hardening (independent review del-12d3576e: 1 blocker + 7 major + 7 minor/nit,
+all dispositioned): the config write-validation pipeline
+(`FileConfigService.writeNow`) now resolves `${cred:}` refs — the blocker:
+previously any persisted ref made ALL later config writes fail (regression pin
+through the real pipeline, both directions); resolved plaintext is registered
+in the secret-registry so scrubbing actually covers it; vault writes moved
+AFTER successful config writes inside a serialization lock (failed updates
+never rotate the live password; concurrent creates can't cross-bind secrets);
+`options` rejects secret-shaped keys recursively; lookup/duplicate checks use
+the effective registration name (`name ?? plugin`); `apiKey` refs are
+restricted to the instance's own `${cred:channel-<name>}` or `${ENV}`
+(cross-binding arbitrary credentials into an SMTP channel is refused); expired
+vault credentials refuse to resolve; placeholder expansion is single-pass (env
+values can no longer inject `${cred:}` lookups; `${cred:-x}` fails loud
+instead of silently defaulting); every expansion site is wired (doctor,
+config-hot-apply paths — the earlier deferral is gone); delete passes
+`expectedHash`; channel audit entries carry hashBefore/backupPath rollback
+anchors. Known gaps named by review: router-gate pins for the 5 new routes and
+a webui check-flow pin (same harness limits as before).
+
+Tests: `tests/config-cred-ref.test.ts` (4: three modes, no re-expansion,
+fail-loud), `tests/channel-admin.test.ts` (13: vault/redaction/secret-registry
+scrubbing/reference check/conflict/http refusal/secret-shaped options/
+effective-name collision/cross-binding refusal/expiry/failed-update
+non-rotation/FileConfigService end-to-end), webui pins (email wizard payload,
+delete flow).
+
 ## v0.146.8 (2026-12-14)
 
 ### fix(webui): integrations page conceptual framing + channel-instance visibility bug

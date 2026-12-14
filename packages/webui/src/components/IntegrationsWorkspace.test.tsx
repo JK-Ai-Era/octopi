@@ -21,6 +21,10 @@ const mocks = vi.hoisted(() => ({
   deleteNotificationEndpoint: vi.fn(),
   createNotificationEndpoint: vi.fn(),
   updateNotificationEndpoint: vi.fn(),
+  listChannelInstances: vi.fn(),
+  createChannelInstance: vi.fn(),
+  deleteChannelInstance: vi.fn(),
+  checkChannelInstance: vi.fn(),
 }));
 
 vi.mock('@octopi-agent/gateway/web/sdk/client', () => ({
@@ -33,6 +37,10 @@ vi.mock('@octopi-agent/gateway/web/sdk/client', () => ({
     deleteNotificationEndpoint = mocks.deleteNotificationEndpoint;
     createNotificationEndpoint = mocks.createNotificationEndpoint;
     updateNotificationEndpoint = mocks.updateNotificationEndpoint;
+    listChannelInstances = mocks.listChannelInstances;
+    createChannelInstance = mocks.createChannelInstance;
+    deleteChannelInstance = mocks.deleteChannelInstance;
+    checkChannelInstance = mocks.checkChannelInstance;
   },
 }));
 
@@ -59,6 +67,7 @@ describe('IntegrationsWorkspace', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.listJobChannels.mockResolvedValue([]);
+    mocks.listChannelInstances.mockResolvedValue({ channels: [], hash: 'h0' });
   });
 
   it('端点列表渲染（组件自取数据路径）', async () => {
@@ -122,5 +131,65 @@ describe('IntegrationsWorkspace', () => {
     await waitFor(() => expect(channelSelect.value).toBe('feishu'));
     // 可见反馈：flash 带渠道实例名（"没反应"→ 有明确反应）
     expect(getByText('已在上方表单带入渠道实例 feishu')).toBeTruthy();
+  });
+
+  it('渠道实例 email 向导：填表单提交 → payload 落 options/secret + 重启提示', async () => {
+    mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
+    mocks.createChannelInstance.mockResolvedValue({ hash: 'h1', restartRequired: true });
+    const { getByText, getByDisplayValue } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('新建渠道实例')).toBeTruthy());
+
+    fireEvent.click(getByText('新建渠道实例'));
+    fireEvent.click(getByText('email（SMTP 发信）'));
+    const setInput = (placeholder: string, value: string) => {
+      const el = document.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
+      fireEvent.change(el, { target: { value } });
+    };
+    setInput('email-work', 'email-work');
+    setInput('me@corp.com', 'me@corp.com');
+    setInput('smtp.corp.com', 'smtp.corp.com');
+    const password = document.querySelector<HTMLInputElement>('input[type="password"]')!;
+    fireEvent.change(password, { target: { value: 's3cret' } });
+    fireEvent.click(getByText('保存'));
+
+    await waitFor(() =>
+      expect(mocks.createChannelInstance).toHaveBeenCalledWith(
+        expect.objectContaining({
+          plugin: 'email',
+          name: 'email-work',
+          secret: 's3cret',
+          options: expect.objectContaining({
+            address: 'me@corp.com',
+            smtp: { host: 'smtp.corp.com', port: 587, secure: false },
+          }),
+        }),
+      ),
+    );
+    expect(getByText('已保存；重启服务后生效。')).toBeTruthy();
+    expect(getByDisplayValue).toBeTruthy(); // 渲染保持稳定
+  });
+
+  it('删除渠道实例：确认后调用删除 API', async () => {
+    mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [
+        {
+          name: 'email-work',
+          plugin: 'email',
+          options: {},
+          secret: { set: true, ref: 'cred' },
+          state: 'running',
+        },
+      ],
+      hash: 'h1',
+    });
+    mocks.deleteChannelInstance.mockResolvedValue({ hash: 'h2', restartRequired: true });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { getByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('email-work')).toBeTruthy());
+    fireEvent.click(getByText('删除'));
+    await waitFor(() => expect(mocks.deleteChannelInstance).toHaveBeenCalledWith('email-work'));
+    expect(getByText('已保存；重启服务后生效。')).toBeTruthy();
+    confirmSpy.mockRestore();
   });
 });

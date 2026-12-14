@@ -1532,6 +1532,111 @@ export class WebApiRouter {
         }
       }
 
+      // ── 渠道实例管理（arch/integrations-ux.md）：channels[] 向导式 CRUD ──
+      // 读=脱敏投影（无密钥值）；写走 endpointWriteGate 同闸（A2 口径）
+      const channelInstancesMatch = relativePath.match(/^\/channels\/instances$/);
+      if (channelInstancesMatch && method === 'GET') {
+        try {
+          if (!this.configApply) {
+            return this.json(res, 503, {
+              ok: false,
+              error: 'channels_admin_unavailable: config apply service not wired',
+            });
+          }
+          return this.json(res, 200, { ok: true, data: this.configApply.getChannelsView() });
+        } catch (err) {
+          return this.json(res, 503, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      if (channelInstancesMatch && method === 'POST') {
+        if (this.endpointWriteGate(res)) return true;
+        const body = await this.readBody(req).catch(() => null);
+        try {
+          if (!this.configApply) {
+            return this.json(res, 503, {
+              ok: false,
+              error: 'channels_admin_unavailable: config apply service not wired',
+            });
+          }
+          const { expectedHash, ...input } = (body ?? {}) as Record<string, unknown>;
+          const created = await this.configApply.createChannelInstance(
+            input as Parameters<NonNullable<typeof this.configApply>['createChannelInstance']>[0],
+            typeof expectedHash === 'string' ? expectedHash : undefined,
+          );
+          return this.json(res, 201, { ok: true, data: created });
+        } catch (err) {
+          return this.channelAdminErrorResponse(res, err);
+        }
+      }
+
+      const channelInstanceMatch = relativePath.match(/^\/channels\/instances\/([^/]+)$/);
+      if (channelInstanceMatch && method === 'PATCH') {
+        if (this.endpointWriteGate(res)) return true;
+        const body = await this.readBody(req).catch(() => null);
+        try {
+          if (!this.configApply) {
+            return this.json(res, 503, {
+              ok: false,
+              error: 'channels_admin_unavailable: config apply service not wired',
+            });
+          }
+          const { expectedHash, ...input } = (body ?? {}) as Record<string, unknown>;
+          const updated = await this.configApply.updateChannelInstance(
+            decodeURIComponent(channelInstanceMatch[1]),
+            input as Parameters<NonNullable<typeof this.configApply>['updateChannelInstance']>[1],
+            typeof expectedHash === 'string' ? expectedHash : undefined,
+          );
+          return this.json(res, 200, { ok: true, data: updated });
+        } catch (err) {
+          return this.channelAdminErrorResponse(res, err);
+        }
+      }
+      if (channelInstanceMatch && method === 'DELETE') {
+        if (this.endpointWriteGate(res)) return true;
+        try {
+          if (!this.configApply) {
+            return this.json(res, 503, {
+              ok: false,
+              error: 'channels_admin_unavailable: config apply service not wired',
+            });
+          }
+          const deleted = await this.configApply.deleteChannelInstance(
+            decodeURIComponent(channelInstanceMatch[1]),
+            typeof url.searchParams.get('expectedHash') === 'string' &&
+              url.searchParams.get('expectedHash') !== ''
+              ? (url.searchParams.get('expectedHash') as string)
+              : undefined,
+          );
+          return this.json(res, 200, { ok: true, data: deleted });
+        } catch (err) {
+          return this.channelAdminErrorResponse(res, err);
+        }
+      }
+
+      const channelCheckMatch = relativePath.match(/^\/channels\/instances\/([^/]+)\/check$/);
+      if (channelCheckMatch && method === 'POST') {
+        if (this.endpointWriteGate(res)) return true;
+        try {
+          if (!this.configApply) {
+            return this.json(res, 503, {
+              ok: false,
+              error: 'channels_admin_unavailable: config apply service not wired',
+            });
+          }
+          return this.json(res, 200, {
+            ok: true,
+            data: await this.configApply.checkChannelInstance(
+              decodeURIComponent(channelCheckMatch[1]),
+            ),
+          });
+        } catch (err) {
+          return this.channelAdminErrorResponse(res, err);
+        }
+      }
+
       // ── 置驱动定时任务（arch/jobs.md §6）──
       // 通知渠道枚举（必须先于 /jobs/:id 配，否则 'channels' 会被当 id）
       const jobChannelsMatch = relativePath.match(/^\/jobs\/channels$/);
@@ -3254,6 +3359,22 @@ export class WebApiRouter {
         'security_config_unauthenticated: notification endpoint writes require an authenticated console (configure apiKey)',
     });
     return true;
+  }
+
+  /** 渠道实例错误映射：冲突/占用 409 / 未找到 404 / 参数 400 / 余 500（服务端故障不冒充 400） */
+  private channelAdminErrorResponse(res: ServerResponse, err: unknown): boolean {
+    const message = err instanceof Error ? err.message : String(err);
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'ConfigConflictError' || /^channel_exists:|^channel_in_use:/.test(message)) {
+      return this.json(res, 409, { ok: false, error: message });
+    }
+    if (/^channel_not_found:/.test(message)) {
+      return this.json(res, 404, { ok: false, error: message });
+    }
+    if (/^channel_invalid:/.test(message)) {
+      return this.json(res, 400, { ok: false, error: message });
+    }
+    return this.json(res, 500, { ok: false, error: message });
   }
 
   /** 通知端点错误映射：冲突 409 / 冷却 429 / 校验与参数 400 / 未找到 404 / 余 500（服务端故障不冒充 400） */
