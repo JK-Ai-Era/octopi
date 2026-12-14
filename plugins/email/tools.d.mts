@@ -47,3 +47,13 @@ export function registerEmailReadTools(
   },
   accounts: Map<string, EmailAccountRecord>,
 ): void;
+
+export declare function registerEmailAttachmentTool(
+  api: {
+    registerTool(
+      definition: unknown,
+      handler: (args: Record<string, unknown>, context: unknown) => Promise<unknown>,
+    ): void;
+  },
+  accounts: Map<string, EmailAccountRecord>,
+): void;

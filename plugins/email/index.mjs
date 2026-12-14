@@ -27,7 +27,7 @@
 
 import { createTransport } from 'nodemailer';
 import { buildImapOptions, probeImap } from './imap.mjs';
-import { registerEmailReadTools } from './tools.mjs';
+import { registerEmailAttachmentTool, registerEmailReadTools } from './tools.mjs';
 
 /** 任意深度禁止出现的密钥形态键名（密钥只走 apiKey / 凭证通道） */
 const BANNED_SECRET_KEYS = new Set([
@@ -265,5 +265,6 @@ export default {
       return adapter;
     });
     registerEmailReadTools(api, accounts);
+    registerEmailAttachmentTool(api, accounts);
   },
 };

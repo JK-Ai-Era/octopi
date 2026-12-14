@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.11 (2026-12-15)
+
+### Added
+
+- 邮件 P2 步 C · `email_attachment_get` 附件取件工具：按文件名（精确匹配优先，纯数字文件名不
+  被误当索引）或索引取附件，经 `fileEffects` 落工作区（undo 记账；fileEffects 缺失拒绝执行），
+  默认 `attachments/` 目录。安全闸：附件名消毒为 basename（`../evil.exe` 类穿越归零）、path
+  参数拒绝对路径与 `..`；找不到附件 fail-loud 并列出现有清单。内容抽取链式复用内置
+  `document_read`（不扩 PluginApi）。取件与读信共用唯一取件路径 `fetchParsedMessage`（消除
+  双份 fetch+parse）。+5 测试钉。
+
 ## v0.147.10 (2026-12-15)
 
 ### Fixed

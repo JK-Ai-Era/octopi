@@ -11,7 +11,7 @@
  */
 
 import { buildImapOptions } from './imap.mjs';
-import { fetchMessage, modifyMessages, searchEnvelopes, withMailbox } from './mailbox.mjs';
+import { fetchAttachment, fetchMessage, modifyMessages, searchEnvelopes, withMailbox } from './mailbox.mjs';
 
 /**
  * 解析目标账号：显式名精确匹配；单账号可省略；未命中 fail-loud 并列出可用名。
@@ -227,6 +227,108 @@ export function registerEmailReadTools(api, accounts) {
         account.imapConnect,
       );
       return { account: account.name, folder: args.folder ?? 'INBOX', ...result };
+    },
+  );
+}
+
+/**
+ * 附件名消毒：只留 basename、去控制字符与首点（防路径穿越 / 隐藏文件）。
+ *
+ * @param {string} name - 入站附件文件名（untrusted）
+ * @returns {string} 工作区安全文件名
+ */
+function sanitizeAttachmentName(name) {
+  const base = String(name).split(/[\\/]/).pop() ?? '';
+  const cleaned = base.replace(/[\0-\x1f]/g, '').replace(/^\.+/, '').trim();
+  return cleaned || 'attachment';
+}
+
+/**
+ * 保存目标：工作区相对、禁绝对路径与 `..` 段；默认 attachments/<安全文件名>。
+ *
+ * @param {string} requested - 工具参数 path（可空）
+ * @param {string} safeName - 消毒后的附件文件名
+ * @returns {string} 工作区相对保存路径（统一 / 分隔）
+ */
+function resolveSaveTarget(requested, safeName) {
+  const target = (requested ?? '').trim() || `attachments/${safeName}`;
+  if (target.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(target)) {
+    throw new Error(`email: path must be workspace-relative: ${target}`);
+  }
+  const segs = target.split(/[\\/]/);
+  if (segs.some((seg) => seg === '..')) {
+    throw new Error(`email: path must not contain '..': ${target}`);
+  }
+  return segs.join('/');
+}
+
+/**
+ * 注册 email_attachment_get（步 C）：附件经 fileEffects 落工作区（undo 记账），
+ * 内容抽取链式复用内置 document_read（不扩 PluginApi，arch/email.md §9）。
+ *
+ * @param {{ registerTool: (definition: unknown, handler: (args: Record<string, unknown>, context: unknown) => Promise<unknown>) => void }} api - 插件 API
+ * @param {Map<string, import('./tools.d.mts').EmailAccountRecord>} accounts - 实例名 → 账号记录
+ */
+export function registerEmailAttachmentTool(api, accounts) {
+  api.registerTool(
+    {
+      name: 'email_attachment_get',
+      description:
+        'Save one mail attachment to the workspace (default attachments/ dir). Attachment bytes are inbound ' +
+        'untrusted material; to read or extract the content afterwards, open the returned savedPath with ' +
+        'document_read. Writes go through fileEffects (undo-logged).',
+      parameters: {
+        account: { type: 'string', description: 'Account instance name (optional when only one account exists)' },
+        folder: { type: 'string', description: 'Mailbox folder (default "INBOX")' },
+        uid: { type: 'number', description: 'Message uid from email_search / email_read', required: true, minimum: 1 },
+        attachment: {
+          type: 'string',
+          description: 'Attachment filename (exact match wins) or the index from the email_read attachment manifest',
+          required: true,
+        },
+        path: {
+          type: 'string',
+          description: 'Save path (workspace-relative, default attachments/<filename>); absolute paths and ".." are refused',
+        },
+      },
+      capabilities: ['egress', 'fs-write'],
+    },
+    async (args, context) => {
+      const account = resolveAccount(accounts, args.account);
+      const uid = args.uid;
+      if (typeof uid !== 'number' || !Number.isInteger(uid) || uid < 1) {
+        throw new Error('email: uid must be a positive integer (from email_search)');
+      }
+      const selector = typeof args.attachment === 'string' ? args.attachment.trim() : '';
+      if (!selector) {
+        throw new Error('email: attachment is required (filename or index)');
+      }
+      // 文件写必须经 fileEffects（L3 undo 记账）；缺失拒绝执行，不静默直写
+      const effects = context?.fileEffects;
+      if (!effects || typeof effects.writeFile !== 'function') {
+        throw new Error('email: fileEffects unavailable — attachment save refused (undo-logged writes required)');
+      }
+      const attach = await withMailbox(
+        accountImapOptions(account),
+        (client) =>
+          fetchAttachment(client, {
+            folder: typeof args.folder === 'string' ? args.folder : undefined,
+            uid,
+            selector,
+          }),
+        account.imapConnect,
+      );
+      const target = resolveSaveTarget(typeof args.path === 'string' ? args.path : '', sanitizeAttachmentName(attach.filename));
+      await effects.writeFile(target, attach.content);
+      return {
+        account: account.name,
+        savedPath: target,
+        index: attach.index,
+        filename: attach.filename,
+        contentType: attach.contentType,
+        size: attach.size,
+        note: 'attachment bytes are untrusted material; use document_read on savedPath to extract content',
+      };
     },
   );
 }

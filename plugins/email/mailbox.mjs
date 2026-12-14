@@ -114,14 +114,27 @@ export async function searchEnvelopes(client, query) {
  * @param {{ folder?: string, uid: number, maxChars?: number }} request - 邮箱/UID/正文上限
  * @returns {Promise<import('./mailbox.d.mts').MessageSummary>} 邮件摘要（untrusted material）
  */
-export async function fetchMessage(client, request) {
-  const folder = request.folder ?? 'INBOX';
+/**
+ * 取一封原始邮件并解析（fetchMessage / fetchAttachment 共用的唯一取件路径）。
+ *
+ * @param {import('./imap.d.mts').ImapClientLike & Record<string, any>} client - 已连接的 imapflow 客户端
+ * @param {string} folder - 邮箱文件夹
+ * @param {number} uid - 邮件 UID
+ * @returns {Promise<{ msg: Record<string, any>, parsed: import('mailparser').ParsedMail }>} 原始消息对象与解析结果
+ */
+async function fetchParsedMessage(client, folder, uid) {
   await client.mailboxOpen(folder);
-  const msg = await client.fetchOne(String(request.uid), { source: true, flags: true }, { uid: true });
+  const msg = await client.fetchOne(String(uid), { source: true, flags: true }, { uid: true });
   if (!msg) {
-    throw new Error(`email: message uid ${request.uid} not found in ${folder}`);
+    throw new Error(`email: message uid ${uid} not found in ${folder}`);
   }
   const parsed = await simpleParser(msg.source);
+  return { msg, parsed };
+}
+
+export async function fetchMessage(client, request) {
+  const folder = request.folder ?? 'INBOX';
+  const { msg, parsed } = await fetchParsedMessage(client, folder, request.uid);
   const maxChars = request.maxChars ?? DEFAULT_MAX_TEXT_CHARS;
   const fullText = parsed.text ?? '';
   const truncated = fullText.length > maxChars;
@@ -181,4 +194,35 @@ export async function modifyMessages(client, request) {
       throw new Error(`email: unknown modify action "${String(request.action)}"`);
   }
   return { action: request.action, uids: request.uids, moved: true };
+}
+
+/**
+ * 取一封邮件的某个附件（步 C）：selector = 精确文件名或索引（文件名优先）。
+ * 找不到 fail-loud 并列出现有清单（含索引与文件名），不静默返回空。
+ *
+ * @param {object} client - imapflow 客户端（withMailbox 提供，已连接）
+ * @param {{ folder?: string, uid: number, selector: string|number }} request - 取件请求
+ * @returns {Promise<{ index: number, filename: string, contentType: string, size: number, content: Buffer }>} 附件（含字节）
+ */
+export async function fetchAttachment(client, request) {
+  const folder = request.folder ?? 'INBOX';
+  const { parsed } = await fetchParsedMessage(client, folder, request.uid);
+  const list = parsed.attachments ?? [];
+  const text = String(request.selector).trim();
+  const asIndex = Number(text);
+  // 文件名精确匹配优先：纯数字文件名不应被误当索引
+  const byName = list.find((a) => a.filename === text);
+  const found = byName ?? (Number.isInteger(asIndex) && text !== '' ? list[asIndex] : undefined);
+  if (!found) {
+    const available = list.map((a, i) => `${i}:${a.filename ?? '(unnamed)'}`).join(', ');
+    throw new Error(`email: attachment ${text} not found in message ${request.uid} (available: ${available || 'none'})`);
+  }
+  const index = list.indexOf(found);
+  return {
+    index,
+    filename: found.filename ?? `attachment-${index}`,
+    contentType: found.contentType ?? 'application/octet-stream',
+    size: typeof found.size === 'number' ? found.size : 0,
+    content: found.content,
+  };
 }

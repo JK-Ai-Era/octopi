@@ -84,3 +84,14 @@ export function modifyMessages(
     target?: string;
   },
 ): Promise<{ action: string; uids: number[]; target?: string; moved: boolean }>;
+
+export declare function fetchAttachment(
+  client: unknown,
+  request: { folder?: string; uid: number; selector: string | number },
+): Promise<{
+  index: number;
+  filename: string;
+  contentType: string;
+  size: number;
+  content: Buffer;
+}>;

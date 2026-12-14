@@ -158,15 +158,18 @@ const envelope = (uid: number, subject: string, seen: boolean) => ({
 });
 
 describe('工具注册（4 件套）', () => {
-  it('注册 email_accounts/email_search/email_read/email_modify，capabilities 与必填参数钉住', () => {
+  it('注册 email_accounts/email_search/email_read/email_modify/email_attachment_get，capabilities 与必填参数钉住', () => {
     const { tools } = captureAll();
     expect([...tools.keys()].sort()).toEqual([
       'email_accounts',
+      'email_attachment_get',
       'email_modify',
       'email_read',
       'email_search',
     ]);
     expect(tools.get('email_accounts')!.definition.capabilities).toEqual(['host-read']);
+    expect(tools.get('email_attachment_get')!.definition.capabilities).toEqual(['egress', 'fs-write']);
+    expect(tools.get('email_attachment_get')!.definition.parameters.attachment.required).toBe(true);
     expect(tools.get('email_search')!.definition.capabilities).toEqual(['egress']);
     expect(tools.get('email_read')!.definition.capabilities).toEqual(['egress']);
     expect(tools.get('email_modify')!.definition.capabilities).toEqual(['egress']);
@@ -363,5 +366,153 @@ describe('withMailbox 清理口径（对称 probeImap）', () => {
       total: number;
     };
     expect(ok.total).toBe(0);
+  });
+});
+
+// ── 步 C：email_attachment_get ─────────────────────────────────────────────
+// 附件经 fileEffects 落工作区（undo 记账）；抽取链 document_read（不在本工具内做）。
+
+function multipartWith(...parts: Array<{ filename: string; body: string; type?: string }>): Buffer {
+  const boundary = 'BOUND';
+  const chunks: Buffer[] = [];
+  for (const p of parts) {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Type: ${p.type ?? 'application/octet-stream'}; name="${p.filename}"\r\n` +
+          `Content-Transfer-Encoding: base64\r\n` +
+          `Content-Disposition: attachment; filename="${p.filename}"\r\n\r\n` +
+          `${Buffer.from(p.body, 'utf8').toString('base64')}\r\n`,
+        'utf8',
+      ),
+    );
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`, 'utf8'));
+  return Buffer.concat([
+    Buffer.from(
+      `From: a@b.c\r\nSubject: files\r\nContent-Type: multipart/mixed; boundary=${boundary}\r\n\r\n`,
+      'utf8',
+    ),
+    ...chunks,
+  ]);
+}
+
+describe('email_attachment_get（步C）', () => {
+  function setup() {
+    const { tools, setWorkState } = setupAccounts();
+    const writes: Array<{ path: string; data: Uint8Array }> = [];
+    const context = {
+      fileEffects: {
+        writeFile: async (path: string, data: Uint8Array) => {
+          writes.push({ path, data });
+        },
+      },
+    };
+    return { tools, setWorkState, writes, context };
+  }
+
+  it('按索引取件：经 fileEffects 落盘默认 attachments/ 路径，字节与清单如实返回', async () => {
+    const { tools, setWorkState, writes, context } = setup();
+    setWorkState({
+      messages: [
+        {
+          uid: 7,
+          flags: new Set<string>(),
+          source: multipartWith({ filename: 'report.pdf', body: '%PDF-1.4' }, { filename: 'notes.txt', body: 'hello' }),
+        },
+      ],
+    });
+    const result = (await tools.get('email_attachment_get')!.handler(
+      { account: 'email-work', uid: 7, attachment: '0' },
+      context,
+    )) as Record<string, unknown>;
+    expect(result.savedPath).toBe('attachments/report.pdf');
+    expect(result.index).toBe(0);
+    expect(result.filename).toBe('report.pdf');
+    expect(result.size).toBe(8);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe('attachments/report.pdf');
+    expect(Buffer.from(writes[0].data).toString('utf8')).toBe('%PDF-1.4');
+  });
+
+  it('纯数字文件名优先于索引：attachment="123" 命中名为 123 的附件而非索引 123', async () => {
+    const { tools, setWorkState, writes, context } = setup();
+    setWorkState({
+      messages: [
+        {
+          uid: 7,
+          flags: new Set<string>(),
+          source: multipartWith({ filename: 'a.txt', body: 'A' }, { filename: '123', body: 'DIGIT' }),
+        },
+      ],
+    });
+    const result = (await tools.get('email_attachment_get')!.handler(
+      { account: 'email-work', uid: 7, attachment: '123' },
+      context,
+    )) as Record<string, unknown>;
+    expect(result.index).toBe(1);
+    expect(result.filename).toBe('123');
+    expect(Buffer.from(writes[0].data).toString('utf8')).toBe('DIGIT');
+  });
+
+  it('找不到附件 fail-loud 并列出现有清单；文件名穿越消毒为 basename', async () => {
+    const { tools, setWorkState, writes, context } = setup();
+    setWorkState({
+      messages: [
+        {
+          uid: 7,
+          flags: new Set<string>(),
+          source: multipartWith({ filename: '../evil.exe', body: 'X' }, { filename: 'ok.txt', body: 'Y' }),
+        },
+      ],
+    });
+    await expect(
+      tools.get('email_attachment_get')!.handler({ account: 'email-work', uid: 7, attachment: 'ghost.pdf' }, context),
+    ).rejects.toThrow(/not found.*available/);
+    expect(writes).toHaveLength(0);
+
+    const result = (await tools.get('email_attachment_get')!.handler(
+      { account: 'email-work', uid: 7, attachment: '0' },
+      context,
+    )) as Record<string, unknown>;
+    // ../evil.exe → 只留 basename，绝不落工作区外
+    expect(result.savedPath).toBe('attachments/evil.exe');
+    expect(result.filename).toBe('../evil.exe'); // 原名如实回报
+  });
+
+  it('path 参数：绝对路径与 .. 拒绝；合法自定义路径放行', async () => {
+    const { tools, setWorkState, writes, context } = setup();
+    setWorkState({
+      messages: [
+        { uid: 7, flags: new Set<string>(), source: multipartWith({ filename: 'inv.pdf', body: 'P' }) },
+      ],
+    });
+    for (const path of ['/etc/cron.d/x', 'docs/../../inv.pdf']) {
+      await expect(
+        tools.get('email_attachment_get')!.handler({ account: 'email-work', uid: 7, attachment: '0', path }, context),
+      ).rejects.toThrow(/path/);
+    }
+    expect(writes).toHaveLength(0);
+    const result = (await tools.get('email_attachment_get')!.handler(
+      { account: 'email-work', uid: 7, attachment: '0', path: 'docs/发票.pdf' },
+      context,
+    )) as Record<string, unknown>;
+    expect(result.savedPath).toBe('docs/发票.pdf');
+    expect(writes[0].path).toBe('docs/发票.pdf');
+  });
+
+  it('fileEffects 缺失拒绝执行（undo 记账是写入前置，不静默直写）', async () => {
+    const { tools, setWorkState } = setup();
+    setWorkState({
+      messages: [
+        { uid: 7, flags: new Set<string>(), source: multipartWith({ filename: 'a.txt', body: 'A' }) },
+      ],
+    });
+    await expect(
+      tools.get('email_attachment_get')!.handler({ account: 'email-work', uid: 7, attachment: '0' }, {}),
+    ).rejects.toThrow(/fileEffects/);
+    await expect(
+      tools.get('email_attachment_get')!.handler({ account: 'email-work', uid: 7, attachment: '0' }, undefined),
+    ).rejects.toThrow(/fileEffects/);
   });
 });
