@@ -82,6 +82,10 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     smtpHost: '',
     smtpPort: '587',
     smtpSecure: false,
+    imapUser: '',
+    imapHost: '',
+    imapPort: '993',
+    imapSecure: true,
     password: '',
   });
   const [endpointModal, setEndpointModal] = useState<
@@ -243,6 +247,10 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
       smtpHost: '',
       smtpPort: '587',
       smtpSecure: false,
+      imapUser: '',
+      imapHost: '',
+      imapPort: '993',
+      imapSecure: true,
       password: '',
     });
 
@@ -263,6 +271,12 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error(t('integrations.instance.form.portInvalid'));
       }
+      // IMAP 可选：留空服务器 = 只发不收；填了就把端口一并校验（fail-loud，不静默改写 993）
+      const imapHost = d.imapHost.trim();
+      const imapPort = Number(d.imapPort);
+      if (imapHost && (!Number.isInteger(imapPort) || imapPort < 1 || imapPort > 65535)) {
+        throw new Error(t('integrations.instance.form.portInvalid'));
+      }
       await client.createChannelInstance({
         plugin: d.plugin,
         name: d.name.trim(),
@@ -274,6 +288,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
             port,
             secure: d.smtpSecure,
           },
+          ...(d.imapUser.trim() ? { imapUser: d.imapUser.trim() } : {}),
+          ...(imapHost ? { imap: { host: imapHost, port: imapPort, secure: d.imapSecure } } : {}),
         },
         ...(d.password ? { secret: d.password } : {}),
         expectedHash: instancesHash || undefined,
@@ -731,6 +747,40 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                     }
                   />{' '}
                   {t('integrations.instance.form.smtpSecure')}
+                </span>
+              </label>
+              <label>
+                {t('integrations.instance.form.imapUser')}
+                <input
+                  value={instanceDraft.imapUser}
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, imapUser: e.target.value })}
+                />
+              </label>
+              <label>
+                {t('integrations.instance.form.imapHost')}
+                <input
+                  value={instanceDraft.imapHost}
+                  placeholder="imap.qq.com"
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, imapHost: e.target.value })}
+                />
+              </label>
+              <label>
+                {t('integrations.instance.form.imapPort')}
+                <input
+                  value={instanceDraft.imapPort}
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, imapPort: e.target.value })}
+                />
+              </label>
+              <label>
+                <span>
+                  <input
+                    type="checkbox"
+                    checked={instanceDraft.imapSecure}
+                    onChange={(e) =>
+                      setInstanceDraft({ ...instanceDraft, imapSecure: e.target.checked })
+                    }
+                  />{' '}
+                  {t('integrations.instance.form.imapSecure')}
                 </span>
               </label>
               <label>

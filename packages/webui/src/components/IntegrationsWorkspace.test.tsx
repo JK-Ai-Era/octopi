@@ -187,7 +187,7 @@ describe('IntegrationsWorkspace', () => {
     fireEvent.click(newBtns[0]);
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
     const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
-    fireEvent.click(within(dialog).getByText('email（SMTP 发信）'));
+    fireEvent.click(within(dialog).getByText('email（SMTP/IMAP 收发邮件）'));
     const setInput = (placeholder: string, value: string) => {
       const el = document.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
       fireEvent.change(el, { target: { value } });
@@ -213,7 +213,42 @@ describe('IntegrationsWorkspace', () => {
         }),
       ),
     );
+    // IMAP 留空 = 只发不收：options 不带 imap 键
+    expect(mocks.createChannelInstance.mock.calls[0][0].options.imap).toBeUndefined();
     expect(getByText('已保存；重启服务后生效。')).toBeTruthy();
+  });
+
+  it('渠道实例 email 向导：填 IMAP 服务器 → options.imap 落配置（端口 993/TLS 隐式默认）', async () => {
+    mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
+    mocks.createChannelInstance.mockResolvedValue({ hash: 'h1', restartRequired: true });
+    const { getByText, getAllByRole } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('新建渠道实例')).toBeTruthy());
+    const newBtns = getAllByRole('button', { name: '新建渠道实例' });
+    fireEvent.click(newBtns[0]);
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(within(dialog).getByText('email（SMTP/IMAP 收发邮件）'));
+    const setInput = (placeholder: string, value: string) => {
+      const el = document.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
+      fireEvent.change(el, { target: { value } });
+    };
+    setInput('email-work', 'email-work');
+    setInput('me@corp.com', 'me@corp.com');
+    setInput('smtp.corp.com', 'smtp.corp.com');
+    setInput('imap.qq.com', 'imap.qq.com');
+    fireEvent.click(within(dialog as HTMLElement).getByText('保存'));
+
+    await waitFor(() =>
+      expect(mocks.createChannelInstance).toHaveBeenCalledWith(
+        expect.objectContaining({
+          options: expect.objectContaining({
+            imap: { host: 'imap.qq.com', port: 993, secure: true },
+          }),
+        }),
+      ),
+    );
+    // 未填 IMAP 登录用户 → 不产生 imapUser 键
+    expect(mocks.createChannelInstance.mock.calls[0][0].options.imapUser).toBeUndefined();
   });
 
   it('删除渠道实例：确认后调用删除 API', async () => {

@@ -6,6 +6,20 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.9 (2026-12-15)
+
+### Added
+
+- 集成页「新建渠道实例」表单补 IMAP 收信段：IMAP 登录用户 / IMAP 服务器（留空=只发不收）/
+  IMAP 端口 / TLS 隐式（993 默认），类型标签改「email（SMTP/IMAP 收发邮件）」，地址文案改
+  「邮箱地址」（双协议共用一套密码/授权码的语义对齐）。IMAP 端口校验 fail-loud；未填服务器
+  不产生 options.imap 键。中英文案同步（i18n 完整性钉）。+1 测试钉（IMAP 落配置 + 留空断言）。
+
+### Noted
+
+- 全量并发下 `tests/harness/escalation-p4.test.ts` 偶发 flaky（特权子进程 stdout 丢样，
+  单跑绿）：与改动无因果链，复跑全量两次确认；如再现需给该测试加子进程 stdout 重试/同步闸。
+
 ## v0.147.8 (2026-12-15)
 
 ### Added
