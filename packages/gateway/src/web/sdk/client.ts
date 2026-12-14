@@ -346,26 +346,8 @@ export interface JobRunDto {
   createdAt: number;
 }
 
-/** 定时任务声明入参（WebUI 表单面） */
-/** 通知端点公共投影（无 codeHash/salt 等配对材料；镜像 gateway endpointSummary） */
-export interface EndpointSummaryDto {
-  id: string;
-  name: string;
-  channel: string;
-  target: string;
-  template: 'brief' | 'full';
-  enabled: boolean;
-  rateLimit: { perHour?: number; perDay?: number } | null;
-  pairing: {
-    state: 'unpaired' | 'pending' | 'paired';
-    expiresAt?: number;
-    lockedUntil?: number;
-    pairedAt?: number;
-  };
-  usage: { hourCount: number; dayCount: number };
-  hash: string;
-  updatedAt: number;
-}
+/** 通知端点公共投影 DTO（= gateway `EndpointSummary` 类型别名：形状漂移即编译错误，review #12） */
+export type EndpointSummaryDto = import('../../gateway/endpoint-summary.js').EndpointSummary;
 
 /** 新建/更新端点输入 */
 export interface EndpointInputDto {

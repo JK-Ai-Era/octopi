@@ -17,7 +17,8 @@
  * ```
  */
 
-import { projectEndpointSummary } from './endpoint-summary.js';
+import type { EndpointFileRecord } from '@octopi-agent/engine/harness/activation/notifications/registry.js';
+import { projectEndpointSummary, type EndpointSummary } from './endpoint-summary.js';
 import type { RegisteredTool, SessionMeta } from '@octopi-agent/core/types.js';
 import { agentOwnershipTenantOf } from '@octopi-agent/engine/harness/governance/registry/service.js';
 import {
@@ -4906,39 +4907,31 @@ export class Gateway {
 
   /** 端点公共投影：绝不带 codeHash/salt 等配对材料（review #6 口径；单源实现见 endpoint-summary.ts） */
   private endpointSummary(
-    record: {
-      endpoint: Record<string, unknown>;
-      hash: string;
-    },
+    record: EndpointFileRecord,
     opts?: { redactTarget?: boolean },
-  ): Record<string, unknown> {
+  ): EndpointSummary {
     return projectEndpointSummary(record, opts);
   }
 
   /** 端点列表（公共投影）+ 损坏文件错误（fail-loud 上浮，不静默消失——对齐 listJobErrors） */
   listNotificationEndpoints(opts?: { redactTarget?: boolean }): {
-    endpoints: Array<Record<string, unknown>>;
+    endpoints: EndpointSummary[];
     errors: Array<{ path: string; error: string }>;
   } {
     const loaded = this.requireEndpointRegistry().load();
     return {
-      endpoints: loaded.records.map((record) =>
-        this.endpointSummary(
-          record as unknown as { endpoint: Record<string, unknown>; hash: string },
-          opts,
-        ),
-      ),
+      endpoints: loaded.records.map((record) => this.endpointSummary(record, opts)),
       errors: loaded.errors,
     };
   }
 
   /** 端点详情（公共投影 + hash 供乐观锁编辑） */
-  getNotificationEndpoint(id: string): Record<string, unknown> {
+  getNotificationEndpoint(id: string): EndpointSummary {
     const record = this.requireEndpointRegistry().read(id);
     if (!record) {
       throw new Error(`Endpoint not found: ${id}`);
     }
-    return this.endpointSummary(record as unknown as { endpoint: Record<string, unknown>; hash: string });
+    return this.endpointSummary(record);
   }
 
   /** 新建端点（配对初始态 unpaired；id 缺省时按 name 生成，中文名回落随机后缀） */
@@ -4950,7 +4943,7 @@ export class Gateway {
     template?: 'brief' | 'full';
     rateLimit?: { perHour?: number; perDay?: number };
     enabled?: boolean;
-  }): Record<string, unknown> {
+  }): EndpointSummary {
     // 必填校验 fail-loud（review #8）：不把 TypeError 当 400 文案
     for (const [key, value] of Object.entries({
       name: input.name,
@@ -4970,7 +4963,7 @@ export class Gateway {
     // 随机后缀防同名同毫秒碰撞（review #8）
     const id = input.id ?? `endpoint-${slug}-${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 6)}`;
     const record = this.requireEndpointService().create({ ...input, id });
-    return this.endpointSummary(record as unknown as { endpoint: Record<string, unknown>; hash: string });
+    return this.endpointSummary(record);
   }
 
   /**
@@ -4985,13 +4978,13 @@ export class Gateway {
     id: string,
     changes: Record<string, unknown>,
     expectedHash?: string,
-  ): Record<string, unknown> {
+  ): EndpointSummary {
     const record = this.requireEndpointService().update(
       id,
       changes as Parameters<NonNullable<typeof this.endpointService>['update']>[1],
       expectedHash,
     );
-    return this.endpointSummary(record as unknown as { endpoint: Record<string, unknown>; hash: string });
+    return this.endpointSummary(record);
   }
 
   /**
@@ -5030,9 +5023,9 @@ export class Gateway {
    * @param code - 6 位码
    * @returns 公共投影
    */
-  verifyNotificationEndpointPairing(id: string, code: string): Record<string, unknown> {
+  verifyNotificationEndpointPairing(id: string, code: string): EndpointSummary {
     const record = this.requireEndpointService().verifyPairing(id, code);
-    return this.endpointSummary(record as unknown as { endpoint: Record<string, unknown>; hash: string });
+    return this.endpointSummary(record);
   }
 
   /**

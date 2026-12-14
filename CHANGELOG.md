@@ -6,6 +6,40 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.146.7 (2026-12-14)
+
+### refactor(gateway): endpoint projection/DTO compile-time single source; webui regression pins
+
+Closes the two secondary follow-ups from review del-6d10bdcf.
+
+**#12 — projection/DTO coupling**: `EndpointSummary` (gateway
+`endpoint-summary.ts`) is now the single source of the API projection shape;
+the SDK `EndpointSummaryDto` is a type alias of it (silent drift is a compile
+error). `projectEndpointSummary` is fully typed and the five `as unknown as`
+double casts in gateway accessors are gone; accessor return types are
+tightened to `EndpointSummary`. The function's input is a structural mirror
+(`EndpointRecordInput`) rather than engine imports — the webui type program
+resolves package sources directly and must stay browser-clean (mirror
+compatibility is compile-checked at gateway call sites; documented in the
+module header). Projection output for validated records is field-identical to
+before; malformed input now fails loud instead of silently defaulting
+(documented give-up).
+
+**#18 — webui regression pins** (the component-test harness already existed
+under `packages/webui`; the earlier "no harness" note was wrong — the gap was
+the missing tests): `JobsJobForm.test.tsx` pins the `instance:<id>` edit
+round-trip (the historical silent data-loss bug), the legacy `{channel,target}`
+read-only compat, unknown/deleted-endpoint fallback option, and the
+unpaired/disabled option grey-out. `IntegrationsWorkspace.test.tsx` pins the
+pairing-code input gate (empty code can't submit; 6 digits submits with the
+right args) via an SDK-module stub, typed against `EndpointSummaryDto`.
+
+Hardening (independent review del-8fadf492, 6 findings dispositioned):
+redundant root devDependencies reverted (jsdom/testing-library were already
+declared in `packages/webui`; duplicate jsdom majors + lockfile churn removed);
+test fixtures typed without double casts; verify-button located by accessible
+name instead of CSS class.
+
 ## v0.146.6 (2026-12-14)
 
 ### feat(notifications): structured audit trail (closes the §3.1 GIVE-UP)

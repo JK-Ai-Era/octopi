@@ -9,6 +9,7 @@ import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import { projectEndpointSummary } from '@octopi-agent/gateway/gateway/endpoint-summary.js';
+import type { EndpointFileRecord } from '@octopi-agent/engine/harness/activation/notifications/registry.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
 
 interface CallResult {
@@ -116,7 +117,7 @@ describe('通知端点管理面（§3.2）', () => {
         codeSalt: 'LEAK',
       },
       hash: 'h',
-    };
+    } as unknown as EndpointFileRecord; // 故意含禁区字段的敌意夹具：模拟损坏/伪造文件
     const pub = projectEndpointSummary(raw);
     expect(pub).not.toHaveProperty('codeHash');
     expect(pub).not.toHaveProperty('codeSalt');
