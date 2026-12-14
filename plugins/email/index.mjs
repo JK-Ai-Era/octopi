@@ -27,6 +27,7 @@
 
 import { createTransport } from 'nodemailer';
 import { buildImapOptions, probeImap } from './imap.mjs';
+import { registerEmailReadTools } from './tools.mjs';
 
 /** 任意深度禁止出现的密钥形态键名（密钥只走 apiKey / 凭证通道） */
 const BANNED_SECRET_KEYS = new Set([
@@ -244,9 +245,25 @@ function buildEmailChannelAdapter(context) {
 export default {
   id: 'email',
   /**
-   * @param {{ registerChannel: (id: string, factory: (ctx: import('./index.d.mts').EmailChannelFactoryContext) => import('./index.d.mts').EmailChannelAdapter) => void }} api - 插件 API
+   * @param {{ registerChannel: (id: string, factory: (ctx: import('./index.d.mts').EmailChannelFactoryContext) => import('./index.d.mts').EmailChannelAdapter) => void, registerTool: (definition: unknown, handler: (args: Record<string, unknown>, context: unknown) => Promise<unknown>) => void }} api - 插件 API
    */
   register(api) {
-    api.registerChannel('email', (context) => buildEmailChannelAdapter(context));
+    // 账号注册表（每次注册一份）：工厂闭包捕获 per-instance 句柄供工具定位
+    // （getContributionInstance 保持 v1 单实例语义，arch/email.md §4）
+    /** @type {Map<string, import('./tools.d.mts').EmailAccountRecord>} */
+    const accounts = new Map();
+    api.registerChannel('email', (context) => {
+      const adapter = buildEmailChannelAdapter(context);
+      accounts.set(adapter.name, {
+        name: adapter.name,
+        address: String(context.options?.address ?? ''),
+        options: context.options ?? {},
+        apiKey: context.apiKey,
+        imapConnect: context.imapConnect,
+        adapter,
+      });
+      return adapter;
+    });
+    registerEmailReadTools(api, accounts);
   },
 };

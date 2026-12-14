@@ -52,6 +52,10 @@ declare const plugin: {
       id: string,
       factory: (ctx: EmailChannelFactoryContext) => EmailChannelAdapter,
     ): void;
+    registerTool(
+      definition: unknown,
+      handler: (args: Record<string, unknown>, context: unknown) => Promise<unknown>,
+    ): void;
   }): void;
 };
 

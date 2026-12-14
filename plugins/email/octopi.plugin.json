@@ -3,9 +3,12 @@
   "apiVersion": "1",
   "version": "0.1.0",
   "name": "Email Channel Adapter",
-  "description": "Factory channel contribution `email`: SMTP send-side adapter. One channels[] instance per mailbox account (instance name = channels[].name, e.g. email-work); pairing-code and notification sends ride the standard ChannelReply path (subject/html via reply.metadata). Inbound (IMAP IDLE) lands with the connections plan (arch/connections.md).",
+  "description": "Factory channel contribution `email`: SMTP send-side adapter + IMAP read tools. One channels[] instance per mailbox account (instance name = channels[].name, e.g. email-work); pairing-code and notification sends ride the standard ChannelReply path (subject/html via reply.metadata). Read tools (email_accounts/email_search/email_read/email_modify) operate per account; mail content is untrusted material. Inbound (IMAP IDLE) lands with the connections plan (arch/connections.md).",
   "entry": "index.mjs",
   "engine": { "octopi": ">=0.146.2" },
   "configSchema": { "type": "object" },
-  "contributes": { "channels": ["email"] }
+  "contributes": {
+    "channels": ["email"],
+    "tools": ["email_accounts", "email_search", "email_read", "email_modify"]
+  }
 }

@@ -38,6 +38,7 @@ function captureFactory(): Factory {
       expect(id).toBe('email');
       factory = f;
     },
+    registerTool: () => undefined,
   });
   expect(factory).toBeTypeOf('function');
   return factory!;

@@ -6,6 +6,18 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.8 (2026-12-15)
+
+### Added
+
+- 邮件 P2 步 B · IMAP 只读工具面：`email_accounts`（账号/健康清单）、`email_search`（信封搜索
+  新→旧分页）、`email_read`（正文归一纯文本 + 附件清单，只读不置已读——imapflow fetch 全走
+  BODY.PEEK 已核源码）、`email_modify`（已读/旗标/移动，服务器侧显式变更唯一入口）。多账号经
+  工厂闭包注册表定位（实例名点名/单账号自动/未知 fail-loud 列可用名）；无 IMAP 配置的账号用读
+  工具 fail-loud。charset（QQ/163 GBK）经 mailparser 实证解码正确；正文上限可参数化，超限如实
+  标 truncated。`plugins/email/mailbox.mjs`（per-op 短连接：connect→work→logout，清理口径对称
+  probeImap）。manifest 登记工具贡献。+9 测试钉（含分页排序回归）。
+
 ## v0.147.7 (2026-12-14)
 
 ### Added
