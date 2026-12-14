@@ -60,8 +60,10 @@ export interface JobFormState {
   autoArchive: boolean;
   compactAfterSuccess: boolean;
   prompt: string;
-  notifyChannel: string;
-  notifyTarget: string;
+  /** 多选：已配对端点实例 id（新形状 instances；空=不通知/legacy 原样） */
+  notifyInstances: string[];
+  /** legacy 旧形状（channel@target 原样往返；选了端点即被替换） */
+  notifyLegacy: { channel: string; target: string } | null;
   notifyTemplate: 'brief' | 'full';
   catchUp: 'skip' | 'fire_once';
 }
@@ -80,8 +82,8 @@ export function defaultJobForm(agents: AgentSummary[]): JobFormState {
     autoArchive: true,
     compactAfterSuccess: true,
     prompt: '',
-    notifyChannel: 'none',
-    notifyTarget: '',
+    notifyInstances: [],
+    notifyLegacy: null,
     notifyTemplate: 'brief',
     catchUp: 'skip',
   };
@@ -103,13 +105,15 @@ export function jobFormFromDef(job: JobListItemDto['job']): JobFormState {
     autoArchive: job.session?.autoArchive !== false,
     compactAfterSuccess: job.session?.compactAfterSuccess !== false,
     prompt: job.prompt,
-    // instance 形状编码进 notifyChannel（`instance:<id>`）——保存原样回写，绝不静默丢（review #1）
-    notifyChannel: notify.instance
-      ? `instance:${notify.instance}`
-      : notify.channel === 'none' || notify.channel === undefined
-        ? 'none'
-        : notify.channel,
-    notifyTarget: notify.target ?? '',
+    // instances（多选）/ instance（单数，编辑保存即升级为 instances）/ legacy（原样往返不改写）
+    notifyInstances: notify.instances ?? (notify.instance ? [notify.instance] : []),
+    notifyLegacy:
+      notify.instances === undefined &&
+      notify.instance === undefined &&
+      notify.channel !== undefined &&
+      notify.channel !== 'none'
+        ? { channel: notify.channel, target: notify.target ?? '' }
+        : null,
     notifyTemplate: notify.template === 'full' ? 'full' : 'brief',
     catchUp: job.catchUp === 'fire_once' ? 'fire_once' : 'skip',
   };
@@ -135,11 +139,13 @@ export function jobFormToInput(f: JobFormState): JobInputDto {
           }),
     },
     prompt: f.prompt,
-    notify: f.notifyChannel.startsWith('instance:')
-      ? { instance: f.notifyChannel.slice('instance:'.length), template: f.notifyTemplate }
-      : f.notifyChannel === 'none'
-        ? { channel: 'none', template: f.notifyTemplate }
-        : { channel: f.notifyChannel, target: f.notifyTarget.trim(), template: f.notifyTemplate },
+    notify:
+      f.notifyInstances.length > 0
+        ? { instances: f.notifyInstances, template: f.notifyTemplate }
+        : f.notifyLegacy
+          ? // legacy 原样往返（未动 notify 不静默丢目标）；选了端点即上面分支显式替换
+            { channel: f.notifyLegacy.channel, target: f.notifyLegacy.target, template: f.notifyTemplate }
+          : { channel: 'none', template: f.notifyTemplate },
     catchUp: f.catchUp,
   };
 }
@@ -392,52 +398,50 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
 
           <fieldset className="jobs-fieldset">
             <legend>{t('jobs.form.notify')}</legend>
-            <label>
-              {t('jobs.form.notifyChannel')}
-              <select
-                value={f.notifyChannel}
-                onChange={(e) => set('notifyChannel', e.target.value)}
-              >
-                <option value="none">{t('jobs.detail.notifyNone')}</option>
-                {(props.endpoints ?? endpointsFromApi).map((ep) => (
-                  <option
-                    key={ep.id}
-                    value={`instance:${ep.id}`}
-                    disabled={!(ep.enabled && ep.pairingState === 'paired')}
-                  >
-                    {`${ep.name}${
-                      ep.enabled && ep.pairingState === 'paired' ? '' : ` ${t('integrations.state.inactive')}`
-                    }`}
-                  </option>
-                ))}
-                {f.notifyChannel.startsWith('instance:') &&
-                  !(props.endpoints ?? endpointsFromApi).some(
-                    (ep) => `instance:${ep.id}` === f.notifyChannel,
-                  ) && (
-                    <option value={f.notifyChannel}>
-                      {t('integrations.state.missing', {
-                        id: f.notifyChannel.slice('instance:'.length),
-                      })}
-                    </option>
-                  )}
-                {props.channels.map((c) => (
-                  <option key={c.name} value={c.name}>
-                    {c.name}
-                    {c.state === 'degraded' ? '（degraded）' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {f.notifyChannel !== 'none' ? (
-              <label>
-                {t('jobs.form.notifyTarget')}
-                <input
-                  value={f.notifyTarget}
-                  onChange={(e) => set('notifyTarget', e.target.value)}
-                  placeholder={t('jobs.form.required')}
-                />
-              </label>
-            ) : null}
+            {/* 端点多选（arch/notification-endpoints.md §5）：只能勾已配对端点（配对授权闸）；
+                未配对/停用禁用并显示原因；不填目标——端点自带目标。 */}
+            <div role="group" aria-label={t('jobs.form.notifyChannel')}>
+              {(props.endpoints ?? endpointsFromApi).map((ep) => {
+                const selectable = ep.enabled && ep.pairingState === 'paired';
+                return (
+                  <label key={ep.id} className={selectable ? undefined : 'jobs-hint'}>
+                    <input
+                      type="checkbox"
+                      className="jobs-notify-ep"
+                      disabled={!selectable}
+                      checked={f.notifyInstances.includes(ep.id)}
+                      onChange={(e) =>
+                        set(
+                          'notifyInstances',
+                          e.target.checked
+                            ? [...f.notifyInstances, ep.id]
+                            : f.notifyInstances.filter((x) => x !== ep.id),
+                        )
+                      }
+                    />
+                    {ep.name}
+                    {selectable ? '' : ` ${t('integrations.state.inactive')}`}
+                  </label>
+                );
+              })}
+            </div>
+            {/* 选中端点已被删（数据漂移）：显式显示 missing，绝不静默丢（review #1 语义保持） */}
+            {f.notifyInstances
+              .filter((id) => !(props.endpoints ?? endpointsFromApi).some((ep) => ep.id === id))
+              .map((id) => (
+                <div key={id} className="jobs-hint">
+                  {t('integrations.state.missing', { id })}
+                </div>
+              ))}
+            {/* legacy 旧形状（channel/target）只读提示：未选端点时保存原样回写，选了端点即替换 */}
+            {f.notifyLegacy && f.notifyInstances.length === 0 && (
+              <p className="jobs-hint">
+                {t('jobs.form.notifyLegacyHint', {
+                  channel: f.notifyLegacy.channel,
+                  target: f.notifyLegacy.target,
+                })}
+              </p>
+            )}
             <label>
               {t('jobs.form.notifyTemplate')}
               <select

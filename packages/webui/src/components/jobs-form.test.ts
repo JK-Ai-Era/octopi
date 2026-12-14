@@ -51,8 +51,8 @@ describe('定时任务表单转换与预览', () => {
       autoArchive: true,
       compactAfterSuccess: true,
       prompt: 'p',
-      notifyChannel: 'none',
-      notifyTarget: '',
+      notifyInstances: [],
+      notifyLegacy: null,
       notifyTemplate: 'full',
       catchUp: 'fire_once',
     };

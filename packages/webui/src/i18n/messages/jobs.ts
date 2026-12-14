@@ -81,8 +81,9 @@ export const zh = {
   'jobs.form.prompt': '任务内容（提示词）',
   'jobs.form.promptHint': '每次执行作为一个新回合注入；无人值守，Agent 不能向你提问。',
   'jobs.form.notify': '结果通知',
-  'jobs.form.notifyChannel': '通知渠道',
-  'jobs.form.notifyTarget': '目标会话 ID（渠道的 conversationId）',
+  'jobs.form.notifyChannel': '通知端点（可多选）',
+  'jobs.form.notifyLegacyHint':
+    '此任务是旧渠道配置（{channel} → {target}）：勾选上方端点即替换旧配置；不勾选则保持原样。建议改用已配对端点。',
   'jobs.form.notifyTemplate': '消息模板',
   'jobs.form.brief': '任务简报',
   'jobs.form.full': '结果全文',
@@ -195,8 +196,9 @@ export const en: Record<keyof typeof zh, string> = {
   'jobs.form.promptHint':
     'Injected as a fresh turn on each fire; unattended — the agent cannot ask you questions.',
   'jobs.form.notify': 'Result notification',
-  'jobs.form.notifyChannel': 'Channel',
-  'jobs.form.notifyTarget': 'Target conversation id',
+  'jobs.form.notifyChannel': 'Notification endpoints (multi-select)',
+  'jobs.form.notifyLegacyHint':
+    'This job uses the legacy channel config ({channel} → {target}): tick endpoints above to replace it; leave untouched to keep it as-is. Prefer paired endpoints.',
   'jobs.form.notifyTemplate': 'Template',
   'jobs.form.brief': 'Brief',
   'jobs.form.full': 'Full result',

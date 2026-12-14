@@ -5200,27 +5200,14 @@ export class Gateway {
     summary: string,
     runId?: string,
   ): Promise<string | undefined> {
-    // 路由解析（arch/notification-endpoints.md §5）：instance 查端点注册表（配对闸），
-    // 旧形状 channel/target 只读兼容；解析失败 fail-loud 进 notifyError，绝不静默跳过。
-    const { resolveJobNotifyRoute } = await import(
+    // 路由解析（arch/notification-endpoints.md §5）：instances 逐项查端点注册表（配对闸），
+    // 单数 instance/旧形状 channel+target 只读兼容归一；解析失败 fail-loud 进 notifyError。
+    const { resolveJobNotifyRoutes } = await import(
       '@octopi-agent/engine/harness/activation/notifications/resolve-notify.js'
     );
-    const resolution = resolveJobNotifyRoute(job.notify, this.endpointRegistry);
-    if (resolution.kind === 'skip') {
+    const resolutions = resolveJobNotifyRoutes(job.notify, this.endpointRegistry);
+    if (resolutions.length === 0) {
       return undefined;
-    }
-    if (resolution.kind === 'error') {
-      return resolution.error;
-    }
-    const { channel, target } = resolution;
-    const endpointId = job.notify?.instance;
-    if (endpointId && this.endpointService) {
-      // 限速闸在重试环外：超限直接进 notifyError，不浪费重试
-      try {
-        this.endpointService.checkSendAllowed(endpointId);
-      } catch (err) {
-        return err instanceof Error ? err.message : String(err);
-      }
     }
     const ok = outcome.status === 'ran' || outcome.status === 'accepted';
     // full 模板超长时 fail-loud 标注（arch/jobs.md §4.1：不静默截）；
@@ -5239,31 +5226,54 @@ export class Gateway {
     const content =
       job.notify?.template === 'full' && ok ? `${brief}\n\n${fullText || '（本次执行无输出）'}` : brief;
 
-    const sendOnce = async (): Promise<void> => {
-      const adapter = this.channels.get(channel);
-      if (!adapter) {
-        throw new Error(`channel_not_found: ${channel}`);
+    // 多端点独立发送、独立成败（一个失败不连坐其余）；错误聚合进 notifyError（端点 id 前缀可行动）
+    const endpointIds =
+      job.notify?.instances ??
+      (job.notify?.instance !== undefined ? [job.notify.instance] : undefined);
+    const failures: string[] = [];
+    for (const [i, resolution] of resolutions.entries()) {
+      const endpointId = endpointIds?.[i];
+      const label = endpointId ?? `route#${i + 1}`;
+      if (resolution.kind === 'error') {
+        failures.push(`${label}: ${resolution.error}`);
+        continue;
       }
-      await adapter.send({ channel, conversationId: target, content });
-    };
-    const recordSend = (): void => {
-      if (endpointId && this.endpointService) this.endpointService.recordSend(endpointId);
-    };
-    try {
-      await sendOnce();
-      recordSend();
-      return undefined;
-    } catch (err) {
-      const first = err instanceof Error ? err.message : String(err);
+      if (resolution.kind !== 'route') continue; // skip（多路由面不产生；闭合类型）
+      const { channel, target } = resolution;
+      if (endpointId && this.endpointService) {
+        // 限速闸在重试环外：超限直接进该端点失败项，不浪费重试（不影响其余端点）
+        try {
+          this.endpointService.checkSendAllowed(endpointId);
+        } catch (err) {
+          failures.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+          continue;
+        }
+      }
+      const sendOnce = async (): Promise<void> => {
+        const adapter = this.channels.get(channel);
+        if (!adapter) {
+          throw new Error(`channel_not_found: ${channel}`);
+        }
+        await adapter.send({ channel, conversationId: target, content });
+      };
+      const recordSend = (): void => {
+        if (endpointId && this.endpointService) this.endpointService.recordSend(endpointId);
+      };
       try {
         await sendOnce();
         recordSend();
-        return undefined;
-      } catch (err2) {
-        const second = err2 instanceof Error ? err2.message : String(err2);
-        return `${first} (retry: ${second})`;
+      } catch (err) {
+        const first = err instanceof Error ? err.message : String(err);
+        try {
+          await sendOnce();
+          recordSend();
+        } catch (err2) {
+          const second = err2 instanceof Error ? err2.message : String(err2);
+          failures.push(`${label}: ${first} (retry: ${second})`);
+        }
       }
     }
+    return failures.length > 0 ? failures.join('; ') : undefined;
   }
 
   /** 消息文本提取（content: string | block[] → plain text） */

@@ -6,6 +6,28 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.4 (2026-12-14)
+
+### Added
+
+- **任务通知多渠道复选**：`notify = { instances: [端点id...], template }`——一次运行的结果通知可
+  同时发多个端点，**逐端点独立发送、独立成败**（一个失败/未配对/超限不连坐其余；per-endpoint
+  错误带端点 id 聚合进 notifyError）。单数 `instance` 归一化兼容（编辑保存升级为 instances）。
+
+### Changed
+
+- **任务通知只选已配对端点**（落实 2026-12-10 拍板「选端点实例、不填渠道参数」的 UI 残留）：
+  通知渠道单选 + 「目标会话 ID 必填」输入整个移除，改为端点复选列表（未配对/停用置灰并显示
+  原因；配对授权闸不被手填目标绕过；「往哪发」单一事实源=端点注册表）。legacy `{channel,target}`
+  旧任务只读兼容：未动 notify 保存原样回写（不丢目标），勾选端点即显式替换；已删除端点的实例
+  值显式显示 missing 且 round-trip 不吞。
+
+### Tests
+
+- `tests/jobs-notify-spec.test.ts` 追加 2 钉（instances 校验：坏 id/重复/互斥 fail-loud；
+  单数归一 + 多路由独立成败）；`JobsJobForm.test.tsx` 重写为多选语义（8 用例：三形状往返/
+  legacy 替换/missing 保留/复选受控/置灰矩阵）。
+
 ## v0.147.3 (2026-12-14)
 
 ### Changed

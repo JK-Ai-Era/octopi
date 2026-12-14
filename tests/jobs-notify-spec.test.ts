@@ -12,7 +12,10 @@ import {
   validateJobDefinition,
 } from '@octopi-agent/engine/harness/activation/jobs/types.js';
 import { EndpointRegistry } from '@octopi-agent/engine/harness/activation/notifications/registry.js';
-import { resolveJobNotifyRoute } from '@octopi-agent/engine/harness/activation/notifications/resolve-notify.js';
+import {
+  resolveJobNotifyRoute,
+  resolveJobNotifyRoutes,
+} from '@octopi-agent/engine/harness/activation/notifications/resolve-notify.js';
 
 const BASE = {
   id: 'job-a',
@@ -194,5 +197,75 @@ describe('resolveJobNotifyRoute（启用闸 + 配对闸 + 兼容）', () => {
     const result = resolveJobNotifyRoute({ instance: 'endpoint-a', template: 'brief' }, registry);
     expect(result.kind).toBe('error');
     expect(result.kind === 'error' && result.error).toMatch(/^endpoint_invalid: endpoint-a: /);
+  });
+});
+
+describe('notify.instances 多选（v0.147.4）', () => {
+  it('instances 解析往返 + 校验：坏 id / 重复 / 与旧字段互斥均 fail-loud', () => {
+    const job = validateJobDefinition(
+      { ...BASE, notify: { instances: ['endpoint-a', 'endpoint-b'], template: 'full' } },
+      { id: 'job-a', now: Date.now() },
+    );
+    expect(job.notify).toEqual({ instances: ['endpoint-a', 'endpoint-b'], template: 'full' });
+    expect(isLegacyNotify(job.notify)).toBe(false);
+    // 坏 id
+    expect(() =>
+      validateJobDefinition(
+        { ...BASE, notify: { instances: ['endpoint-ok', '../evil'], template: 'brief' } },
+        { id: 'job-a', now: Date.now() },
+      ),
+    ).toThrow(/notify\.instances\[1\]/);
+    // 重复
+    expect(() =>
+      validateJobDefinition(
+        { ...BASE, notify: { instances: ['endpoint-a', 'endpoint-a'], template: 'brief' } },
+        { id: 'job-a', now: Date.now() },
+      ),
+    ).toThrow(/duplicate/);
+    // 互斥
+    expect(() =>
+      validateJobDefinition(
+        {
+          ...BASE,
+          notify: { instances: ['endpoint-a'], instance: 'endpoint-b', template: 'brief' },
+        },
+        { id: 'job-a', now: Date.now() },
+      ),
+    ).toThrow(/mutually exclusive/);
+    expect(() =>
+      validateJobDefinition(
+        { ...BASE, notify: { instances: ['endpoint-a'], channel: 'feishu', target: 'oc', template: 'brief' } },
+        { id: 'job-a', now: Date.now() },
+      ),
+    ).toThrow(/mutually exclusive/);
+  });
+
+  it('单数 instance 归一化为单元素数组解析（兼容），多路由独立成败', () => {
+    const registry = new EndpointRegistry(
+      join(dir, `notifications-multi-${Math.random().toString(36).slice(2)}`),
+    );
+    const a = registry.create({
+      id: 'endpoint-a',
+      name: 'A',
+      channel: 'email-work',
+      target: 'me@corp.com',
+    });
+    registry.update(
+      'endpoint-a',
+      (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }),
+      a.hash,
+    );
+    // 单数归一
+    expect(resolveJobNotifyRoutes({ instance: 'endpoint-a', template: 'brief' }, registry)).toEqual([
+      { kind: 'route', channel: 'email-work', target: 'me@corp.com' },
+    ]);
+    // 多选：一坏（不存在）一好——坏的 error 不吞掉好的 route（独立成败）
+    const results = resolveJobNotifyRoutes(
+      { instances: ['endpoint-bad', 'endpoint-a'], template: 'brief' },
+      registry,
+    );
+    expect(results).toHaveLength(2);
+    expect(results[0]!.kind).toBe('error');
+    expect(results[1]).toEqual({ kind: 'route', channel: 'email-work', target: 'me@corp.com' });
   });
 });

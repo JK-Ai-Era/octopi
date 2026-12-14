@@ -399,6 +399,7 @@ export interface JobInputDto {
   };
   prompt: string;
   notify?: {
+    instances?: string[];
     instance?: string;
     channel?: string;
     target?: string;

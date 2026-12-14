@@ -59,12 +59,18 @@ export interface JobSessionSpec {
 /** 结果通知（arch/jobs.md §4；端点实例选择 arch/notification-endpoints.md §4） */
 export interface JobNotifySpec {
   /**
-   * 新形状（2026-12-14 起）：通知端点实例 id（`endpoint-*`）——选择器选端点、不填渠道参数。
-   * 与旧形状 channel/target 互斥（校验强制）；id 形状在写入时校验（save 时失败，不等点火）。
+   * 新形状（2026-12-14 起，多渠道复选）：通知端点实例 id 数组（`endpoint-*`）——
+   * 选择器只能选已配对端点、不填渠道参数/目标；空数组 = 不通知。逐端点独立发送、
+   * 独立成败（一个失败不连坐其余）。id 形状在写入时校验（save 时失败，不等点火）。
+   */
+  instances?: string[];
+  /**
+   * 单数（2026-12-14 早期形状）：只读兼容往返原样；发送侧归一化为单元素 instances。
+   * 与 instances 互斥（校验强制）。
    */
   instance?: string;
   /**
-   * 旧形状（只读兼容，写新任务用 instance）：'none' | IM 渠道 label
+   * 旧形状（只读兼容，写新任务用 instances）：'none' | IM 渠道 label
    * （gateway.getChannelStatuses 滤内置枚举）
    */
   channel?: string;
@@ -81,7 +87,13 @@ export interface JobNotifySpec {
  * @returns 是否旧形状（channel/target）
  */
 export function isLegacyNotify(notify: JobNotifySpec | undefined): boolean {
-  return notify !== undefined && notify.instance === undefined && notify.channel !== undefined && notify.channel !== 'none';
+  return (
+    notify !== undefined &&
+    notify.instances === undefined &&
+    notify.instance === undefined &&
+    notify.channel !== undefined &&
+    notify.channel !== 'none'
+  );
 }
 
 /** 任务声明（jobs/job-*.json 文件体） */
@@ -292,6 +304,28 @@ export function validateJobDefinition(
   >;
   const template: 'brief' | 'full' = nRaw.template === 'full' ? 'full' : 'brief';
   let notify: JobNotifySpec;
+  const instancesRaw = nRaw.instances;
+  let instances: string[] | undefined;
+  if (instancesRaw !== undefined) {
+    if (!Array.isArray(instancesRaw)) {
+      problems.push('notify.instances must be an array of endpoint ids');
+      instances = [];
+    } else {
+      instances = [];
+      for (const [i, v] of instancesRaw.entries()) {
+        const id = typeof v === 'string' ? v.trim() : '';
+        if (!id || !isEndpointId(id)) {
+          problems.push(`notify.instances[${i}] must match ${ENDPOINT_ID_RE} (endpoint-*)`);
+          continue;
+        }
+        if (instances.includes(id)) {
+          problems.push(`notify.instances[${i}] duplicate: ${id}`);
+          continue;
+        }
+        instances.push(id);
+      }
+    }
+  }
   const instanceRaw = nRaw.instance;
   const instance =
     typeof instanceRaw === 'string' && instanceRaw.trim() ? instanceRaw.trim() : undefined;
@@ -309,10 +343,18 @@ export function validateJobDefinition(
   if (nRaw.target !== undefined && target === undefined) {
     problems.push('notify.target must be a non-empty string');
   }
-  if (target !== undefined && channel === undefined && instance === undefined) {
+  if (target !== undefined && channel === undefined && instance === undefined && instances === undefined) {
     problems.push('notify.target requires notify.channel (legacy shape)');
   }
-  if (instance !== undefined) {
+  if (instances !== undefined) {
+    // 新形状（多选）：与 instance / 旧形状互斥
+    if (instance !== undefined || channel !== undefined || target !== undefined) {
+      problems.push(
+        'notify.instances is mutually exclusive with notify.instance/notify.channel/notify.target',
+      );
+    }
+    notify = { instances, template };
+  } else if (instance !== undefined) {
     if (channel !== undefined || target !== undefined) {
       problems.push('notify.instance is mutually exclusive with notify.channel/target (new shape replaces them)');
     }
@@ -323,7 +365,7 @@ export function validateJobDefinition(
   } else if (channel !== undefined && channel !== 'none') {
     // 旧形状：只读兼容 + 无隐式重写（升级提示见 JobService.open 的启动告警）
     if (!target) {
-      problems.push('notify.target is required when notify.channel is not "none" (legacy shape; prefer notify.instance)');
+      problems.push('notify.target is required when notify.channel is not "none" (legacy shape; prefer notify.instances)');
     }
     notify = { channel, target, template };
   } else {

@@ -35,20 +35,24 @@ function jobFixture(notify: JobInputDto['notify']): JobListItemDto['job'] {
   };
 }
 
-describe('instance:<id> 往返回归钉（jobFormFromDef ↔ jobFormToInput）', () => {
-  it('端点实例形状：编辑往返不丢 instance（数据丢失 bug 回归钉）', () => {
-    const f = jobFormFromDef(jobFixture({ instance: 'endpoint-x', template: 'full' }));
-    expect(f.notifyChannel).toBe('instance:endpoint-x');
+describe('notify 多选往返回归钉（jobFormFromDef ↔ jobFormToInput）', () => {
+  it('端点实例多选：编辑往返不丢（数据丢失 bug 回归钉）', () => {
+    const f = jobFormFromDef(jobFixture({ instances: ['endpoint-x', 'endpoint-y'], template: 'full' }));
+    expect(f.notifyInstances).toEqual(['endpoint-x', 'endpoint-y']);
     const input = jobFormToInput(f);
-    expect(input.notify).toEqual({ instance: 'endpoint-x', template: 'full' });
+    expect(input.notify).toEqual({ instances: ['endpoint-x', 'endpoint-y'], template: 'full' });
   });
 
-  it('旧 {channel,target} 形状只读兼容：往返原样、不改写', () => {
-    const f = jobFormFromDef(
-      jobFixture({ channel: 'weixin', target: 'oc_1', template: 'brief' }),
-    );
-    expect(f.notifyChannel).toBe('weixin');
-    expect(f.notifyTarget).toBe('oc_1');
+  it('单数 instance 形状：编辑保存升级为 instances（显式迁移，数据不丢）', () => {
+    const f = jobFormFromDef(jobFixture({ instance: 'endpoint-x', template: 'full' }));
+    expect(f.notifyInstances).toEqual(['endpoint-x']);
+    expect(jobFormToInput(f).notify).toEqual({ instances: ['endpoint-x'], template: 'full' });
+  });
+
+  it('旧 {channel,target} 形状只读兼容：往返原样、不改写（未动 notify 不丢目标）', () => {
+    const f = jobFormFromDef(jobFixture({ channel: 'weixin', target: 'oc_1', template: 'brief' }));
+    expect(f.notifyLegacy).toEqual({ channel: 'weixin', target: 'oc_1' });
+    expect(f.notifyInstances).toEqual([]);
     expect(jobFormToInput(f).notify).toEqual({
       channel: 'weixin',
       target: 'oc_1',
@@ -56,16 +60,22 @@ describe('instance:<id> 往返回归钉（jobFormFromDef ↔ jobFormToInput）',
     });
   });
 
-  it('none 形状与已删除端点的 instance 值均原样往返', () => {
+  it('legacy 任务勾选端点即替换旧配置（显式改写）', () => {
+    const f = jobFormFromDef(jobFixture({ channel: 'weixin', target: 'oc_1', template: 'brief' }));
+    f.notifyInstances = ['endpoint-x'];
+    expect(jobFormToInput(f).notify).toEqual({ instances: ['endpoint-x'], template: 'brief' });
+  });
+
+  it('none 形状与已删除端点的实例值均原样往返', () => {
     expect(jobFormToInput(jobFormFromDef(jobFixture({ channel: 'none' }))).notify).toEqual({
       channel: 'none',
       template: 'brief',
     });
     // 已删除/未知端点：id 原样保留（绝不静默改写或丢弃）
     const gone = 'endpoint-已删除_2024';
-    const f = jobFormFromDef(jobFixture({ instance: gone, template: 'brief' }));
-    expect(f.notifyChannel).toBe(`instance:${gone}`);
-    expect(jobFormToInput(f).notify).toEqual({ instance: gone, template: 'brief' });
+    const f = jobFormFromDef(jobFixture({ instances: [gone], template: 'brief' }));
+    expect(f.notifyInstances).toEqual([gone]);
+    expect(jobFormToInput(f).notify).toEqual({ instances: [gone], template: 'brief' });
   });
 });
 
@@ -92,43 +102,33 @@ describe('JobFormDrawer — 端点选择器渲染矩阵', () => {
     };
   }
 
-  function notifySelect(container: HTMLElement): HTMLSelectElement {
-    const sel = Array.from(container.querySelectorAll('select')).find(
-      (s) => s.querySelector('option[value="none"]') !== null,
-    );
-    if (!sel) throw new Error('notify select not found');
-    return sel;
+  function notifyCheckboxes(container: HTMLElement): HTMLInputElement[] {
+    return Array.from(container.querySelectorAll<HTMLInputElement>('input.jobs-notify-ep'));
   }
 
-  it('已配对可选；未配对/停用置灰不可选（design §3.2）', () => {
+  it('已配对可勾；未配对/停用置灰不可勾（design §3.2）', () => {
     const { container } = render(<JobFormDrawer {...drawerProps()} />);
-    const sel = notifySelect(container);
-    expect(sel.querySelector('option[value="none"]')).toBeTruthy();
-    expect(sel.querySelector('option[value="instance:endpoint-a"]')?.hasAttribute('disabled')).toBe(
-      false,
-    );
-    expect(sel.querySelector('option[value="instance:endpoint-b"]')?.hasAttribute('disabled')).toBe(
-      true,
-    );
-    expect(sel.querySelector('option[value="instance:endpoint-c"]')?.hasAttribute('disabled')).toBe(
-      true,
-    );
+    const boxes = notifyCheckboxes(container);
+    expect(boxes).toHaveLength(3);
+    expect(boxes[0]!.disabled).toBe(false);
+    expect(boxes[1]!.disabled).toBe(true);
+    expect(boxes[2]!.disabled).toBe(true);
   });
 
-  it('已删除端点的 instance 值作为兜底选项保留且可选（round-trip 不吞）', () => {
-    const initial = { ...defaultJobForm([]), notifyChannel: 'instance:endpoint-gone' };
+  it('已删除端点的实例值显式保留且 round-trip 不吞', () => {
+    const initial = { ...defaultJobForm([]), notifyInstances: ['endpoint-gone'] };
     const { container } = render(<JobFormDrawer {...drawerProps({ initial })} />);
-    const sel = notifySelect(container);
-    expect(sel.value).toBe('instance:endpoint-gone');
-    const fallback = sel.querySelector('option[value="instance:endpoint-gone"]');
-    expect(fallback).toBeTruthy();
-    expect(fallback?.hasAttribute('disabled')).toBe(false);
+    expect(container.textContent).toContain('endpoint-gone');
+    const input = jobFormToInput(initial);
+    expect(input.notify).toEqual({ instances: ['endpoint-gone'], template: 'brief' });
   });
 
-  it('选择器受控：切换值即进表单状态', () => {
+  it('复选受控：勾选/取消即进表单状态', () => {
     const { container } = render(<JobFormDrawer {...drawerProps()} />);
-    const sel = notifySelect(container);
-    fireEvent.change(sel, { target: { value: 'instance:endpoint-a' } });
-    expect(sel.value).toBe('instance:endpoint-a');
+    const boxes = notifyCheckboxes(container);
+    fireEvent.click(boxes[0]!);
+    expect(boxes[0]!.checked).toBe(true);
+    fireEvent.click(boxes[0]!);
+    expect(boxes[0]!.checked).toBe(false);
   });
 });
