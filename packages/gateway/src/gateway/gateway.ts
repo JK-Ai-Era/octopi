@@ -1385,6 +1385,13 @@ export class Gateway {
         './notification-audit.js'
       );
       const notificationAuditPathResolved = notificationAuditPath(getOctopiHome());
+      // 渠道实例分类器（端点指向护栏）：单源工厂 createChannelKindResolver（store 读取
+      // + isBuiltinChannel 判据）——builtin 控制台渠道（http 接入面）不是外发渠道，
+      // 不挂通知端点；声明不可读 fail-closed 转域错误。
+      const { createChannelKindResolver } = await import(
+        '@octopi-agent/engine/harness/activation/channels/store.js'
+      );
+      const resolveChannelKind = createChannelKindResolver(join(getOctopiHome(), 'channels'));
       // 配对码发信 = 端点的 channel 实例 + 目标（arch/notification-endpoints.md §3.1：
       // 明文码只随这条消息送达目标）。同时承载发送限速记账。
       // 结构化审计 sink：JSONL 落 audit/notifications.jsonl（0600）；sink 失败由
@@ -1403,7 +1410,10 @@ export class Gateway {
             metadata: { subject: '[octopi] 通知端点配对' },
           });
         },
-        { audit: (event) => appendNotificationAudit(notificationAuditPathResolved, event) },
+        {
+          audit: (event) => appendNotificationAudit(notificationAuditPathResolved, event),
+          resolveChannelKind,
+        },
       );
       this.jobService = new JobService({
         jobsDir: join(getOctopiHome(), 'jobs'),

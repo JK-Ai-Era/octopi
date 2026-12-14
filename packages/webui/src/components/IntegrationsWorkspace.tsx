@@ -104,6 +104,11 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
   const [pairingCode, setPairingCode] = useState('');
   const [checkResults, setCheckResults] = useState<Record<string, string>>({});
 
+  // ── 渠道实例编辑（「编辑」按钮 → 向导同款字段回显；builtin=网络面，其余=JSON+密钥）──
+  const [editing, setEditing] = useState<ChannelInstanceSummaryDto | null>(null);
+  const [httpDraft, setHttpDraft] = useState({ host: '', port: '', path: '', corsOrigins: '', apiKey: '' });
+  const [genericDraft, setGenericDraft] = useState({ optionsJson: '{}', password: '' });
+
   // ── 发送记录（audit/notifications.jsonl 只读时间线）──
   const [deliveryLog, setDeliveryLog] = useState<DeliveryLogEntry[] | null>(null);
   const [logLoading, setLogLoading] = useState(false);
@@ -316,6 +321,144 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
       setFlash(t('integrations.instance.restartRequired'));
     });
 
+  // ── 打开编辑模态：按实例形态回显（email=向导字段 / builtin=网络面 / 其余=JSON）──
+  const openInstanceEditor = (inst: ChannelInstanceSummaryDto) => {
+    if (inst.plugin === 'email') {
+      const opts = inst.options as {
+        address?: string;
+        smtpUser?: string;
+        smtp?: { host?: string; port?: number; secure?: boolean };
+        imapUser?: string;
+        imap?: { host?: string; port?: number; secure?: boolean };
+        contacts?: { allow?: string[] };
+      };
+      setInstanceDraft({
+        plugin: 'email',
+        name: inst.name,
+        address: opts.address ?? '',
+        smtpUser: opts.smtpUser ?? '',
+        smtpHost: opts.smtp?.host ?? '',
+        smtpPort: String(opts.smtp?.port ?? '587'),
+        smtpSecure: opts.smtp?.secure ?? false,
+        imapUser: opts.imapUser ?? '',
+        imapHost: opts.imap?.host ?? '',
+        imapPort: String(opts.imap?.port ?? '993'),
+        imapSecure: opts.imap?.secure ?? true,
+        contactsAllow: (opts.contacts?.allow ?? []).join('\n'),
+        password: '',
+      });
+    } else if (inst.builtin) {
+      setHttpDraft({
+        host: inst.host ?? '',
+        port: inst.port !== undefined ? String(inst.port) : '',
+        path: inst.path ?? '',
+        corsOrigins: (inst.corsOrigins ?? []).join('\n'),
+        apiKey: '',
+      });
+    } else {
+      setGenericDraft({
+        optionsJson: JSON.stringify(inst.options ?? {}, null, 2),
+        password: '',
+      });
+    }
+    setEditing(inst);
+  };
+
+  // ── 编辑提交：三形态各自组装变更集（省略字段不动；密钥留空=不改）──
+  // 编辑模态关闭即清全部草稿（#20 同源红线）：与新建表单共享 instanceDraft，
+  // 编辑框里的明文密码/表单值绝不能串入新建模态
+  const closeInstanceEditor = () => {
+    resetInstanceDraft();
+    setHttpDraft({ host: '', port: '', path: '', corsOrigins: '', apiKey: '' });
+    setGenericDraft({ optionsJson: '{}', password: '' });
+    setEditing(null);
+  };
+
+  const updateInstance = () =>
+    run(async () => {
+      if (!editing) return;
+      if (editing.plugin === 'email') {
+        const d = instanceDraft;
+        if (!d.address.trim() || !d.smtpHost.trim()) {
+          throw new Error(t('integrations.form.required'));
+        }
+        const port = Number(d.smtpPort);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error(t('integrations.instance.form.portInvalid'));
+        }
+        const imapHost = d.imapHost.trim();
+        const imapPort = Number(d.imapPort);
+        if (imapHost && (!Number.isInteger(imapPort) || imapPort < 1 || imapPort > 65535)) {
+          throw new Error(t('integrations.instance.form.portInvalid'));
+        }
+        const allow = d.contactsAllow
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line !== '');
+        // 基底合并（review #2）：向导没有的键（sendConfirm/sendGuardrails/未知键）一律
+        // 保留；表单拥有的键显式覆盖/删除，不整体重建 options 造成静默丢字段
+        const opts: Record<string, unknown> = { ...(editing.options ?? {}) };
+        opts.address = d.address.trim();
+        opts.smtp = { host: d.smtpHost.trim(), port, secure: d.smtpSecure };
+        if (d.smtpUser.trim()) opts.smtpUser = d.smtpUser.trim();
+        else delete opts.smtpUser;
+        if (imapHost) opts.imap = { host: imapHost, port: imapPort, secure: d.imapSecure };
+        else delete opts.imap;
+        if (d.imapUser.trim()) opts.imapUser = d.imapUser.trim();
+        else delete opts.imapUser;
+        if (allow.length > 0) {
+          opts.contacts = { ...(opts.contacts as Record<string, unknown> | undefined), allow };
+        } else {
+          delete opts.contacts;
+        }
+        await client.updateChannelInstance(editing.name, {
+          options: opts,
+          ...(d.password ? { secret: d.password } : {}),
+          expectedHash: instancesHash || undefined,
+        });
+      } else if (editing.builtin) {
+        const d = httpDraft;
+        const port = d.port.trim() === '' ? undefined : Number(d.port);
+        if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+          throw new Error(t('integrations.instance.form.portInvalid'));
+        }
+        const origins = d.corsOrigins
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line !== '');
+        // 密钥双形态：${…} 引用原样落文件；其余按明文入凭证库（与创建面 planChannelApiKey 同语义）
+        const key = d.apiKey.trim();
+        await client.updateChannelInstance(editing.name, {
+          // host/path 空 = 不变（后端要求非空串，空值不发；清空请手改 channels/ 文件）
+          ...(d.host.trim() !== '' ? { host: d.host.trim() } : {}),
+          ...(d.path.trim() !== '' ? { path: d.path.trim() } : {}),
+          ...(port !== undefined ? { port } : {}),
+          // corsOrigins 整面提交（空数组=清空可表达；留空不再被误读成"不变"）
+          corsOrigins: origins,
+          ...(key ? (key.startsWith('${') ? { apiKey: key } : { secret: key }) : {}),
+          expectedHash: instancesHash || undefined,
+        });
+      } else {
+        let options: Record<string, unknown>;
+        try {
+          options = JSON.parse(genericDraft.optionsJson) as Record<string, unknown>;
+        } catch {
+          throw new Error(t('integrations.instance.form.optionsJsonInvalid'));
+        }
+        if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+          throw new Error(t('integrations.instance.form.optionsJsonInvalid'));
+        }
+        await client.updateChannelInstance(editing.name, {
+          options,
+          ...(genericDraft.password ? { secret: genericDraft.password } : {}),
+          expectedHash: instancesHash || undefined,
+        });
+      }
+      setEditing(null);
+      resetInstanceDraft();
+      setFlash(t('integrations.instance.restartRequired'));
+    });
+
   const checkInstance = (name: string) =>
     run(async () => {
       const result = await client.checkChannelInstance(name);
@@ -502,11 +645,23 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                     </button>
                     <button
                       type="button"
-                      className="btn-ghost small"
-                      onClick={() => void deleteInstance(selected.name)}
+                      className="btn-secondary small"
+                      onClick={() => openInstanceEditor(selected)}
                     >
-                      {t('integrations.instance.delete')}
+                      {t('integrations.actions.edit')}
                     </button>
+                    {/* 内置控制台渠道不可删除（删除=鉴权静默降级）——按钮不渲染，明示原因 */}
+                    {selected.builtin ? (
+                      <span className="integration-item-sub">{t('integrations.instance.builtinNote')}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-ghost small"
+                        onClick={() => void deleteInstance(selected.name)}
+                      >
+                        {t('integrations.instance.delete')}
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -514,21 +669,28 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                 <section className="integration-section">
                   <div className="integration-section-head">
                     <strong>{t('integrations.endpointsSection')}</strong>
-                    <button
-                      type="button"
-                      className="btn-secondary small"
-                      onClick={() => {
-                        setDraft({
-                          name: '',
-                          channel: selected.name,
-                          target: '',
-                          rateLimit: undefined,
-                        });
-                        setEndpointModal({ mode: 'create', channel: selected.name });
-                      }}
-                    >
-                      {t('integrations.addEndpoint')}
-                    </button>
+                    {/* 控制台渠道（builtin）不是外发渠道：不建端点（推送无人订阅即丢） */}
+                    {selected.builtin ? (
+                      <span className="integration-item-sub">
+                        {t('integrations.instance.endpointsBuiltinHint')}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-secondary small"
+                        onClick={() => {
+                          setDraft({
+                            name: '',
+                            channel: selected.name,
+                            target: '',
+                            rateLimit: undefined,
+                          });
+                          setEndpointModal({ mode: 'create', channel: selected.name });
+                        }}
+                      >
+                        {t('integrations.addEndpoint')}
+                      </button>
+                    )}
                   </div>
                   {selectedEndpoints.length === 0 ? (
                     <p className="integration-item-sub">{t('integrations.endpointsEmpty')}</p>
@@ -820,6 +982,199 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                 {t('integrations.form.cancel')}
               </button>
               <button type="button" className="btn-primary" onClick={() => void createInstance()}>
+                {t('integrations.form.save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 模态：编辑渠道实例（email=向导字段回显 / builtin=网络面 / 其余=JSON+密钥）── */}
+      {editing && (
+        <div className="dialog-backdrop" onClick={closeInstanceEditor}>
+          <div
+            className="dialog-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('integrations.dialog.instanceEditTitle')}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dialog-title">
+              {t('integrations.dialog.instanceEditTitle')} · {editing.name}
+            </div>
+            <div className="dialog-body integration-form">
+              {error && <div className="dialog-note">{error}</div>}
+              {editing.plugin === 'email' ? (
+                <>
+                  <label>
+                    {t('integrations.instance.form.address')}
+                    <input
+                      value={instanceDraft.address}
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, address: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.smtpUser')}
+                    <input
+                      value={instanceDraft.smtpUser}
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpUser: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.smtpHost')}
+                    <input
+                      value={instanceDraft.smtpHost}
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpHost: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.smtpPort')}
+                    <input
+                      value={instanceDraft.smtpPort}
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpPort: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    <span>
+                      <input
+                        type="checkbox"
+                        checked={instanceDraft.smtpSecure}
+                        onChange={(e) =>
+                          setInstanceDraft({ ...instanceDraft, smtpSecure: e.target.checked })
+                        }
+                      />{' '}
+                      {t('integrations.instance.form.smtpSecure')}
+                    </span>
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.imapUser')}
+                    <input
+                      value={instanceDraft.imapUser}
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, imapUser: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.imapHost')}
+                    <input
+                      value={instanceDraft.imapHost}
+                      placeholder="imap.qq.com"
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, imapHost: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.imapPort')}
+                    <input
+                      value={instanceDraft.imapPort}
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, imapPort: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    <span>
+                      <input
+                        type="checkbox"
+                        checked={instanceDraft.imapSecure}
+                        onChange={(e) =>
+                          setInstanceDraft({ ...instanceDraft, imapSecure: e.target.checked })
+                        }
+                      />{' '}
+                      {t('integrations.instance.form.imapSecure')}
+                    </span>
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.contactsAllow')}
+                    <textarea
+                      value={instanceDraft.contactsAllow}
+                      rows={3}
+                      placeholder="you@gmail.com&#10;@corp.com"
+                      onChange={(e) =>
+                        setInstanceDraft({ ...instanceDraft, contactsAllow: e.target.value })
+                      }
+                    />
+                    <small>{t('integrations.instance.form.contactsAllowHint')}</small>
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.passwordKeep')}
+                    <input
+                      type="password"
+                      value={instanceDraft.password}
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, password: e.target.value })}
+                    />
+                    <small>{t('integrations.instance.secretHint')}</small>
+                  </label>
+                </>
+              ) : editing.builtin ? (
+                <>
+                  <p className="integration-item-sub">{t('integrations.instance.form.networkHint')}</p>
+                  <label>
+                    {t('integrations.instance.form.host')}
+                    <input
+                      value={httpDraft.host}
+                      placeholder="lan"
+                      onChange={(e) => setHttpDraft({ ...httpDraft, host: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.port')}
+                    <input
+                      value={httpDraft.port}
+                      onChange={(e) => setHttpDraft({ ...httpDraft, port: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.path')}
+                    <input
+                      value={httpDraft.path}
+                      placeholder="/messages"
+                      onChange={(e) => setHttpDraft({ ...httpDraft, path: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.corsOrigins')}
+                    <textarea
+                      value={httpDraft.corsOrigins}
+                      rows={3}
+                      placeholder="https://app.example.com"
+                      onChange={(e) => setHttpDraft({ ...httpDraft, corsOrigins: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.apiKeyField')}
+                    <input
+                      type="password"
+                      value={httpDraft.apiKey}
+                      onChange={(e) => setHttpDraft({ ...httpDraft, apiKey: e.target.value })}
+                    />
+                    <small>{t('integrations.instance.form.apiKeyHint')}</small>
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label>
+                    {t('integrations.instance.form.optionsJson')}
+                    <textarea
+                      value={genericDraft.optionsJson}
+                      rows={10}
+                      spellCheck={false}
+                      onChange={(e) => setGenericDraft({ ...genericDraft, optionsJson: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.passwordKeep')}
+                    <input
+                      type="password"
+                      value={genericDraft.password}
+                      onChange={(e) => setGenericDraft({ ...genericDraft, password: e.target.value })}
+                    />
+                    <small>{t('integrations.instance.secretHint')}</small>
+                  </label>
+                </>
+              )}
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="btn-ghost" onClick={closeInstanceEditor}>
+                {t('integrations.form.cancel')}
+              </button>
+              <button type="button" className="btn-primary" onClick={() => void updateInstance()}>
                 {t('integrations.form.save')}
               </button>
             </div>

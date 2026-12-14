@@ -37,6 +37,18 @@ export interface ChannelDefinition {
   updatedAt: number;
 }
 
+/**
+ * 内置渠道实例判据（单源）：type 形 = 内置控制台接入面（http 等），是接入面不是
+ * 外发渠道——不可删除、不可挂通知端点（可编辑）。消费方：管理面删除护栏、
+ * 通知端点创建护栏、WebUI builtin 标记，勿各抄一份。
+ *
+ * @param channel - 渠道声明（只需 type / plugin 两键）
+ * @returns true = 内置实例
+ */
+export function isBuiltinChannel(channel: Pick<ChannelDefinition, 'type' | 'plugin'>): boolean {
+  return typeof channel.type === 'string' && channel.type.trim() !== '';
+}
+
 /** 校验选项 */
 export interface ValidateChannelOptions {
   /** 文件名推导的实例名（声明 name 须一致） */

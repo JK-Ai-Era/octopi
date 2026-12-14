@@ -6,6 +6,25 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.148.6 (2026-12-15)
+
+### Added
+
+- **渠道实例编辑按钮 + 三形态编辑表单**（拍板 2026-12-15）：集成中心实例详情头「编辑」
+  ——email 实例=向导字段回显（含白名单/IMAP 段，补 QQ 邮箱收信配置场景）；builtin
+  实例=网络面（host/port/path/corsOrigins）+ API 密钥（`${…}` 引用原样存 / 明文入
+  凭证库）；其余插件=options JSON + 可选密钥。密钥留空=不改动。
+
+### Changed
+
+- **builtin 控制台渠道护栏**：`http`（type 形）实例不可删除、不可创建通知端点
+  （删除=监听鉴权静默降级而非断连，不给这条路径）；判据单源
+  `channels/types.isBuiltinChannel`，删除面（config-apply）与端点面
+  （EndpointService create/update 改 channel）同护栏，WebUI 按钮不渲染并明示原因。
+  渠道实例投影新增 `builtin` 标记与网络面回显字段（SDK DTO 同步）。
+- 渠道实例网络面更新校验 fail-loud（端口 1-65535、path 以 / 开头、corsOrigins
+  字符串数组）；插件实例传网络字段显式拒绝（不静默忽略）。
+
 ## v0.148.5 (2026-12-15)
 
 ### Changed

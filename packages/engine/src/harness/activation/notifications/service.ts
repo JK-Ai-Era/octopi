@@ -65,6 +65,12 @@ export interface EndpointServiceOptions {
    * 契约为**同步**：返回 Promise 的 sink 是误用，emitAudit 会对拒绝降级告警。
    */
   audit?: (event: EndpointAuditEvent) => void;
+  /**
+   * 渠道实例分类器（gateway 注入 createChannelKindResolver；判据单源=channels/types
+   * .isBuiltinChannel）：builtin 实例是控制台接入面不是外发渠道——不可挂通知端点；
+   * 'unresolvable'=声明文件不可读（转域错误，不漏成 500）。缺省不校验（嵌入式部署自担）。
+   */
+  resolveChannelKind?: (channel: string) => 'builtin' | 'plugin' | 'unresolvable';
 }
 
 /**
@@ -140,9 +146,33 @@ export class EndpointService {
     rateLimit?: { perHour?: number; perDay?: number };
     enabled?: boolean;
   }): EndpointFileRecord {
+    this.assertChannelDeliverable(input.channel);
     const record = this.registry.create(input);
     this.emitAudit({ type: 'endpoint_created', endpointId: input.id });
     return record;
+  }
+
+  /**
+   * 端点指向护栏：builtin 控制台渠道（http/ws 接入面）不是外发渠道，不挂端点。
+   * 判据单源在注入的 resolveChannelKind（channels/store.createChannelKindResolver）。
+   *
+   * @param channel - 端点指向的渠道实例名
+   * @throws {EndpointValidationError} builtin 渠道 / 声明不可读
+   */
+  private assertChannelDeliverable(channel: string): void {
+    const kind = this.options.resolveChannelKind?.(channel);
+    if (kind === 'builtin') {
+      throw new EndpointValidationError(
+        `endpoint_channel_builtin: built-in console channel "${channel}" is an access surface, not a delivery channel — it cannot receive notification endpoints`,
+      );
+    }
+    if (kind === 'unresolvable') {
+      // 声明文件损坏/不可读：无法判定 builtin 与否——fail-closed 拒绝并如实报因，
+      // 不让 store 异常漏成端点 API 500
+      throw new EndpointValidationError(
+        `endpoint_channel_unresolvable: channel instance "${channel}" declaration is unreadable — fix channels/${channel}.json first`,
+      );
+    }
   }
 
   /**
@@ -174,6 +204,8 @@ export class EndpointService {
     }
     let voidedReason: string | undefined;
     let priorPairingState: string | undefined;
+    // 改 channel = 重指向：与新建同护栏（builtin 控制台渠道不可成为端点目标，防绕过）
+    if (changes.channel !== undefined) this.assertChannelDeliverable(changes.channel);
     const updated = this.registry.update(
       id,
       (raw) => {

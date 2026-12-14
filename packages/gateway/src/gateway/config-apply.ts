@@ -36,7 +36,7 @@ import { assertSafeConfigName, assertSafePersonaFileName } from '@octopi-agent/e
 import { CredentialStore } from '@octopi-agent/engine/harness/governance/credentials/store.js';
 import { resolveCredentialRefSync } from '@octopi-agent/engine/harness/governance/credentials/vault-ref.js';
 import { ChannelStore, type ChannelFileRecord } from '@octopi-agent/engine/harness/activation/channels/store.js';
-import { contentHash, assertNoSecretShapedOptionKeys } from '@octopi-agent/engine/harness/activation/channels/types.js';
+import { contentHash, assertNoSecretShapedOptionKeys, isBuiltinChannel } from '@octopi-agent/engine/harness/activation/channels/types.js';
 import { channelInstanceNameError } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import { expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
 import { redactProvider, redactEmbedding, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
@@ -379,6 +379,13 @@ export class ConfigApplyService {
       plugin: string;
       options: Record<string, unknown>;
       secret: { set: boolean; ref: 'cred' | 'env' | 'other' | 'none' };
+      /** 内置（type 形）实例标记：不可删、不可挂通知端点 */
+      builtin: boolean;
+      /** 内置渠道网络面（builtin 才有；编辑表单回显） */
+      host?: string;
+      port?: number;
+      path?: string;
+      corsOrigins?: string[];
       state?: string;
       detail?: string;
       source?: 'store' | 'legacy';
@@ -427,6 +434,16 @@ export class ConfigApplyService {
           r.channel.apiKeyRef,
           'store',
         ),
+        builtin: isBuiltinChannel(r.channel),
+        // 内置渠道网络面（判据同源 isBuiltinChannel；前端 http 编辑表单回显用）
+        ...(isBuiltinChannel(r.channel)
+          ? {
+              host: r.channel.host,
+              port: r.channel.port,
+              path: r.channel.path,
+              corsOrigins: r.channel.corsOrigins,
+            }
+          : {}),
         tenantId: r.channel.tenantId,
         ownerUserId: r.channel.ownerUserId,
       })),
@@ -498,18 +515,27 @@ export class ConfigApplyService {
   }
 
   /**
-   * 更新渠道实例（name 为身份不可改；options / 密钥可改）。legacy（octopi.json）条目
-   * 只读——管理面拒绝改写，先迁移到 channels/（不静默双写）。
+   * 更新渠道实例（name 为身份不可改；options / 密钥可改；内置渠道的网络面可改）。
+   * 网络字段（host/port/path/corsOrigins）仅适用内置（type 形）实例——插件实例
+   * 传入即 fail-loud 拒绝，绝不静默忽略。
    *
    * @param name - 实例名
    * @param input - 变更集（省略字段不动）
    * @param expectedHash - 聚合 hash 乐观锁（可省略=无锁写）
    * @returns 写后聚合 hash + restartRequired
-   * @throws `channel_not_found` / `channel_legacy_readonly` / `channel_invalid` / {@link ConfigConflictError}
+   * @throws `channel_not_found` / `channel_invalid` / {@link ConfigConflictError}
    */
   async updateChannelInstance(
     name: string,
-    input: { options?: Record<string, unknown>; secret?: string; apiKey?: string },
+    input: {
+      options?: Record<string, unknown>;
+      secret?: string;
+      apiKey?: string;
+      host?: string;
+      port?: number;
+      path?: string;
+      corsOrigins?: string[];
+    },
     expectedHash?: string,
   ): Promise<{ hash: string; restartRequired: true }> {
     return this.withChannelWriteLock(async () => {
@@ -521,16 +547,76 @@ export class ConfigApplyService {
         throw new Error(`channel_not_found: channel instance "${name}" not found`);
       }
       if (input.options !== undefined) assertNoSecretShapedOptionKeys(input.options);
+      // 更新输入白名单（fail-loud，对齐 EndpointService.update 口径）：未知键显式拒绝，
+      // 不静默丢弃（调用方以为改名/改类型成功而实际无效 = 隐性坑）
+      const updatable = new Set([
+        'options',
+        'secret',
+        'apiKey',
+        'host',
+        'port',
+        'path',
+        'corsOrigins',
+      ]);
+      for (const key of Object.keys(input)) {
+        if (!updatable.has(key)) {
+          throw new Error(
+            `channel_invalid: field "${key}" is not updatable (allowed: ${[...updatable].join(', ')})`,
+          );
+        }
+      }
+      // 网络面变更（内置渠道专属）：形态校验 fail-loud（对称 validateChannelDefinition）
+      const networkProvided =
+        input.host !== undefined ||
+        input.port !== undefined ||
+        input.path !== undefined ||
+        input.corsOrigins !== undefined;
+      if (networkProvided) {
+        if (!isBuiltinChannel(current.channel)) {
+          throw new Error(
+            `channel_invalid: host/port/path/corsOrigins only apply to built-in channel instances (got plugin instance "${name}")`,
+          );
+        }
+        if (input.host !== undefined && (typeof input.host !== 'string' || input.host.trim() === '')) {
+          throw new Error('channel_invalid: host must be a non-empty string');
+        }
+        if (
+          input.port !== undefined &&
+          (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535)
+        ) {
+          throw new Error('channel_invalid: port must be an integer in 1-65535');
+        }
+        if (input.path !== undefined && (typeof input.path !== 'string' || !input.path.startsWith('/'))) {
+          throw new Error('channel_invalid: path must start with "/"');
+        }
+        if (
+          input.corsOrigins !== undefined &&
+          (!Array.isArray(input.corsOrigins) || input.corsOrigins.some((o) => typeof o !== 'string'))
+        ) {
+          throw new Error('channel_invalid: corsOrigins must be an array of strings');
+        }
+      }
       const planned =
         input.secret !== undefined || input.apiKey !== undefined
           ? planChannelApiKey(input, name)
           : undefined;
+      // builtin 护栏（#1 review）：清空 apiKeyRef = 监听鉴权静默降级——与 delete 同一
+      // 不变量，update 不留旁路
+      if (planned && planned.ref === '' && isBuiltinChannel(current.channel)) {
+        throw new Error(
+          `channel_builtin: cannot clear the apiKey of built-in channel instance "${name}" (that silently degrades the listener to unauthenticated) — set a new key instead`,
+        );
+      }
       // 写序编排（v0.147.2 时序修复）：换密同名已存在 → 文件先行；新加密钥 → vault 先行+回滚
       const written = await writeChannelWithCredential(
         () =>
           store.update(name, (rawMut) => {
             const next = { ...rawMut };
             if (input.options !== undefined) next.options = input.options;
+            if (input.host !== undefined) next.host = input.host.trim();
+            if (input.port !== undefined) next.port = input.port;
+            if (input.path !== undefined) next.path = input.path;
+            if (input.corsOrigins !== undefined) next.corsOrigins = [...input.corsOrigins];
             if (planned) {
               if (planned.ref === '') delete next.apiKeyRef;
               else next.apiKeyRef = planned.ref;
@@ -550,12 +636,14 @@ export class ConfigApplyService {
   }
 
   /**
-   * 删除渠道实例（引用检查：有通知端点引用即 fail-loud，不静默失效）。legacy 条目只读。
+   * 删除渠道实例（引用检查：有通知端点引用即 fail-loud，不静默失效）。内置
+   * （type 形）实例不可删除——它是控制台接入面（http），删除=鉴权静默降级
+   * （监听回退无鉴权），不是断连；编辑配置走 updateChannelInstance。
    *
    * @param name - 实例名
    * @param expectedHash - 聚合 hash 乐观锁（可省略=无锁写）
    * @returns 写后聚合 hash + restartRequired
-   * @throws `channel_not_found` / `channel_legacy_readonly` / `channel_in_use` / {@link ConfigConflictError}
+   * @throws `channel_not_found` / `channel_builtin` / `channel_in_use` / {@link ConfigConflictError}
    */
   async deleteChannelInstance(
     name: string,
@@ -568,6 +656,11 @@ export class ConfigApplyService {
       const current = store.read(name);
       if (current === null) {
         throw new Error(`channel_not_found: channel instance "${name}" not found`);
+      }
+      if (isBuiltinChannel(current.channel)) {
+        throw new Error(
+          `channel_builtin: built-in channel instance "${name}" is the console access surface and cannot be deleted (deleting would silently degrade the listener to unauthenticated) — edit its configuration instead`,
+        );
       }
       // 引用检查（对齐 endpoint_in_use 口径）：端点挂在渠道实例上，删实例不能静默断链
       const referencing = this.deps.gateway

@@ -352,6 +352,13 @@ export interface ChannelInstanceSummaryDto {
   plugin: string;
   options: Record<string, unknown>;
   secret: { set: boolean; ref: 'cred' | 'env' | 'other' | 'none' };
+  /** 内置（type 形）实例：控制台接入面——不可删、不可挂通知端点（可编辑） */
+  builtin: boolean;
+  /** 内置渠道网络面（builtin 实例才有；编辑表单回显） */
+  host?: string;
+  port?: number;
+  path?: string;
+  corsOrigins?: string[];
   state?: string;
   detail?: string;
 }
@@ -364,6 +371,14 @@ export interface ChannelInstanceInputDto {
   secret?: string;
   apiKey?: string;
   expectedHash?: string;
+}
+
+/** 渠道实例更新输入（省略字段不动；网络面仅内置实例可改，后端 fail-loud 拒绝其余） */
+export interface ChannelInstanceUpdateDto extends ChannelInstanceInputDto {
+  host?: string;
+  port?: number;
+  path?: string;
+  corsOrigins?: string[];
 }
 
 /** 渠道实例管理 API（arch/integrations-ux.md；写后 restartRequired=true） */
@@ -1906,7 +1921,7 @@ export class OctopiClient {
   /** 更新渠道实例（name 不可改；省略字段不动） */
   async updateChannelInstance(
     name: string,
-    input: ChannelInstanceInputDto,
+    input: ChannelInstanceUpdateDto,
   ): Promise<ChannelInstanceWriteResultDto> {
     const data = await this.patchJson(`/channels/instances/${encodeURIComponent(name)}`, input);
     return data?.data as ChannelInstanceWriteResultDto;

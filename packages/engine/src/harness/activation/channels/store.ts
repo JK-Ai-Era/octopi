@@ -24,6 +24,7 @@ import {
   ChannelConflictError,
   ChannelValidationError,
   contentHash,
+  isBuiltinChannel,
   validateChannelDefinition,
   type ChannelDefinition,
 } from './types.js';
@@ -241,4 +242,28 @@ export class ChannelStore {
     restrictToOwner(tmp, 'file');
     renameSync(tmp, path);
   }
+}
+
+/**
+ * 渠道实例分类器工厂（单源组合：store 读取 + isBuiltinChannel 判据）——通知端点
+ * 指向护栏用。消费方（gateway 注入 EndpointService、测试）共用本实现，勿各抄闭包。
+ * 声明文件损坏/不可读返回 'unresolvable'（由调用方转域错误，勿把 store 异常漏成 500）。
+ *
+ * @param dir - channels/ 目录路径
+ * @returns 实例名 → 分类（builtin=控制台接入面 / plugin=插件外发渠道 / unresolvable=声明不可读）
+ */
+export function createChannelKindResolver(
+  dir: string,
+): (channel: string) => 'builtin' | 'plugin' | 'unresolvable' {
+  const store = new ChannelStore(dir);
+  return (channel: string) => {
+    let record: ChannelFileRecord | null;
+    try {
+      record = store.read(channel);
+    } catch {
+      return 'unresolvable';
+    }
+    if (record === null) return 'plugin';
+    return isBuiltinChannel(record.channel) ? 'builtin' : 'plugin';
+  };
 }

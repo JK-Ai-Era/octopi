@@ -3397,7 +3397,7 @@ export class WebApiRouter {
   private channelAdminErrorResponse(res: ServerResponse, err: unknown): boolean {
     const message = err instanceof Error ? err.message : String(err);
     const name = err instanceof Error ? err.name : '';
-    if (name === 'ConfigConflictError' || /^channel_exists:|^channel_in_use:/.test(message)) {
+    if (name === 'ConfigConflictError' || /^channel_exists:|^channel_in_use:|^channel_builtin:/.test(message)) {
       return this.json(res, 409, { ok: false, error: message });
     }
     if (/^channel_not_found:/.test(message)) {

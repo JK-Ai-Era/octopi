@@ -4,7 +4,7 @@
  * 覆盖：secret→凭证库（`${cred:channel-<name>}` 引用入 config、明文不落 octopi.json）、
  * 明文 apiKey 拒收、重名/引用检查、http 控制台条目不可管、乐观锁冲突、脱敏投影、体检委托。
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -205,6 +205,110 @@ describe('渠道实例管理', () => {
       service.createChannelInstance({ plugin: 'email', name: 'email', options: {} }),
     ).resolves.toMatchObject({ restartRequired: true });
     expect(service.getChannelsView().channels.map((c) => c.name)).toEqual(['email']);
+  });
+
+  it('#7 builtin 实例（type 形）：不可删除、网络面可编辑、插件实例传网络字段拒', async () => {
+    // channels/ 手放内置 http 实例（声明真源：一渠道一文件）
+    mkdirSync(join(home, 'channels'), { recursive: true });
+    writeFileSync(
+      join(home, 'channels', 'http.json'),
+      JSON.stringify({
+        name: 'http',
+        type: 'http',
+        apiKeyRef: '${cred:channel-http}',
+        host: 'lan',
+        path: '/messages',
+        options: {},
+      }),
+      'utf8',
+    );
+    const configAdmin = fakeConfigAdmin(baseConfig);
+    const service = makeService(configAdmin, fakeGateway());
+
+    // 不可删除（拍板 2026-12-15）：删除=鉴权静默降级，不是断连——管理面拒绝
+    await expect(service.deleteChannelInstance('http')).rejects.toThrow(/channel_builtin/);
+    expect(existsSync(join(home, 'channels', 'http.json'))).toBe(true);
+
+    // 网络面编辑（builtin 专属）：落文件顶层
+    await expect(
+      service.updateChannelInstance('http', {
+        host: '127.0.0.1',
+        port: 18181,
+        path: '/msg',
+        corsOrigins: ['https://a.example'],
+      }),
+    ).resolves.toMatchObject({ restartRequired: true });
+    const file = JSON.parse(readFileSync(join(home, 'channels', 'http.json'), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    expect(file.host).toBe('127.0.0.1');
+    expect(file.port).toBe(18181);
+    expect(file.path).toBe('/msg');
+    expect(file.corsOrigins).toEqual(['https://a.example']);
+
+    // 网络面形态校验 fail-loud（对称 validateChannelDefinition）
+    await expect(service.updateChannelInstance('http', { port: 70000 })).rejects.toThrow(/port/);
+    await expect(service.updateChannelInstance('http', { path: 'no-slash' })).rejects.toThrow(
+      /channel_invalid/,
+    );
+
+    // 插件实例传网络字段 = 拒绝（不静默忽略）
+    await service.createChannelInstance({ plugin: 'email', name: 'email-x', options: {} });
+    await expect(service.updateChannelInstance('email-x', { host: 'lan' })).rejects.toThrow(
+      /channel_invalid/,
+    );
+
+    // 投影：builtin 标记 + 网络面回显（builtin 才有）
+    const view = service.getChannelsView();
+    const httpRow = view.channels.find((c) => c.name === 'http')!;
+    expect(httpRow.builtin).toBe(true);
+    expect(httpRow.host).toBe('127.0.0.1');
+    expect(httpRow.port).toBe(18181);
+    const emailRow = view.channels.find((c) => c.name === 'email-x')!;
+    expect(emailRow.builtin).toBe(false);
+    expect(emailRow.host).toBeUndefined();
+  });
+
+  it('#8 builtin 不可清空密钥（鉴权降级旁路封死）；update 未知字段 fail-loud', async () => {
+    mkdirSync(join(home, 'channels'), { recursive: true });
+    writeFileSync(
+      join(home, 'channels', 'http.json'),
+      JSON.stringify({
+        name: 'http',
+        type: 'http',
+        apiKeyRef: '${cred:channel-http}',
+        host: 'lan',
+        options: {},
+      }),
+      'utf8',
+    );
+    const service = makeService(fakeConfigAdmin(baseConfig), fakeGateway());
+
+    // 空 secret / 空 apiKey = 清空密钥 → 与 delete 同一不变量，builtin 拒绝（review #1 旁路封死）
+    await expect(service.updateChannelInstance('http', { secret: '' })).rejects.toThrow(
+      /channel_builtin/,
+    );
+    await expect(service.updateChannelInstance('http', { apiKey: '' })).rejects.toThrow(
+      /channel_builtin/,
+    );
+    const file = JSON.parse(readFileSync(join(home, 'channels', 'http.json'), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    expect(file.apiKeyRef).toBe('${cred:channel-http}');
+
+    // 未知字段 fail-loud（review #8）：身份字段静默丢弃 = 隐性坑，显式拒绝
+    await expect(
+      service.updateChannelInstance('http', { plugin: 'email' } as never),
+    ).rejects.toThrow(/not updatable/);
+    await expect(
+      service.updateChannelInstance('http', { type: 'weixin' } as never),
+    ).rejects.toThrow(/not updatable/);
+    await service.createChannelInstance({ plugin: 'email', name: 'email-y', options: {} });
+    await expect(
+      service.updateChannelInstance('email-y', { name: 'renamed' } as never),
+    ).rejects.toThrow(/not updatable/);
   });
 
   it('#6 apiKey 只许本实例 cred 引用或 env 引用；跨域 ${cred:…} 拒绝', async () => {

@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   updateNotificationEndpoint: vi.fn(),
   listChannelInstances: vi.fn(),
   createChannelInstance: vi.fn(),
+  updateChannelInstance: vi.fn(),
   deleteChannelInstance: vi.fn(),
   checkChannelInstance: vi.fn(),
   listNotificationAuditLog: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock('@octopi-agent/gateway/web/sdk/client', () => ({
     updateNotificationEndpoint = mocks.updateNotificationEndpoint;
     listChannelInstances = mocks.listChannelInstances;
     createChannelInstance = mocks.createChannelInstance;
+    updateChannelInstance = mocks.updateChannelInstance;
     deleteChannelInstance = mocks.deleteChannelInstance;
     checkChannelInstance = mocks.checkChannelInstance;
     listNotificationAuditLog = mocks.listNotificationAuditLog;
@@ -75,6 +77,7 @@ function instanceFixture(
     plugin: 'email',
     options: {},
     secret: { set: true, ref: 'cred' },
+    builtin: false,
     state: 'running',
     ...over,
   } as ChannelInstanceSummaryDto;
@@ -309,5 +312,111 @@ describe('IntegrationsWorkspace', () => {
     await waitFor(() => expect(mocks.listNotificationAuditLog).toHaveBeenCalled());
     // 已知类型本地化渲染（非原始枚举）
     await waitFor(() => expect(getByText('发码')).toBeTruthy());
+  });
+
+  it('builtin 实例：不可删除、不建端点（按钮不渲染，明示原因），编辑可用（拍板 2026-12-15）', async () => {
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [
+        instanceFixture({
+          name: 'http',
+          plugin: 'http',
+          builtin: true,
+          host: 'lan',
+          port: 18180,
+          path: '/messages',
+        }),
+      ],
+      hash: 'h1',
+    });
+    const { getByText, queryByRole } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('http')).toBeTruthy());
+    const detailHead = document.querySelector('.integration-detail-head') as HTMLElement;
+    // 编辑按钮在（builtin 可编辑）
+    expect(within(detailHead).getByText('编辑')).toBeTruthy();
+    // 删除按钮不渲染（内置控制台渠道不可删），明示原因
+    expect(within(detailHead).queryByText('删除')).toBeNull();
+    expect(getByText('内置控制台渠道：不可删除')).toBeTruthy();
+    // 端点区：「+ 添加端点」按钮不渲染（文案取 i18n 单源，防假绿断言），明示原因
+    const addLabel = translate(getLang(), 'integrations.addEndpoint');
+    expect(queryByRole('button', { name: addLabel })).toBeNull();
+    expect(getByText('控制台渠道不是外发渠道，不支持通知端点')).toBeTruthy();
+  });
+
+  it('编辑渠道实例：向导字段回显 + 保存调 updateChannelInstance（密钥留空不动、非向导键保留）', async () => {
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [
+        instanceFixture({
+          name: 'QQ105766',
+          options: {
+            address: 'zqguo@qq.com',
+            smtp: { host: 'smtp.qq.com', port: 587, secure: false },
+            // 非向导键（review #2）：编辑保存必须保留，不得被整体重建静默丢弃
+            sendConfirm: 'always',
+            sendGuardrails: { maxPerDay: 10 },
+          },
+        }),
+      ],
+      hash: 'h1',
+    });
+    mocks.updateChannelInstance.mockResolvedValue({ hash: 'h2', restartRequired: true });
+    const { getByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('QQ105766')).toBeTruthy());
+    const detailHead = document.querySelector('.integration-detail-head') as HTMLElement;
+    fireEvent.click(within(detailHead).getByText('编辑'));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    // 回显既有 options
+    expect(document.querySelector<HTMLInputElement>('input[value="zqguo@qq.com"]')).toBeTruthy();
+    // 补 IMAP 段（QQ105766 现实场景）→ 保存
+    const imapHostInput = document.querySelector<HTMLInputElement>('input[placeholder="imap.qq.com"]')!;
+    fireEvent.change(imapHostInput, { target: { value: 'imap.qq.com' } });
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(within(dialog).getByText('保存'));
+    await waitFor(() =>
+      expect(mocks.updateChannelInstance).toHaveBeenCalledWith(
+        'QQ105766',
+        expect.objectContaining({
+          options: expect.objectContaining({
+            address: 'zqguo@qq.com',
+            imap: { host: 'imap.qq.com', port: 993, secure: true },
+          }),
+        }),
+      ),
+    );
+    // 密钥留空 = 不动（不产生 secret 键）
+    expect(mocks.updateChannelInstance.mock.calls[0][1].secret).toBeUndefined();
+    // 非向导键保留（基底合并，不整体重建）（review #2 钉）
+    expect(mocks.updateChannelInstance.mock.calls[0][1].options.sendConfirm).toBe('always');
+    expect(mocks.updateChannelInstance.mock.calls[0][1].options.sendGuardrails).toEqual({
+      maxPerDay: 10,
+    });
+  });
+
+  it('编辑模态关闭即清草稿（#20 同源红线）：编辑框密码不串入新建表单', async () => {
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [
+        instanceFixture({
+          name: 'email-work',
+          options: { address: 'a@b.c', smtp: { host: 's', port: 587, secure: false } },
+        }),
+      ],
+      hash: 'h1',
+    });
+    const { getByText, getAllByRole } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('email-work')).toBeTruthy());
+    const detailHead = document.querySelector('.integration-detail-head') as HTMLElement;
+    fireEvent.click(within(detailHead).getByText('编辑'));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    // 在编辑框输入明文密码，随后取消
+    const pw = document.querySelector<HTMLInputElement>('input[type="password"]')!;
+    fireEvent.change(pw, { target: { value: 'typed-secret' } });
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(within(dialog).getByText('取消'));
+    // 打开新建模态：密码/表单值不得残留
+    fireEvent.click(getAllByRole('button', { name: '新建渠道实例' })[0]);
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const newPw = document.querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect(newPw.value).toBe('');
+    const nameInput = document.querySelector<HTMLInputElement>('input[placeholder="email-work"]')!;
+    expect(nameInput.value).toBe('');
   });
 });
