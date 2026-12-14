@@ -7,6 +7,8 @@
  * 配对码回填前仅"待配对"，不进发送选择器）。
  */
 
+import { normalizeOwnerKey } from '../ownership.js';
+
 /** 发送限速护栏（可配置；缺省走全局默认，见 arch/email.md §5） */
 export interface EndpointRateLimit {
   /** 每小时发送上限（正整数） */
@@ -55,6 +57,10 @@ export interface NotificationEndpoint {
   id: string;
   /** 展示名（进选择器的人话，如「日报→我」） */
   name: string;
+  /** 所有权锚（multi-tenancy §3）；缺省 default */
+  tenantId: string;
+  /** 管理归属；缺省 default */
+  ownerUserId: string;
   /** 渠道实例名（channels[].name ?? 插件贡献 id） */
   channel: string;
   /** 渠道语义地址（email=收件人地址；feishu=conversationId） */
@@ -214,6 +220,15 @@ export function validateEndpointDefinition(
     throw new EndpointValidationError(`id "${String(raw.id)}" does not match filename-derived id "${id}"`);
   }
   const createdAt = optionalPositiveInt(raw.createdAt, 'createdAt') ?? now;
+  // 归属双字段（multi-tenancy §3；判定本体=activation/ownership.ts 单源，此处转域错误）
+  let tenantId: string;
+  let ownerUserId: string;
+  try {
+    tenantId = normalizeOwnerKey(raw.tenantId, 'tenantId');
+    ownerUserId = normalizeOwnerKey(raw.ownerUserId, 'ownerUserId');
+  } catch (err) {
+    throw new EndpointValidationError(err instanceof Error ? err.message : String(err));
+  }
   return {
     id,
     name,
@@ -222,6 +237,8 @@ export function validateEndpointDefinition(
     ...(rateLimit === undefined ? {} : { rateLimit }),
     enabled,
     pairing,
+    tenantId,
+    ownerUserId,
     createdAt,
     // updatedAt 只在写入时推进（registry.create/update 设值）；读路径原样回环，不伪造"刚刚改过"
     updatedAt: optionalPositiveInt(raw.updatedAt, 'updatedAt') ?? now,

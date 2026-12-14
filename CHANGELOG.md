@@ -6,6 +6,16 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.148.1 (2026-12-15)
+
+### Added
+
+- 归属双字段铺满三域（批次步 3）：jobs（JobDefinition）/ notifications
+  （NotificationEndpoint）补 `tenantId`+`ownerUserId`（读侧容缺=default，显式带入，
+  非法键拒）。判定收敛**单一实现** `activation/ownership.ts`（channels/jobs/notifications
+  同源消费，域错误各自包装）；顺带收紧纯点段拒绝（`.`/`..` 会成路径形态——键正则的
+  真缺口，测试钉住）。+3 三域同形钉。
+
 ## v0.148.0 (2026-12-15)
 
 ### Added

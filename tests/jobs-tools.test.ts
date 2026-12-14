@@ -18,6 +18,8 @@ function fakeJob(overrides: Partial<JobDefinition> = {}): JobDefinition {
     name: 'job',
     enabled: true,
     agentId: 'agent-a',
+    tenantId: 'default',
+    ownerUserId: 'default',
     model: 'inherit',
     schedule: { every: '10m' },
     session: { mode: 'ephemeral', autoArchive: true, compactAfterSuccess: true },

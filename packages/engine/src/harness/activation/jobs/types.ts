@@ -10,6 +10,7 @@
 import { contentHash } from '../../shared/hash.js';
 export { contentHash };
 import { ENDPOINT_ID_RE, isEndpointId } from '../notifications/types.js';
+import { normalizeOwnerKey, ownerKeyProblem } from '../ownership.js';
 import { parseCron, nextFireTime } from '@octopi-agent/core/primitives/cron.js';
 // 跨域只走 types：时长解析纯函数与其会话侧共用同一实现（单源，勿另抄）
 import { parseDurationMs } from '../../session/schedules/types.js';
@@ -102,6 +103,10 @@ export interface JobDefinition {
   name: string;
   enabled: boolean;
   agentId: string;
+  /** 所有权锚（multi-tenancy §3）；缺省 default */
+  tenantId: string;
+  /** 管理归属；缺省 default */
+  ownerUserId: string;
   /** 'inherit' = 跟随 agent 默认；其余走 Trigger.metadata.modelOverride */
   model: string;
   schedule: JobScheduleSpec;
@@ -377,6 +382,12 @@ export function validateJobDefinition(
     problems.push('onOverlap: only "skip" is supported (queue is not implemented)');
   }
 
+  // 归属双字段（multi-tenancy §3；判定本体=activation/ownership.ts 单源）：清单式收集
+  const tenantProblem = ownerKeyProblem(raw.tenantId, 'tenantId');
+  if (tenantProblem !== null) problems.push(tenantProblem);
+  const ownerProblem = ownerKeyProblem(raw.ownerUserId, 'ownerUserId');
+  if (ownerProblem !== null) problems.push(ownerProblem);
+
   if (problems.length > 0) {
     throw new JobValidationError(id, problems);
   }
@@ -393,6 +404,9 @@ export function validateJobDefinition(
     notify,
     catchUp,
     onOverlap: 'skip',
+    // 归属双字段（读侧容缺=default；隔离语义后置 registry 启用）
+    tenantId: normalizeOwnerKey(raw.tenantId, 'tenantId'),
+    ownerUserId: normalizeOwnerKey(raw.ownerUserId, 'ownerUserId'),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
     updatedAt: now,
     // 来源溯源（arch/jobs.md §3.6）：只认字符串，非法值回落 'user'（不静默丢用户手写键的场景在此无损）

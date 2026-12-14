@@ -7,9 +7,10 @@
 
 import { createHash } from 'node:crypto';
 
-/** 归属缺省值（读侧容缺；隔离语义后置 registry 启用） */
-export const DEFAULT_TENANT_ID = 'default';
-export const DEFAULT_OWNER_USER_ID = 'default';
+import { normalizeOwnerKey as normalizeOwnerKeyShared } from '../ownership.js';
+
+// 归属缺省值 re-export（既有引用兼容；归一实现=activation/ownership.ts 单源）
+export { DEFAULT_TENANT_ID, DEFAULT_OWNER_USER_ID } from '../ownership.js';
 
 /** 渠道账号声明（一渠道一文件的正文） */
 export interface ChannelDefinition {
@@ -82,16 +83,12 @@ export function contentHash(text: string): string {
  * @returns 归一化归属键
  */
 function normalizeOwnerKey(value: unknown, field: string): string {
-  if (value === undefined || value === null || value === '') {
-    return field === 'tenantId' ? DEFAULT_TENANT_ID : DEFAULT_OWNER_USER_ID;
+  try {
+    return normalizeOwnerKeyShared(value, field);
+  } catch (err) {
+    // 域错误包装：判定本体单源（activation/ownership.ts），此处只转错误类型
+    throw new ChannelValidationError(err instanceof Error ? err.message : String(err));
   }
-  if (typeof value !== 'string') {
-    throw new ChannelValidationError(`${field} must be a string`);
-  }
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(value)) {
-    throw new ChannelValidationError(`${field} must match [A-Za-z0-9._-]{1,64}`);
-  }
-  return value;
 }
 
 /**
