@@ -45,6 +45,9 @@ export const zh = {
   'integrations.instance.form.imapHost': 'IMAP 服务器（留空=只发不收）',
   'integrations.instance.form.imapPort': 'IMAP 端口',
   'integrations.instance.form.imapSecure': 'TLS 隐式（端口 993）',
+  'integrations.instance.form.contactsAllow': '收件人白名单（可选，每行一个）',
+  'integrations.instance.form.contactsAllowHint':
+    '精确地址 / @域名（含子域）/ 域名；白名单与 180 天往来历史内的收件人自动发送，陌生人收件人弹审批',
   'integrations.instance.form.password': '密码 / 授权码 / 应用专用密码',
   'integrations.channel.addTarget': '+ 新建端点',
   'integrations.form.name': '端点名',
@@ -153,6 +156,9 @@ export const en: Record<keyof typeof zh, string> = {
   'integrations.instance.form.imapHost': 'IMAP host (blank = send-only)',
   'integrations.instance.form.imapPort': 'IMAP port',
   'integrations.instance.form.imapSecure': 'Implicit TLS (port 993)',
+  'integrations.instance.form.contactsAllow': 'Recipient allowlist (optional, one per line)',
+  'integrations.instance.form.contactsAllowHint':
+    'Exact address / @domain (subdomains included) / domain; allowlisted and 180-day correspondents send automatically, strangers require approval',
   'integrations.instance.form.password': 'Password / auth code / app password',
   'integrations.channel.addTarget': '+ New endpoint',
   'integrations.form.name': 'Endpoint name',

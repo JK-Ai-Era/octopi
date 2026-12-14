@@ -86,6 +86,7 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     imapHost: '',
     imapPort: '993',
     imapSecure: true,
+    contactsAllow: '',
     password: '',
   });
   const [endpointModal, setEndpointModal] = useState<
@@ -251,6 +252,7 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
       imapHost: '',
       imapPort: '993',
       imapSecure: true,
+      contactsAllow: '',
       password: '',
     });
 
@@ -290,6 +292,14 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
           },
           ...(d.imapUser.trim() ? { imapUser: d.imapUser.trim() } : {}),
           ...(imapHost ? { imap: { host: imapHost, port: imapPort, secure: d.imapSecure } } : {}),
+          // 收件人白名单：textarea 按行拆（容空行/首尾空白）；留空不产生键（历史积累兜底）
+          ...(() => {
+            const allow = d.contactsAllow
+              .split('\n')
+              .map((line) => line.trim())
+              .filter((line) => line !== '');
+            return allow.length > 0 ? { contacts: { allow } } : {};
+          })(),
         },
         ...(d.password ? { secret: d.password } : {}),
         expectedHash: instancesHash || undefined,
@@ -782,6 +792,18 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                   />{' '}
                   {t('integrations.instance.form.imapSecure')}
                 </span>
+              </label>
+              <label>
+                {t('integrations.instance.form.contactsAllow')}
+                <textarea
+                  value={instanceDraft.contactsAllow}
+                  rows={3}
+                  placeholder="you@gmail.com&#10;@corp.com"
+                  onChange={(e) =>
+                    setInstanceDraft({ ...instanceDraft, contactsAllow: e.target.value })
+                  }
+                />
+                <small>{t('integrations.instance.form.contactsAllowHint')}</small>
               </label>
               <label>
                 {t('integrations.instance.form.password')}

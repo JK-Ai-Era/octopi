@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.148.3 (2026-12-15)
+
+### Added
+
+- 集成页向导加「收件人白名单」（批次步 5）：textarea 按行进 `options.contacts.allow`
+  （容空行/首尾空白；留空不产生键，靠 180 天历史积累兜底）；hint 说明授权语义。中英文案
+  同步（i18n 完整性钉）。+1 测试钉（白名单按行落 payload）。
+
 ## v0.148.2 (2026-12-15)
 
 ### Fixed

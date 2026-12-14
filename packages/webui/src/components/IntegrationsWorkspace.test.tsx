@@ -251,6 +251,32 @@ describe('IntegrationsWorkspace', () => {
     expect(mocks.createChannelInstance.mock.calls[0][0].options.imapUser).toBeUndefined();
   });
 
+  it('渠道实例 email 向导：白名单 textarea 按行进 options.contacts.allow；留空不产生键', async () => {
+    mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
+    mocks.createChannelInstance.mockResolvedValue({ hash: 'h2', restartRequired: true });
+    const { getByText, getAllByRole, container } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('新建渠道实例')).toBeTruthy());
+    fireEvent.click(getAllByRole('button', { name: '新建渠道实例' })[0]);
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    const setInput = (placeholder: string, value: string) => {
+      const el = document.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
+      fireEvent.change(el, { target: { value } });
+    };
+    setInput('email-work', 'email-work');
+    setInput('me@corp.com', 'me@corp.com');
+    setInput('smtp.corp.com', 'smtp.corp.com');
+    const allow = container.ownerDocument.querySelector('textarea')!;
+    fireEvent.change(allow, { target: { value: 'you@gmail.com\n\n  @corp.com  \n' } });
+    fireEvent.click(within(dialog).getByText('保存'));
+
+    await waitFor(() =>
+      expect(mocks.createChannelInstance.mock.calls[0][0].options.contacts).toEqual({
+        allow: ['you@gmail.com', '@corp.com'],
+      }),
+    );
+  });
+
   it('删除渠道实例：确认后调用删除 API', async () => {
     mocks.listChannelInstances.mockResolvedValue({
       channels: [instanceFixture({ name: 'email-work' })],
