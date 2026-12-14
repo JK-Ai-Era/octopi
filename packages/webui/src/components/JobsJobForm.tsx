@@ -4,7 +4,7 @@
  * cron 校验 + 未来 3 点火预览直接复用 core 时间原语（单源，不复制 cron 数学）。
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   OctopiClient,
   type AgentSummary,
@@ -187,6 +187,8 @@ export interface JobFormDrawerProps {
   agents: AgentSummary[];
   models: Array<{ id: string; label?: string }>;
   channels: Array<{ name: string; state: string; detail?: string }>;
+  /** 通知端点（arch/notification-endpoints.md §5 选择器：选端点实例，不填渠道参数）；缺省时抽屉自取 */
+  endpoints?: Array<{ id: string; name: string; enabled: boolean; pairingState: string }>;
   submitting: boolean;
   errorText: string | null;
   conflictText: string | null;
@@ -201,6 +203,33 @@ export interface JobFormDrawerProps {
 export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
   const t = useT();
   const [f, setF] = useState<JobFormState>(props.initial);
+  // 端点选择器数据源：prop 缺省时自取（arch/notification-endpoints.md §5）
+  const [endpointsFromApi, setEndpointsFromApi] = useState<
+    Array<{ id: string; name: string; enabled: boolean; pairingState: string }>
+  >([]);
+  useEffect(() => {
+    if (props.endpoints) return;
+    let alive = true;
+    void props.client
+      .listNotificationEndpoints()
+      .then((view) => {
+        if (!alive) return;
+        setEndpointsFromApi(
+          view.endpoints.map((ep) => ({
+            id: ep.id,
+            name: ep.name,
+            enabled: ep.enabled,
+            pairingState: ep.pairing.state,
+          })),
+        );
+      })
+      .catch(() => {
+        // 选择器降级为纯旧形状（端点加载失败不阻塞表单）
+      });
+    return () => {
+      alive = false;
+    };
+  }, [props.endpoints, props.client]);
   const set = <K extends keyof JobFormState>(key: K, value: JobFormState[K]): void =>
     setF((prev) => ({ ...prev, [key]: value }));
 
@@ -370,11 +399,27 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
                 onChange={(e) => set('notifyChannel', e.target.value)}
               >
                 <option value="none">{t('jobs.detail.notifyNone')}</option>
-                {f.notifyChannel.startsWith('instance:') && (
-                  <option value={f.notifyChannel}>
-                    {`端点 ${f.notifyChannel.slice('instance:'.length)}`}
+                {(props.endpoints ?? endpointsFromApi).map((ep) => (
+                  <option
+                    key={ep.id}
+                    value={`instance:${ep.id}`}
+                    disabled={!(ep.enabled && ep.pairingState === 'paired')}
+                  >
+                    {`${ep.name}${
+                      ep.enabled && ep.pairingState === 'paired' ? '' : ` ${t('integrations.state.inactive')}`
+                    }`}
                   </option>
-                )}
+                ))}
+                {f.notifyChannel.startsWith('instance:') &&
+                  !(props.endpoints ?? endpointsFromApi).some(
+                    (ep) => `instance:${ep.id}` === f.notifyChannel,
+                  ) && (
+                    <option value={f.notifyChannel}>
+                      {t('integrations.state.missing', {
+                        id: f.notifyChannel.slice('instance:'.length),
+                      })}
+                    </option>
+                  )}
                 {props.channels.map((c) => (
                   <option key={c.name} value={c.name}>
                     {c.name}

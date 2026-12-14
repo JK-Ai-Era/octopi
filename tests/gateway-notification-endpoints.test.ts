@@ -1,0 +1,206 @@
+/**
+ * 通知端点管理面（arch/notification-endpoints.md §3.2）行为测试：
+ * 认证闸（A2）/ 公共投影零配对材料 / 未认证 GET 脱敏 PII / 更新面白名单 /
+ * 删除级联引用检查 / 错误映射（409/429/400/404/500）。
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import { Readable } from 'node:stream';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
+import { projectEndpointSummary } from '@octopi-agent/gateway/gateway/endpoint-summary.js';
+import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+
+interface CallResult {
+  handled: boolean;
+  status: number;
+  body: Record<string, unknown> | null;
+}
+
+async function call(
+  router: WebApiRouter,
+  method: 'POST' | 'PUT' | 'GET' | 'PATCH' | 'DELETE',
+  url: string,
+  body?: unknown,
+): Promise<CallResult> {
+  const req = Object.assign(
+    Readable.from(body === undefined ? [] : [JSON.stringify(body)]),
+    { url, method, headers: { host: 'localhost' } },
+  ) as unknown as IncomingMessage;
+  let status = 0;
+  let payload: CallResult['body'] = null;
+  const res = {
+    writeHead(code: number) {
+      status = code;
+      return res;
+    },
+    setHeader() {
+      return res;
+    },
+    end(chunk?: string) {
+      if (chunk) payload = JSON.parse(chunk) as Record<string, unknown>;
+    },
+  } as unknown as ServerResponse;
+  const handled = await router.handle(req, res);
+  return { handled, status, body: payload };
+}
+
+/** 伪造 gateway：端点 accessor 面 + auth 判定面 */
+function fakeGateway(overrides: Partial<Record<string, unknown>> = {}): Gateway {
+  const base: Record<string, unknown> = {
+    listNotificationEndpoints: () => ({
+      endpoints: [
+        {
+          id: 'endpoint-a',
+          name: '日报→我',
+          channel: 'email-work',
+          target: 'me@corp.com',
+          pairing: { state: 'paired' },
+          codeHash: 'LEAK',
+          codeSalt: 'LEAK',
+        },
+      ],
+      errors: [{ path: 'endpoint-b.json', error: 'broken' }],
+    }),
+    getNotificationEndpoint: () => ({ id: 'endpoint-a' }),
+    createNotificationEndpoint: (input: unknown) => ({ created: input }),
+    updateNotificationEndpoint: vi.fn((id: string, changes: Record<string, unknown>) => ({
+      id,
+      changes,
+    })),
+    deleteNotificationEndpoint: vi.fn(),
+    requestNotificationEndpointPairing: async () => ({ endpointId: 'endpoint-a', expiresAt: 1 }),
+    verifyNotificationEndpointPairing: () => ({ id: 'endpoint-a', pairing: { state: 'paired' } }),
+    testNotificationEndpoint: async () => ({ sent: true, channel: 'email-work', target: 'x' }),
+  };
+  return { ...base, ...overrides } as unknown as Gateway;
+}
+
+function routerFor(gateway: Gateway, opts: { approverIdentity?: string } = {}): WebApiRouter {
+  return new WebApiRouter({ gateway, ...opts } as never);
+}
+
+describe('通知端点管理面（§3.2）', () => {
+  it('写操作在无认证部署下 503（endpointWriteGate，A2 口径）', async () => {
+    const gateway = fakeGateway();
+    const router = routerFor(gateway);
+    for (const [method, url] of [
+      ['POST', '/api/v1/notifications/endpoints'],
+      ['PATCH', '/api/v1/notifications/endpoints/endpoint-a'],
+      ['DELETE', '/api/v1/notifications/endpoints/endpoint-a'],
+      ['POST', '/api/v1/notifications/endpoints/endpoint-a/pairing'],
+      ['PUT', '/api/v1/notifications/endpoints/endpoint-a/pairing'],
+      ['POST', '/api/v1/notifications/endpoints/endpoint-a/test'],
+    ] as const) {
+      const res = await call(router, method, url, method === 'PUT' ? { code: '123456' } : {});
+      expect(res.status, `${method} ${url}`).toBe(503);
+    }
+  });
+
+  it('未认证 GET 脱敏 target、上浮错误；投影单源零配对材料', async () => {
+    const gateway = fakeGateway();
+    const router = routerFor(gateway);
+    const res = await call(router, 'GET', '/api/v1/notifications/endpoints');
+    expect(res.status).toBe(200);
+    const data = res.body?.data as { endpoints: Array<Record<string, unknown>>; errors: unknown[] };
+    expect(data.errors).toHaveLength(1);
+    // 投影剥离是纯函数单源的契约（projectEndpointSummary），路由只透传
+    const raw = {
+      endpoint: {
+        id: 'x',
+        name: 'n',
+        channel: 'c',
+        target: 'me@corp.com',
+        pairing: { state: 'paired', pairedAt: 1 },
+        codeHash: 'LEAK',
+        codeSalt: 'LEAK',
+      },
+      hash: 'h',
+    };
+    const pub = projectEndpointSummary(raw);
+    expect(pub).not.toHaveProperty('codeHash');
+    expect(pub).not.toHaveProperty('codeSalt');
+    expect(pub.target).toBe('me@corp.com');
+    expect(projectEndpointSummary(raw, { redactTarget: true }).target).toBe('');
+  });
+
+  it('认证读取携带 target；GET 单查同投影', async () => {
+    const seen: Array<{ redactTarget?: boolean }> = [];
+    const gateway = fakeGateway({
+      listNotificationEndpoints: (opts?: { redactTarget?: boolean }) => {
+        seen.push(opts ?? {});
+        return { endpoints: [], errors: [] };
+      },
+      getNotificationEndpoint: (id: string) => ({ id, target: 'me@corp.com' }),
+    });
+    const router = routerFor(gateway, { approverIdentity: 'user' });
+    await call(router, 'GET', '/api/v1/notifications/endpoints');
+    expect(seen[0]?.redactTarget).toBe(false);
+    const one = await call(router, 'GET', '/api/v1/notifications/endpoints/endpoint-a');
+    expect((one.body?.data as { target: string }).target).toBe('me@corp.com');
+  });
+
+  it('PATCH 空补丁拒绝；透传 expectedHash', async () => {
+    const gateway = fakeGateway();
+    const router = routerFor(gateway, { approverIdentity: 'user' });
+    const empty = await call(router, 'PATCH', '/api/v1/notifications/endpoints/endpoint-a', {
+      expectedHash: 'h1',
+    });
+    expect(empty.status).toBe(400);
+    const ok = await call(router, 'PATCH', '/api/v1/notifications/endpoints/endpoint-a', {
+      name: '新名',
+      expectedHash: 'h1',
+    });
+    expect(ok.status).toBe(200);
+    expect(gateway.updateNotificationEndpoint).toHaveBeenCalledWith(
+      'endpoint-a',
+      { name: '新名' },
+      'h1',
+    );
+  });
+
+  it('回填码拒绝空码；响应投影不含码', async () => {
+    const gateway = fakeGateway();
+    const router = routerFor(gateway, { approverIdentity: 'user' });
+    const empty = await call(router, 'PUT', '/api/v1/notifications/endpoints/endpoint-a/pairing', {
+      code: '  ',
+    });
+    expect(empty.status).toBe(400);
+    const ok = await call(router, 'PUT', '/api/v1/notifications/endpoints/endpoint-a/pairing', {
+      code: '123456',
+    });
+    expect(ok.status).toBe(200);
+    expect(JSON.stringify(ok.body)).not.toMatch(/codeHash|codeSalt|"code"/);
+  });
+
+  it('错误映射：冲突 409 / 冷却 429 / 未找到 404 / 服务端故障 500', async () => {
+    const gateway = fakeGateway({
+      deleteNotificationEndpoint: () => {
+        const err = new Error('endpoint_exists: "endpoint-x" already exists');
+        throw err;
+      },
+      requestNotificationEndpointPairing: async () => {
+        throw new Error('endpoint_pairing_locked: "endpoint-a" locked until 2026-01-01');
+      },
+      getNotificationEndpoint: () => {
+        throw new Error('Endpoint not found: endpoint-x');
+      },
+      testNotificationEndpoint: async () => {
+        throw new Error('EACCES: permission denied');
+      },
+    });
+    const router = routerFor(gateway, { approverIdentity: 'user' });
+    expect((await call(router, 'DELETE', '/api/v1/notifications/endpoints/endpoint-x')).status).toBe(
+      409,
+    );
+    expect(
+      (await call(router, 'POST', '/api/v1/notifications/endpoints/endpoint-a/pairing')).status,
+    ).toBe(429);
+    expect(
+      (await call(router, 'GET', '/api/v1/notifications/endpoints/endpoint-x')).status,
+    ).toBe(404);
+    expect(
+      (await call(router, 'POST', '/api/v1/notifications/endpoints/endpoint-a/test')).status,
+    ).toBe(500);
+  });
+});

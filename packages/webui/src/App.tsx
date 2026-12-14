@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useT } from './i18n/react';
 import ChatWorkspace from './components/ChatWorkspace';
 import { KnowledgeAdminPanel } from './components/KnowledgeAdminPanel';
+import { IntegrationsWorkspace } from './components/IntegrationsWorkspace';
 import { ArchivesWorkspace } from './components/ArchivesWorkspace';
 import { JobsWorkspace } from './components/JobsWorkspace';
 import { NotificationsBell } from './components/NotificationsBell';
@@ -27,7 +28,7 @@ import {
 
 initTheme(); // 恢复持久化主题偏好（§5d：prefers-color-scheme 跟随 + 手动切换）
 
-type Surface = 'playground' | 'jobs' | 'knowledge' | 'archives' | 'settings';
+type Surface = 'playground' | 'jobs' | 'knowledge' | 'integrations' | 'archives' | 'settings';
 
 export default function App() {
   const t = useT();
@@ -162,6 +163,13 @@ export default function App() {
             </button>
             <button
               type="button"
+              className={surface === 'integrations' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
+              onClick={() => setSurface('integrations')}
+            >
+              {t('integrations.nav')}
+            </button>
+            <button
+              type="button"
               className={surface === 'archives' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
               onClick={() => setSurface('archives')}
             >
@@ -212,6 +220,8 @@ export default function App() {
             setOpenSessionRequest({ id, token: Date.now() });
           }}
         />
+      ) : surface === 'integrations' ? (
+        <IntegrationsWorkspace onOpenJobs={() => setSurface('jobs')} />
       ) : surface === 'knowledge' ? (
         <KnowledgeAdminPanel agentId={agentId || 'default'} />
       ) : surface === 'archives' ? (

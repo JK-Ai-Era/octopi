@@ -17,6 +17,7 @@
  * ```
  */
 
+import { projectEndpointSummary } from './endpoint-summary.js';
 import type { RegisteredTool, SessionMeta } from '@octopi-agent/core/types.js';
 import { agentOwnershipTenantOf } from '@octopi-agent/engine/harness/governance/registry/service.js';
 import {
@@ -4871,6 +4872,183 @@ export class Gateway {
   /** 删除任务（hash 乐观锁可选；执行历史保留） */
   deleteJob(id: string, expectedHash?: string): void {
     this.requireJobService().delete(id, expectedHash);
+  }
+
+  // ── 通知端点（arch/notification-endpoints.md §3/§3.2）──
+
+  private requireEndpointRegistry(): NonNullable<
+    import('@octopi-agent/engine/harness/activation/notifications/registry.js').EndpointRegistry
+  > {
+    if (!this.endpointRegistry) {
+      throw new Error('notification endpoints not ready');
+    }
+    return this.endpointRegistry;
+  }
+
+  private requireEndpointService(): NonNullable<
+    import('@octopi-agent/engine/harness/activation/notifications/service.js').EndpointService
+  > {
+    if (!this.endpointService) {
+      throw new Error('notification endpoints not ready');
+    }
+    return this.endpointService;
+  }
+
+  /** 端点公共投影：绝不带 codeHash/salt 等配对材料（review #6 口径；单源实现见 endpoint-summary.ts） */
+  private endpointSummary(
+    record: {
+      endpoint: Record<string, unknown>;
+      hash: string;
+    },
+    opts?: { redactTarget?: boolean },
+  ): Record<string, unknown> {
+    return projectEndpointSummary(record, opts);
+  }
+
+  /** 端点列表（公共投影）+ 损坏文件错误（fail-loud 上浮，不静默消失——对齐 listJobErrors） */
+  listNotificationEndpoints(opts?: { redactTarget?: boolean }): {
+    endpoints: Array<Record<string, unknown>>;
+    errors: Array<{ path: string; error: string }>;
+  } {
+    const loaded = this.requireEndpointRegistry().load();
+    return {
+      endpoints: loaded.records.map((record) =>
+        this.endpointSummary(
+          record as unknown as { endpoint: Record<string, unknown>; hash: string },
+          opts,
+        ),
+      ),
+      errors: loaded.errors,
+    };
+  }
+
+  /** 端点详情（公共投影 + hash 供乐观锁编辑） */
+  getNotificationEndpoint(id: string): Record<string, unknown> {
+    const record = this.requireEndpointRegistry().read(id);
+    if (!record) {
+      throw new Error(`Endpoint not found: ${id}`);
+    }
+    return this.endpointSummary(record as unknown as { endpoint: Record<string, unknown>; hash: string });
+  }
+
+  /** 新建端点（配对初始态 unpaired；id 缺省时按 name 生成，中文名回落随机后缀） */
+  createNotificationEndpoint(input: {
+    id?: string;
+    name: string;
+    channel: string;
+    target: string;
+    template?: 'brief' | 'full';
+    rateLimit?: { perHour?: number; perDay?: number };
+    enabled?: boolean;
+  }): Record<string, unknown> {
+    // 必填校验 fail-loud（review #8）：不把 TypeError 当 400 文案
+    for (const [key, value] of Object.entries({
+      name: input.name,
+      channel: input.channel,
+      target: input.target,
+    })) {
+      if (typeof value !== 'string' || value.trim() === '') {
+        throw new Error(`endpoint_invalid: ${key} is required (non-empty string)`);
+      }
+    }
+    const slug =
+      input.name
+        .toLowerCase()
+        .replace(/[^a-z0-9_.-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32) || 'x';
+    // 随机后缀防同名同毫秒碰撞（review #8）
+    const id = input.id ?? `endpoint-${slug}-${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 6)}`;
+    const record = this.requireEndpointService().create({ ...input, id });
+    return this.endpointSummary(record as unknown as { endpoint: Record<string, unknown>; hash: string });
+  }
+
+  /**
+   * 更新端点（hash 乐观锁；改 channel/target 自动作废重配）
+   *
+   * @param id - 端点 id
+   * @param changes - 可改字段
+   * @param expectedHash - 乐观锁
+   * @returns 公共投影
+   */
+  updateNotificationEndpoint(
+    id: string,
+    changes: Record<string, unknown>,
+    expectedHash?: string,
+  ): Record<string, unknown> {
+    const record = this.requireEndpointService().update(
+      id,
+      changes as Parameters<NonNullable<typeof this.endpointService>['update']>[1],
+      expectedHash,
+    );
+    return this.endpointSummary(record as unknown as { endpoint: Record<string, unknown>; hash: string });
+  }
+
+  /**
+   * 删除端点（hash 乐观锁可选）。引用检查（arch/notification-endpoints.md §6 拍板：
+   * 删端点必须级联检查引用任务并显式提示，不能静默失效）——有任务引用时 fail-loud 拒绝。
+   */
+  deleteNotificationEndpoint(id: string, expectedHash?: string): void {
+    const referencing = this.jobService
+      ?.list()
+      .filter((item) => (item.job as { notify?: { instance?: string } }).notify?.instance === id)
+      .map((item) => (item.job as { id: string }).id);
+    if (referencing && referencing.length > 0) {
+      throw new Error(
+        `endpoint_in_use: "${id}" is referenced by job(s): ${referencing.join(', ')} — re-point or delete those jobs first`,
+      );
+    }
+    this.requireEndpointRegistry().delete(id, expectedHash);
+  }
+
+  /**
+   * 发起配对：经端点的渠道把配对码发到目标（明文码只随该消息送达，API 响应不含码）
+   *
+   * @param id - 端点 id
+   * @returns { endpointId, expiresAt }
+   */
+  async requestNotificationEndpointPairing(id: string): Promise<{ endpointId: string; expiresAt: number }> {
+    const issued = await this.requireEndpointService().requestPairing(id);
+    return { endpointId: issued.endpointId, expiresAt: issued.expiresAt };
+  }
+
+  /**
+   * 回填配对码（成功 → paired 生效）
+   *
+   * @param id - 端点 id
+   * @param code - 6 位码
+   * @returns 公共投影
+   */
+  verifyNotificationEndpointPairing(id: string, code: string): Record<string, unknown> {
+    const record = this.requireEndpointService().verifyPairing(id, code);
+    return this.endpointSummary(record as unknown as { endpoint: Record<string, unknown>; hash: string });
+  }
+
+  /**
+   * 测试发送（人工按下的样例信；配对前后均可用——配对码本身就是一次送达证明）
+   *
+   * @param id - 端点 id
+   * @returns 发送结果
+   */
+  async testNotificationEndpoint(id: string): Promise<{ sent: true; channel: string; target: string }> {
+    const record = this.requireEndpointRegistry().read(id);
+    if (!record) {
+      throw new Error(`Endpoint not found: ${id}`);
+    }
+    // 测试发送同受限速闸约束并记账（review #13）：护栏不因"人工按下"漏账
+    this.requireEndpointService().checkSendAllowed(id);
+    const adapter = this.channels.get(record.endpoint.channel);
+    if (!adapter) {
+      throw new Error(`channel_not_found: ${record.endpoint.channel}`);
+    }
+    await adapter.send({
+      channel: record.endpoint.channel,
+      conversationId: record.endpoint.target,
+      content: `[octopi] 测试消息：端点「${record.endpoint.name}」发送链路正常`,
+      metadata: { subject: '[octopi] 通知端点测试' },
+    });
+    this.requireEndpointService().recordSend(id);
+    return { sent: true, channel: record.endpoint.channel, target: record.endpoint.target };
   }
 
   /** 立即执行（不 arm 改配置，不改 nextFireAt；快速 ack，结算落 job_runs） */

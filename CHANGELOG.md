@@ -6,6 +6,38 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.146.5 (2026-12-14)
+
+### feat(webui/gateway): notification-endpoint management surface (P1 step 5)
+
+WebUI gains a top-level「集成」page (`IntegrationsWorkspace`) grouped by channel
+instance: endpoint CRUD with hash optimistic-lock editing, the pairing-code
+flow (send / enter code / re-send), test send, enable-disable, and rate-limit
+limits — honest state labels that surface `expired`/`locked` from the pairing
+state machine instead of hiding them behind server strings. The jobs form now
+offers endpoint instances in the notify select with **unpaired/disabled entries
+greyed out** (design `arch/notification-endpoints.md` §3.2), and keeps the
+`instance:<id>` round-trip for unknown/deleted endpoints (regression guard).
+
+REST (`/notifications/endpoints*`) + SDK client methods (module-scope DTOs).
+Hardening (independent review del-6d10bdcf, 19 findings dispositioned):
+
+- **critical fix**: `PATCH` no longer spreads arbitrary body fields —
+  `EndpointService.update` enforces a field whitelist at the boundary
+  (`pairing`/`rateWindow`/`createdAt` were writable through the update path,
+  silently defeating the pairing authorization gate). Unknown keys fail loud.
+- Unauthenticated reads redact `target` (recipient PII, A2 口径); load errors
+  from corrupt endpoint files surface like `listJobErrors` instead of silently
+  dropping entries; delete performs the mandated reference check on
+  `job.notify.instance` (`endpoint_in_use` fail-loud); empty PATCH / empty
+  pairing code are rejected; error mapping now distinguishes 409/429/404/500;
+  test sends are rate-limit accounted; create validates required fields and
+  generates collision-resistant ids; usage counters normalize to their
+  rate-limit windows; pairing material stripping is a shared pure function
+  (`endpoint-summary.ts`, single source) with a regression test
+  (`tests/gateway-notification-endpoints.test.ts`: gate/projection/redaction/
+  whitelist/error mapping).
+
 ## v0.146.4 (2026-12-14)
 
 ### feat(jobs): notification selection migrates to endpoint instances (P1 step 4)

@@ -14,6 +14,7 @@
 
 import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { EndpointRegistry, type EndpointFileRecord } from './registry.js';
+import { EndpointValidationError } from './types.js';
 import type { NotificationEndpoint } from './types.js';
 
 /** 配对状态机可调参数（部署差异暴露为配置，不硬编码） */
@@ -98,6 +99,16 @@ export class EndpointService {
     >,
     expectedHash?: string,
   ): EndpointFileRecord {
+    // 字段白名单是安全边界（review critical）：pairing / rateWindow / createdAt 等
+    // 一律不可经更新面写入——未知键 fail-loud 拒绝，绝不静默忽略。
+    const allowed = new Set(['name', 'channel', 'target', 'template', 'rateLimit', 'enabled']);
+    for (const key of Object.keys(changes)) {
+      if (!allowed.has(key)) {
+        throw new EndpointValidationError(
+          `update: field "${key}" is not updatable (allowed: ${[...allowed].join(', ')})`,
+        );
+      }
+    }
     return this.registry.update(
       id,
       (raw) => {

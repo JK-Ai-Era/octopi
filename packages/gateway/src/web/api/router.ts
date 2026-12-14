@@ -1647,6 +1647,134 @@ export class WebApiRouter {
         }
       }
 
+      // ── 通知端点（arch/notification-endpoints.md §3.2；写操作走认证闸（A2 口径））──
+      const endpointsMatch = relativePath.match(/^\/notifications\/endpoints$/);
+      if (endpointsMatch && method === 'GET') {
+        try {
+          // 未认证读取脱敏收件人 PII + 上浮损坏文件错误（review #2/#3）
+          return this.json(res, 200, {
+            ok: true,
+            data: this.gateway.listNotificationEndpoints({
+              redactTarget: !this.approverIdentity,
+            }),
+          });
+        } catch (err) {
+          return this.json(res, 503, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      if (endpointsMatch && method === 'POST') {
+        if (this.endpointWriteGate(res)) return true;
+        const body = await this.readBody(req).catch(() => null);
+        try {
+          const created = this.gateway.createNotificationEndpoint(body as never);
+          return this.json(res, 201, { ok: true, data: created });
+        } catch (err) {
+          return this.endpointErrorResponse(res, err);
+        }
+      }
+
+      const endpointPairingMatch = relativePath.match(
+        /^\/notifications\/endpoints\/([^/]+)\/pairing$/,
+      );
+      if (endpointPairingMatch && method === 'POST') {
+        if (this.endpointWriteGate(res)) return true;
+        try {
+          const issued = await this.gateway.requestNotificationEndpointPairing(
+            endpointPairingMatch[1],
+          );
+          return this.json(res, 200, { ok: true, data: issued });
+        } catch (err) {
+          return this.endpointErrorResponse(res, err);
+        }
+      }
+      if (endpointPairingMatch && method === 'PUT') {
+        if (this.endpointWriteGate(res)) return true;
+        const body = await this.readBody(req).catch(() => null);
+        const code =
+          typeof (body as { code?: unknown } | null)?.code === 'string'
+            ? (body as { code: string }).code.trim()
+            : '';
+        // 空码拒绝在进状态机之前（review #17）：别让误点烧掉尝试次数
+        if (code === '') {
+          return this.json(res, 400, {
+            ok: false,
+            error: 'endpoint_invalid: code is required (6-digit pairing code)',
+          });
+        }
+        try {
+          const updated = this.gateway.verifyNotificationEndpointPairing(
+            endpointPairingMatch[1],
+            code,
+          );
+          return this.json(res, 200, { ok: true, data: updated });
+        } catch (err) {
+          return this.endpointErrorResponse(res, err);
+        }
+      }
+
+      const endpointTestMatch = relativePath.match(/^\/notifications\/endpoints\/([^/]+)\/test$/);
+      if (endpointTestMatch && method === 'POST') {
+        if (this.endpointWriteGate(res)) return true;
+        try {
+          return this.json(res, 200, {
+            ok: true,
+            data: await this.gateway.testNotificationEndpoint(endpointTestMatch[1]),
+          });
+        } catch (err) {
+          return this.endpointErrorResponse(res, err);
+        }
+      }
+
+      const endpointOneMatch = relativePath.match(/^\/notifications\/endpoints\/([^/]+)$/);
+      if (endpointOneMatch && method === 'GET') {
+        try {
+          return this.json(res, 200, {
+            ok: true,
+            data: this.gateway.getNotificationEndpoint(endpointOneMatch[1]),
+          });
+        } catch (err) {
+          return this.endpointErrorResponse(res, err);
+        }
+      }
+      if (endpointOneMatch && method === 'PATCH') {
+        if (this.endpointWriteGate(res)) return true;
+        const body = await this.readBody(req).catch(() => null);
+        const { expectedHash, ...changes } = (body ?? {}) as Record<string, unknown>;
+        // 空 patch 拒绝（review #15）：不为无改动重写文件/推进 hash
+        if (Object.keys(changes).length === 0) {
+          return this.json(res, 400, {
+            ok: false,
+            error: 'endpoint_invalid: empty patch (no updatable fields supplied)',
+          });
+        }
+        try {
+          const updated = this.gateway.updateNotificationEndpoint(
+            endpointOneMatch[1],
+            changes,
+            typeof expectedHash === 'string' ? expectedHash : undefined,
+          );
+          return this.json(res, 200, { ok: true, data: updated });
+        } catch (err) {
+          return this.endpointErrorResponse(res, err);
+        }
+      }
+      if (endpointOneMatch && method === 'DELETE') {
+        if (this.endpointWriteGate(res)) return true;
+        const expectedHash = url.searchParams.get('expectedHash') ?? undefined;
+        try {
+          this.gateway.deleteNotificationEndpoint(endpointOneMatch[1], expectedHash);
+          return this.json(res, 200, {
+            ok: true,
+            data: { id: endpointOneMatch[1], deleted: true },
+          });
+        } catch (err) {
+          return this.endpointErrorResponse(res, err);
+        }
+      }
+
       const abortMatch = relativePath.match(/^\/sessions\/([^/]+)\/abort$/);
       if (abortMatch && method === 'POST') {
         this.gateway.abortSession(abortMatch[1]);
@@ -3117,7 +3245,36 @@ export class WebApiRouter {
     return false;
   }
 
-  /** jobs 端点错误映射：冲突 409 / 校验 400（带 problems）/ 失 404 / 余 400 */
+  /** 通知端点写操作认证闸（A2 口径：无 console key 部署拒写，防匿名改出站面） */
+  private endpointWriteGate(res: ServerResponse): boolean {
+    if (this.approverIdentity) return false;
+    this.json(res, 503, {
+      ok: false,
+      error:
+        'security_config_unauthenticated: notification endpoint writes require an authenticated console (configure apiKey)',
+    });
+    return true;
+  }
+
+  /** 通知端点错误映射：冲突 409 / 冷却 429 / 校验与参数 400 / 未找到 404 / 余 500（服务端故障不冒充 400） */
+  private endpointErrorResponse(res: ServerResponse, err: unknown): boolean {
+    const message = err instanceof Error ? err.message : String(err);
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'EndpointConflictError' || /^endpoint_exists:/.test(message)) {
+      return this.json(res, 409, { ok: false, error: message });
+    }
+    if (/^endpoint_pairing_locked:/.test(message)) {
+      return this.json(res, 429, { ok: false, error: message });
+    }
+    if (/Endpoint not found|endpoint_not_found/.test(message)) {
+      return this.json(res, 404, { ok: false, error: message });
+    }
+    if (name === 'EndpointValidationError' || /^endpoint_(invalid|not_found|not_paired|disabled|rate_limited|in_use|registry_unavailable)|^notify_target_missing|^Endpoint not found|^update: field/.test(message)) {
+      return this.json(res, 400, { ok: false, error: message });
+    }
+    return this.json(res, 500, { ok: false, error: message });
+  }
+
   /** 取任务归属 agentId（不存在时 undefined，路由侧走 404） */
   private jobAgentId(id: string): string | undefined {
     try {
@@ -3128,6 +3285,7 @@ export class WebApiRouter {
     }
   }
 
+  /** jobs 端点错误映射：冲突 409 / 校验 400（带 problems）/ 失 404 / 余 400 */
   private jobErrorResponse(res: ServerResponse, err: unknown): boolean {
     const message = err instanceof Error ? err.message : String(err);
     const name = err instanceof Error ? err.name : '';

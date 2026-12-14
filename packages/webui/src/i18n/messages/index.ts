@@ -18,6 +18,7 @@ import { zh as archivesZh, en as archivesEn } from './archives';
 import { zh as skillReviewZh, en as skillReviewEn } from './skill-review';
 import { zh as jobsZh, en as jobsEn } from './jobs';
 import { zh as pluginsZh, en as pluginsEn } from './plugins';
+import { zh as integrationsZh, en as integrationsEn } from './integrations';
 
 /** 中文文案（键全集 = MessageKey） */
 export const zh = {
@@ -32,6 +33,7 @@ export const zh = {
   ...skillReviewZh,
   ...jobsZh,
   ...pluginsZh,
+  ...integrationsZh,
 } as const;
 
 /** 文案键（全字典键联合） */
@@ -50,4 +52,5 @@ export const en: Record<MessageKey, string> = {
   ...skillReviewEn,
   ...jobsEn,
   ...pluginsEn,
+  ...integrationsEn,
 };

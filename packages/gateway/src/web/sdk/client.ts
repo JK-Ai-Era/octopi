@@ -347,6 +347,38 @@ export interface JobRunDto {
 }
 
 /** 定时任务声明入参（WebUI 表单面） */
+/** 通知端点公共投影（无 codeHash/salt 等配对材料；镜像 gateway endpointSummary） */
+export interface EndpointSummaryDto {
+  id: string;
+  name: string;
+  channel: string;
+  target: string;
+  template: 'brief' | 'full';
+  enabled: boolean;
+  rateLimit: { perHour?: number; perDay?: number } | null;
+  pairing: {
+    state: 'unpaired' | 'pending' | 'paired';
+    expiresAt?: number;
+    lockedUntil?: number;
+    pairedAt?: number;
+  };
+  usage: { hourCount: number; dayCount: number };
+  hash: string;
+  updatedAt: number;
+}
+
+/** 新建/更新端点输入 */
+export interface EndpointInputDto {
+  id?: string;
+  name: string;
+  channel: string;
+  target: string;
+  template?: 'brief' | 'full';
+  rateLimit?: { perHour?: number; perDay?: number };
+  enabled?: boolean;
+}
+
+/** 定时任务声明入参（WebUI 表单面） */
 export interface JobInputDto {
   name: string;
   agentId: string;
@@ -1820,6 +1852,80 @@ export class OctopiClient {
   async createJob(input: JobInputDto): Promise<JobDetailDto> {
     const data = await this.postJson('/jobs', input);
     return data?.data as JobDetailDto;
+  }
+
+  // ── 通知端点（arch/notification-endpoints.md §3.2；DTO 镜像 gateway endpointSummary，形状变更须同步）──
+
+  /** 端点列表（通知选择器 / 集成页数据源）；响应缺 data.endpoints 时 fail-loud（不静默当空） */
+  async listNotificationEndpoints(): Promise<{ endpoints: EndpointSummaryDto[] }> {
+    const data = await this.getJson('/notifications/endpoints');
+    const view = data?.data as { endpoints?: EndpointSummaryDto[]; errors?: unknown[] } | undefined;
+    if (!view || !Array.isArray(view.endpoints)) {
+      throw new Error('endpoint_list_invalid: malformed response from /notifications/endpoints');
+    }
+    return { endpoints: view.endpoints };
+  }
+
+  /** 端点详情（含 hash 供乐观锁） */
+  async getNotificationEndpoint(id: string): Promise<EndpointSummaryDto> {
+    const data = await this.getJson(`/notifications/endpoints/${encodeURIComponent(id)}`);
+    return data?.data as EndpointSummaryDto;
+  }
+
+  /** 新建端点（配对初始 unpaired；启用且配对生效后才可被 jobs 通知使用） */
+  async createNotificationEndpoint(input: EndpointInputDto): Promise<EndpointSummaryDto> {
+    const data = await this.postJson('/notifications/endpoints', input);
+    return data?.data as EndpointSummaryDto;
+  }
+
+  /** 更新端点（expectedHash 乐观锁；改 channel/target 自动作废重配） */
+  async updateNotificationEndpoint(
+    id: string,
+    changes: Partial<EndpointInputDto>,
+    expectedHash?: string,
+  ): Promise<EndpointSummaryDto> {
+    const data = await this.patchJson(`/notifications/endpoints/${encodeURIComponent(id)}`, {
+      ...changes,
+      expectedHash,
+    });
+    return data?.data as EndpointSummaryDto;
+  }
+
+  /** 删除端点 */
+  async deleteNotificationEndpoint(id: string, expectedHash?: string): Promise<void> {
+    await this.deleteJson(
+      `/notifications/endpoints/${encodeURIComponent(id)}${
+        expectedHash ? `?expectedHash=${encodeURIComponent(expectedHash)}` : ''
+      }`,
+    );
+  }
+
+  /** 发起配对（配对码经渠道发到目标；响应不含码） */
+  async requestNotificationEndpointPairing(
+    id: string,
+  ): Promise<{ endpointId: string; expiresAt: number }> {
+    const data = await this.postJson(
+      `/notifications/endpoints/${encodeURIComponent(id)}/pairing`,
+      {},
+    );
+    return data?.data as { endpointId: string; expiresAt: number };
+  }
+
+  /** 回填配对码（成功 → 端点生效） */
+  async verifyNotificationEndpointPairing(id: string, code: string): Promise<EndpointSummaryDto> {
+    const data = await this.putJson(
+      `/notifications/endpoints/${encodeURIComponent(id)}/pairing`,
+      { code },
+    );
+    return data?.data as EndpointSummaryDto;
+  }
+
+  /** 测试发送（人工样例信；配对前后均可用） */
+  async testNotificationEndpoint(
+    id: string,
+  ): Promise<{ sent: true; channel: string; target: string }> {
+    const data = await this.postJson(`/notifications/endpoints/${encodeURIComponent(id)}/test`, {});
+    return data?.data as { sent: true; channel: string; target: string };
   }
 
   /** 更新任务（hash 乐观锁；冲突 409 / 校验失败 400 problems） */
