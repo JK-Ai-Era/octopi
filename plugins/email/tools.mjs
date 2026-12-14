@@ -12,6 +12,8 @@
 
 import path from 'node:path';
 import { buildImapOptions } from './imap.mjs';
+import { buildSmtpOptions } from './smtp.mjs';
+import { loadEmailAccounts } from './runtime.mjs';
 import {
   isKnownContact,
   loadContactHistory,
@@ -33,13 +35,78 @@ import {
 } from './send-guard.mjs';
 
 /**
+ * 注册表刷新（跨进程换源，arch/channels-store.md §4）：每次解析先同步 channels/ 真源
+ * ∪ octopi.json legacy。测试缝（imapConnect/SMTP transport）由既有条目继承。
+ *
+ * @param {Map<string, import('./tools.d.mts').EmailAccountRecord>} accounts - 注册表
+ */
+function syncAccountsFromFiles(accounts) {
+  const { accounts: loaded } = loadEmailAccounts();
+  for (const a of loaded) {
+    const prev = accounts.get(a.name);
+    accounts.set(a.name, {
+      name: a.name,
+      address: a.address,
+      options: a.options,
+      apiKey: a.apiKey,
+      imapConnect: a.imapConnect ?? prev?.imapConnect,
+      adapter: prev?.adapter ?? makeSmtpShim(a),
+    });
+  }
+  for (const key of [...accounts.keys()]) {
+    if (!loaded.some((a) => a.name === key)) accounts.delete(key);
+  }
+}
+
+/**
+ * 自建 SMTP 发送 shim（工具进程直连，不依赖主进程 adapter 实例）。
+ *
+ * @param {Record<string, unknown>} account - 账号（含内存态 apiKey）
+ * @returns {{ name: string, sendEnvelope: (message: Record<string, unknown>) => Promise<{ messageId: string }> }} 适配面
+ */
+function makeSmtpShim(account) {
+  return {
+    name: String(account.name),
+    status() {
+      // 工具进程无常驻连接——健康探测是管理面（gateway 进程）的职责；绝不未探测报 running
+      return {
+        state: 'dormant',
+        detail: 'runtime shim (per-call SMTP); live health is probed on the management surface',
+      };
+    },
+    async sendEnvelope(message) {
+      const base = buildSmtpOptions(
+        (account.options ?? {}).smtp,
+        String(account.apiKey ?? ''),
+        String(account.address ?? ''),
+        (account.options ?? {}).smtpUser,
+      );
+      const transport = account.createTransport
+        ? account.createTransport(base)
+        : (await import('nodemailer')).createTransport(base);
+      try {
+        const info = await transport.sendMail({
+          from: String(account.address ?? ''),
+          ...message,
+        });
+        return { messageId: typeof info?.messageId === 'string' ? info.messageId : '' };
+      } finally {
+        transport.close();
+      }
+    },
+  };
+}
+
+/**
  * 解析目标账号：显式名精确匹配；单账号可省略；未命中 fail-loud 并列出可用名。
+ * 跨进程口径：每次解析先从 channels/ 文件真源刷新注册表（syncAccountsFromFiles）。
  *
  * @param {Map<string, import('./tools.d.mts').EmailAccountRecord>} accounts - 实例名 → 账号记录
  * @param {unknown} requested - 工具参数 account（可空）
  * @returns {import('./tools.d.mts').EmailAccountRecord} 命中的账号记录
  */
 export function resolveAccount(accounts, requested) {
+  syncAccountsFromFiles(accounts);
   const entries = [...accounts.values()];
   if (requested !== undefined && requested !== null && requested !== '') {
     if (typeof requested !== 'string') {
@@ -105,19 +172,22 @@ export function registerEmailReadTools(api, accounts) {
       parameters: {},
       capabilities: ['host-read'],
     },
-    async () => ({
-      accounts: [...accounts.values()].map((account) => {
-        const status = account.adapter.status();
-        return {
-          name: account.name,
-          address: account.address,
-          imap: typeof account.options?.imap === 'object' && account.options.imap !== null,
-          smtp: typeof account.options?.smtp === 'object' && account.options.smtp !== null,
-          state: status.state,
-          ...(status.detail === undefined ? {} : { detail: status.detail }),
-        };
-      }),
-    }),
+    async () => {
+      syncAccountsFromFiles(accounts);
+      return {
+        accounts: [...accounts.values()].map((account) => {
+          const status = account.adapter.status();
+          return {
+            name: account.name,
+            address: account.address,
+            imap: typeof account.options?.imap === 'object' && account.options.imap !== null,
+            smtp: typeof account.options?.smtp === 'object' && account.options.smtp !== null,
+            state: status.state,
+            ...(status.detail === undefined ? {} : { detail: status.detail }),
+          };
+        }),
+      };
+    },
   );
 
   api.registerTool(

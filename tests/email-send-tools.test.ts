@@ -3,6 +3,7 @@ import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import plugin from '../plugins/email/index.mjs';
+import { __setTestSeams } from '../plugins/email/runtime.mjs';
 import { appendSendAudit } from '../plugins/email/send-audit.mjs';
 
 type Factory = Parameters<Parameters<typeof plugin.register>[0]['registerChannel']>[1];
@@ -15,12 +16,11 @@ interface SentMail {
 
 function fakeSmtp(sent: SentMail[]) {
   return {
-    name: 'fake-transport',
-    version: '1.0.0',
-    send(mail: SentMail, cb: (err: Error | null, info?: { messageId?: string }) => void) {
-      sent.push(mail);
-      cb(null, { messageId: '<sent@fake>' });
+    sendMail(message: Record<string, unknown>) {
+      sent.push({ data: message });
+      return Promise.resolve({ messageId: '<sent@fake>' });
     },
+    close() {},
   };
 }
 
@@ -72,18 +72,28 @@ async function setup(options?: {
   } as Parameters<typeof plugin.register>[0]);
 
   const sent: SentMail[] = [];
-  const adapter = factory!({
-    channelName: 'email-work',
-    apiKey: 'pw',
-    options: {
-      address: 'me@corp.com',
-      smtp: { host: 'smtp.test', ...fakeSmtp(sent) },
-      ...(options?.allow ? { contacts: { allow: options.allow } } : {}),
-      ...(options?.sendConfirm ? { sendConfirm: options.sendConfirm } : {}),
-    },
-  } as Parameters<Factory>[0]);
+  // 跨进程换源口径：账号落 channels/ 文件（${ENV} 注密钥）；连接器走测试缝
+  process.env.OCTOPI_HOME = base;
+  process.env.OCTOPI_TEST_SEND_KEY = 'pw';
+  const channels = join(base, 'channels');
+  await mkdir(channels, { recursive: true });
+  await writeFile(
+    join(channels, 'email-work.json'),
+    JSON.stringify({
+      name: 'email-work',
+      plugin: 'email',
+      apiKeyRef: '${ENV:OCTOPI_TEST_SEND_KEY}',
+      options: {
+        address: 'me@corp.com',
+        smtp: { host: 'smtp.test' },
+        ...(options?.allow ? { contacts: { allow: options.allow } } : {}),
+        ...(options?.sendConfirm ? { sendConfirm: options.sendConfirm } : {}),
+      },
+    }),
+  );
+  __setTestSeams({ createTransport: () => fakeSmtp(sent) });
 
-  return { base, stateDir, workspace, auditPath, tools, sent, adapter };
+  return { base, stateDir, workspace, auditPath, tools, sent };
 }
 
 const originalSource = Buffer.from(
@@ -281,12 +291,9 @@ describe('email_reply · 线程归并与收件人继承', () => {
     await mkdir(workspace, { recursive: true });
     const auditPath = join(base, 'audit', 'notifications.jsonl');
 
-    let factory: Factory | undefined;
     const tools = new Map<string, { definition: ToolDef; handler: ToolHandler }>();
     plugin.register({
-      registerChannel: (_id: string, f: Factory) => {
-        factory = f;
-      },
+      registerChannel: () => undefined,
       registerTool: (definition: ToolDef, handler: ToolHandler) => {
         tools.set(definition.name, { definition, handler });
       },
@@ -297,17 +304,26 @@ describe('email_reply · 线程归并与收件人继承', () => {
 
     const sent: SentMail[] = [];
     const imap = fakeImapClient({ source: originalSource });
-    factory!({
-      channelName: 'email-work',
-      apiKey: 'pw',
-      options: {
-        address: 'me@corp.com',
-        smtp: { host: 'smtp.test', ...fakeSmtp(sent) },
-        imap: { host: 'imap.test' },
-        contacts: { allow: ['@corp.com'] },
-      },
-      imapConnect: () => imap,
-    } as Parameters<Factory>[0]);
+    // 跨进程换源：账号落 channels/ 文件（${ENV} 注密钥）+ 连接缝
+    process.env.OCTOPI_HOME = base;
+    process.env.OCTOPI_TEST_SEND_KEY = 'pw';
+    const channels = join(base, 'channels');
+    await mkdir(channels, { recursive: true });
+    await writeFile(
+      join(channels, 'email-work.json'),
+      JSON.stringify({
+        name: 'email-work',
+        plugin: 'email',
+        apiKeyRef: '${ENV:OCTOPI_TEST_SEND_KEY}',
+        options: {
+          address: 'me@corp.com',
+          smtp: { host: 'smtp.test' },
+          imap: { host: 'imap.test' },
+          contacts: { allow: ['@corp.com'] },
+        },
+      }),
+    );
+    __setTestSeams({ createTransport: () => fakeSmtp(sent), imapConnect: () => imap });
 
     const result = (await tools.get('email_reply')!.handler(
       { uid: 7, replyAll: true, text: 'LGTM' },

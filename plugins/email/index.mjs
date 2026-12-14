@@ -91,20 +91,12 @@ function assertNoSecretKeys(value, path) {
 }
 
 /**
- * 组装 nodemailer transport 选项（命名导出供测试断言 auth 装配形态）
- *
- * @param {Record<string, unknown>} smtp - 非密钥 SMTP 选项（原样透传 nodemailer）
- * @param {string} apiKey - SMTP 密码（空串 = 免密/依赖网络层认证）
- * @param {string} address - 发件地址（默认也是 SMTP 登录用户）
- * @param {string} [smtpUser] - 登录用户与发件地址不同时显式指定
- * @returns {Record<string, unknown>} 交给 createTransport 的选项
+/**
+ * 组装 nodemailer transport 选项——实现已挪 smtp.mjs（tools/index 共用，防循环依赖）；
+ * 显式 import 供本模块使用 + re-export 保持对外契约（index.d.mts 声明不变）。
  */
-export function buildSmtpOptions(smtp, apiKey, address, smtpUser) {
-  return {
-    ...smtp,
-    ...(apiKey ? { auth: { user: smtpUser ?? address, pass: apiKey } } : {}),
-  };
-}
+import { buildSmtpOptions } from './smtp.mjs';
+export { buildSmtpOptions };
 
 /**
  * 校验 options.imap（可选）：对象 + host 必填 + 密钥红线
@@ -323,22 +315,10 @@ export default {
    * @param {{ registerChannel: (id: string, factory: (ctx: import('./index.d.mts').EmailChannelFactoryContext) => import('./index.d.mts').EmailChannelAdapter) => void, registerTool: (definition: unknown, handler: (args: Record<string, unknown>, context: unknown) => Promise<unknown>) => void }} api - 插件 API
    */
   register(api) {
-    // 账号注册表（每次注册一份）：工厂闭包捕获 per-instance 句柄供工具定位
-    // （getContributionInstance 保持 v1 单实例语义，arch/email.md §4）
-    /** @type {Map<string, import('./tools.d.mts').EmailAccountRecord>} */
+    // 注册表由工具自维护（跨进程换源：每次解析从 channels/ 文件刷新）；
+    // 工厂回归直接形态（进程内注册表已弃用，arch/channels-store.md §4）
     const accounts = new Map();
-    api.registerChannel('email', (context) => {
-      const adapter = buildEmailChannelAdapter(context);
-      accounts.set(adapter.name, {
-        name: adapter.name,
-        address: String(context.options?.address ?? ''),
-        options: context.options ?? {},
-        apiKey: context.apiKey,
-        imapConnect: context.imapConnect,
-        adapter,
-      });
-      return adapter;
-    });
+    api.registerChannel('email', (context) => buildEmailChannelAdapter(context));
     registerEmailReadTools(api, accounts);
     registerEmailAttachmentTool(api, accounts);
     registerEmailSendTools(api, accounts);

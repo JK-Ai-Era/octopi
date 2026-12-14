@@ -6,6 +6,18 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.148.2 (2026-12-15)
+
+### Fixed
+
+- **邮件工具跨进程修复**（批次步 4）：会话 run 的工具执行在 run-serve-child 子进程，主进程
+  渠道装配的进程内注册表跨不过该边界（v0.147.8 `email_accounts` 空表根因）。工具账号来源
+  换为 channels/ 文件真源（∪ octopi.json legacy，同名真源优先）+ `${ENV}/${cred:}` 凭证库
+  单源展开（明文仅驻内存）；发送走自建 SMTP（即用即连 shim，健康如实报 dormant 不冒充
+  running）；进程内注册表/工厂 wrapper 删净。联系人历史/限速计数/审计本走文件系统，天然
+  跨进程零改动。测试改文件源注入（OCTOPI_HOME 隔离 + `${ENV}` 密钥 + 连接缝），
+  weixin_pair 同病核实记档（arch/channels-store.md §8，待实测后单独立项）。
+
 ## v0.148.1 (2026-12-15)
 
 ### Added

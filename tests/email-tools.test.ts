@@ -6,7 +6,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import plugin from '../plugins/email/index.mjs';
+import { __setTestSeams } from '../plugins/email/runtime.mjs';
 
 type Factory = Parameters<Parameters<typeof plugin.register>[0]['registerChannel']>[1];
 type ToolHandler = (args: Record<string, unknown>, context: unknown) => Promise<unknown>;
@@ -108,34 +112,50 @@ function fakeImapClient(state: {
   };
 }
 
-/** 两账号注册：email-work + email-personal（每账号单例 fake client，调用记录跨操作累积） */
+/** 两账号注册（跨进程换源口径）：写 channels/ 文件（${ENV} 注密钥）+ 连接缝按 host 路由 fake。 */
 function setupAccounts(options?: { personalImap?: boolean }) {
-  const { factory, tools } = captureAll();
+  const { tools } = captureAll();
   type FakeState = Parameters<typeof fakeImapClient>[0];
   const resetState = (target: FakeState, state: FakeState) => {
     for (const key of Object.keys(target)) delete (target as Record<string, unknown>)[key];
     Object.assign(target, state);
   };
+  const home = mkdtempSync(join(tmpdir(), 'email-tools-home-'));
+  process.env.OCTOPI_HOME = home;
+  process.env.OCTOPI_TEST_KEY_WORK = 'pw-work';
+  process.env.OCTOPI_TEST_KEY_PERSONAL = 'pw-personal';
+  const channels = join(home, 'channels');
+  mkdirSync(channels, { recursive: true });
+  writeFileSync(
+    join(channels, 'email-work.json'),
+    JSON.stringify({
+      name: 'email-work',
+      plugin: 'email',
+      apiKeyRef: '${ENV:OCTOPI_TEST_KEY_WORK}',
+      options: { address: 'work@corp.com', smtp: { host: 'smtp.test' }, imap: { host: 'imap.test' } },
+    }),
+  );
+  writeFileSync(
+    join(channels, 'email-personal.json'),
+    JSON.stringify({
+      name: 'email-personal',
+      plugin: 'email',
+      apiKeyRef: '${ENV:OCTOPI_TEST_KEY_PERSONAL}',
+      options: {
+        address: 'me@qq.com',
+        smtp: { host: 'smtp.qq.com' },
+        ...(options?.personalImap === false ? {} : { imap: { host: 'imap.qq.com' } }),
+      },
+    }),
+  );
   const workState: FakeState = {};
   const personalState: FakeState = {};
   const workClient = fakeImapClient(workState);
   const personalClient = fakeImapClient(personalState);
-  factory({
-    channelName: 'email-work',
-    apiKey: 'pw-work',
-    options: { address: 'work@corp.com', smtp: { host: 'smtp.test' }, imap: { host: 'imap.test' } },
-    imapConnect: () => workClient,
-  } as Parameters<Factory>[0]);
-  factory({
-    channelName: 'email-personal',
-    apiKey: 'pw-personal',
-    options: {
-      address: 'me@qq.com',
-      smtp: { host: 'smtp.qq.com' },
-      ...(options?.personalImap === false ? {} : { imap: { host: 'imap.qq.com' } }),
-    },
-    imapConnect: () => personalClient,
-  } as Parameters<Factory>[0]);
+  __setTestSeams({
+    imapConnect: (opts: { host?: string }) =>
+      String(opts.host) === 'imap.test' ? workClient : personalClient,
+  });
   return {
     tools,
     clientFor: new Map<string, FakeImapClient>([
