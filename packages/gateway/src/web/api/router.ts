@@ -1481,6 +1481,38 @@ export class WebApiRouter {
         }
       }
 
+      // ── 通知审计（arch/notification-endpoints.md §3.1）：发送/配对记录只读时间线 ──
+      // 读回 audit/notifications.jsonl 尾部（read-only；不含配对码材料）。运行视图，不承载配置。
+      const notificationAuditMatch = relativePath.match(/^\/notifications\/audit$/);
+      if (notificationAuditMatch && method === 'GET') {
+        // 未认证不给审计运营信息（endpointId/失败原因/锁定计数——A2 host 认证面口径）。
+        // 对齐 /service/restart、/skills/review「未认证拒」先例：审计是运维面，只读也拒。
+        if (!this.approverIdentity) {
+          return this.json(res, 503, {
+            ok: false,
+            error:
+              'notification_audit_unauthenticated: reading the delivery audit log requires an authenticated console (configure apiKey)',
+          });
+        }
+        try {
+          const { readNotificationAudit, notificationAuditPath } = await import(
+            '../../gateway/notification-audit.js'
+          );
+          const { getOctopiHome } = await import('@octopi-agent/engine/paths.js');
+          // limit 下界钳 1（负数/0 会绕过上限，见 notification-audit readNotificationAudit）
+          const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 200) || 200, 1), 500);
+          const rows = readNotificationAudit(notificationAuditPath(getOctopiHome()), limit);
+          return this.json(res, 200, { ok: true, data: rows });
+        } catch (err) {
+          // 错误串不带服务器绝对路径（readNotificationAudit 已剥离路径；此处兜底不回本地化 message）
+          void err;
+          return this.json(res, 500, {
+            ok: false,
+            error: 'notification_audit_read_failed: could not read the delivery audit log',
+          });
+        }
+      }
+
       // ── 通知中心（arch/jobs.md §4）──
       const notificationsMatch = relativePath.match(/^\/notifications$/);
       if (notificationsMatch && method === 'GET') {

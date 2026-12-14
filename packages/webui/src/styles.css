@@ -2711,6 +2711,211 @@ button.ctx-band {
   filter: brightness(0.92);
 }
 
+/* ── 「集成」页（IntegrationsWorkspace，arch/integrations-ux.md §2 Master-Detail）──
+   命名空间 integration-*：左=渠道实例列表（稳定/少量），右=选中实例的用法（端点/驱动）。
+   独立于 jobs-*（此前误借 jobs 幽灵类，无样式裸 div 是"看着乱"的视觉主因）。 */
+.integration-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+.integration-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.integration-head-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.integration-overview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.integration-filters {
+  display: flex;
+  gap: 6px;
+}
+.integration-split {
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.integration-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.integration-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.integration-list-item:hover {
+  border-color: var(--color-accent-border);
+}
+.integration-list-item.selected {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft, var(--color-surface-2));
+}
+.integration-list-item .integration-item-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.integration-item-sub {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.integration-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.integration-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.integration-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+.integration-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.integration-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--color-surface-1, var(--color-surface));
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.integration-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.integration-row-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.integration-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}
+.integration-badge.ok {
+  border-color: var(--color-success, var(--color-accent));
+  color: var(--color-success, var(--color-accent));
+}
+.integration-badge.warn {
+  border-color: var(--color-warning, var(--color-error));
+  color: var(--color-warning, var(--color-error));
+}
+.integration-badge.muted {
+  opacity: 0.6;
+}
+.integration-empty {
+  padding: 18px 12px;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+.integration-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.integration-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.integration-code-input {
+  width: 110px;
+  letter-spacing: 4px;
+  text-align: center;
+}
+.integration-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.integration-timeline-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+.integration-timeline-time {
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+.integration-drivers-placeholder {
+  padding: 12px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  border: 1px dashed var(--color-border);
+  border-radius: 8px;
+}
+/* 移动端：双栏折叠为单列（左栏列表在上、详情在下） */
+@media (max-width: 720px) {
+  .integration-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .integration-list {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+  .integration-list-item {
+    min-width: 200px;
+  }
+}
+
 /* ── 设置页卡片内容边距 ── */
 /* 与 .set-panel 的 20px 24px 对齐；组合 .panel 使用（外观/服务/浏览器/技能审查），
    单独定义而不并入 .panel——.panel 还服务对话工具卡与 onboarding，改它会波及非设置面 */

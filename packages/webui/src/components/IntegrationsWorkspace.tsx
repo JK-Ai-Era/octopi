@@ -1,31 +1,52 @@
 /**
- * 「集成」页（arch/integrations-ux.md）：按渠道实例分组的通知端点管理。
+ * 「集成」页（arch/integrations-ux.md §2）：Master-Detail 布局。
  *
- * 渠道实例（channels[] / 邮箱账号）是用户心智单位；每个实例挂「通知端点」
- * （出站「往哪发」，配对码授权 + 启停 + 限速）。驱动区（入站）随连接中心
- * （arch/connections.md）P2/P3 接入。写路径走认证闸（匿名 503，A2 口径），
- * 编辑走 hash 乐观锁；配对码只回填、绝不在此展示（明文码只随渠道消息送达目标）。
+ * 渠道实例（channels[] / 邮箱账号）是用户心智单位——左栏实例列表（稳定/少量），
+ * 右栏是选中实例的「用法」：通知端点（出站「往哪发」，配对码授权）+ 驱动占位
+ * （入站，随连接中心 P2/P3）。表单一律模态化，不内联展开（列表长度稳定）。
+ *
+ * 写路径走认证闸（匿名 503，A2 口径），编辑走 hash 乐观锁；配对码只回填、
+ * 绝不在此展示（明文码只随渠道消息送达目标）。发送记录从 audit/notifications.jsonl
+ * 投只读时间线（运行视图，不承载配置）。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   OctopiClient,
   type ChannelInstanceSummaryDto,
   type EndpointInputDto,
   type EndpointSummaryDto,
+  type NotificationAuditRecordDto,
 } from '@octopi-agent/gateway/web/sdk/client';
 import { resolveDefaultBase } from '../gateway-base';
 import { getConsoleKey, getRegistryToken } from '../console-key';
 import { useT } from '../i18n/react';
 
-interface ChannelRow {
-  name: string;
-  state?: string;
-  detail?: string;
-}
+/** 发送记录条目（audit/notifications.jsonl 投影；read-only）——别名 SDK DTO 防漂移 */
+type DeliveryLogEntry = NotificationAuditRecordDto;
 
-type PairingForm = Record<string, string>;
-type EditForm = Record<string, EndpointInputDto>;
+type InstanceFilter = 'all' | 'email' | 'im' | 'other';
+
+/** 审计事件类型 → 本地化标签；未知类型原样显示（诚实回退，不硬造） */
+function auditTypeLabel(type: string, t: ReturnType<typeof useT>): string {
+  switch (type) {
+    case 'pairing_issued':
+      return t('integrations.timeline.issued');
+    case 'pairing_verified':
+      return t('integrations.timeline.verified');
+    case 'send_denied_rate_limit':
+    case 'send_denied_pairing':
+    case 'pairing_issue_refused':
+    case 'update_refused':
+      return t('integrations.timeline.denied');
+    case 'pairing_code_mismatch':
+    case 'pairing_send_failed':
+    case 'pairing_expired':
+      return t('integrations.timeline.failed');
+    default:
+      return type;
+  }
+}
 
 export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void }) {
   const t = useT();
@@ -40,20 +61,18 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
   );
 
   const [endpoints, setEndpoints] = useState<EndpointSummaryDto[]>([]);
-  const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loadErrors, setLoadErrors] = useState<Array<{ path: string; error: string }>>([]);
-  const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState<EndpointInputDto>({
-    name: '',
-    channel: '',
-    target: '',
-    template: 'brief',
-  });
-  const [pairingCodes, setPairingCodes] = useState<PairingForm>({});
   const [instances, setInstances] = useState<ChannelInstanceSummaryDto[]>([]);
   const [instancesHash, setInstancesHash] = useState('');
+  const [flash, setFlash] = useState<string | null>(null);
+
+  // ── Master-Detail：选中实例 + 筛选 ──
+  const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [filter, setFilter] = useState<InstanceFilter>('all');
+
+  // ── 模态状态（新建实例 / 新建·编辑端点 / 配对）──
   const [showInstanceForm, setShowInstanceForm] = useState(false);
   const [instanceDraft, setInstanceDraft] = useState({
     plugin: 'email',
@@ -65,27 +84,53 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     smtpSecure: false,
     password: '',
   });
+  const [endpointModal, setEndpointModal] = useState<
+    | null
+    | { mode: 'create'; channel: string }
+    | { mode: 'edit'; endpoint: EndpointSummaryDto }
+  >(null);
+  const [draft, setDraft] = useState<EndpointInputDto>({
+    name: '',
+    channel: '',
+    target: '',
+    template: 'brief',
+  });
+  const [pairingModal, setPairingModal] = useState<EndpointSummaryDto | null>(null);
+  const [pairingCode, setPairingCode] = useState('');
   const [checkResults, setCheckResults] = useState<Record<string, string>>({});
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState<EditForm>({});
-  const [flash, setFlash] = useState<string | null>(null);
-  const formRef = useRef<HTMLDivElement | null>(null);
+
+  // ── 发送记录（audit/notifications.jsonl 只读时间线）──
+  const [deliveryLog, setDeliveryLog] = useState<DeliveryLogEntry[] | null>(null);
+  const [logLoading, setLogLoading] = useState(false);
+  const [logError, setLogError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       setError(null);
-      const [list, channelsView, instanceView] = await Promise.all([
+      // 两个源独立取数：单个失败不牵连另一个（fail-loud 到各自错误位，不静默当空）
+      const [listResult, instanceResult] = await Promise.allSettled([
         client.listNotificationEndpoints(),
-        client.listJobChannels().catch(() => [] as ChannelRow[]),
-        client.listChannelInstances().catch(() => ({ channels: [], hash: '' })),
+        client.listChannelInstances(),
       ]);
-      setEndpoints(list.endpoints);
-      setLoadErrors(
-        (list as unknown as { errors?: Array<{ path: string; error: string }> }).errors ?? [],
-      );
-      setChannels(channelsView as ChannelRow[]);
-      setInstances(instanceView.channels);
-      setInstancesHash(instanceView.hash);
+      if (listResult.status === 'fulfilled') {
+        setEndpoints(listResult.value.endpoints);
+        setLoadErrors(listResult.value.errors);
+      } else {
+        setError(listResult.reason instanceof Error ? listResult.reason.message : String(listResult.reason));
+        setFlash(null); // 避免"成功"与错误并存互相矛盾（#27）
+      }
+      if (instanceResult.status === 'fulfilled') {
+        setInstances(instanceResult.value.channels);
+        setInstancesHash(instanceResult.value.hash);
+      } else {
+        // 加载失败不降级成"无实例"（#4）：显式报错，保留上一份实例数据（不丢乐观锁 hash）
+        setError(
+          instanceResult.reason instanceof Error
+            ? instanceResult.reason.message
+            : String(instanceResult.reason),
+        );
+        setFlash(null);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -107,12 +152,42 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     return map;
   }, [endpoints]);
 
-  const channelNames = useMemo(() => {
-    const names = new Set<string>();
-    for (const c of channels) names.add(c.name);
-    for (const ep of endpoints) names.add(ep.channel);
-    return [...names];
-  }, [channels, endpoints]);
+  const visibleInstances = useMemo(() => {
+    if (filter === 'all') return instances;
+    return instances.filter((i) => {
+      const p = (i.plugin || '').toLowerCase();
+      if (filter === 'email') return p.includes('email') || p.includes('smtp');
+      if (filter === 'im') return p.includes('feishu') || p.includes('weixin') || p.includes('slack');
+      return !(
+        p.includes('email') ||
+        p.includes('smtp') ||
+        p.includes('feishu') ||
+        p.includes('weixin') ||
+        p.includes('slack')
+      );
+    });
+  }, [instances, filter]);
+
+  // 选中态兜底：选中项在可见列表消失（删除/筛选）→ 回退第一个可见项；无可视实例则置空（#17）
+  useEffect(() => {
+    if (visibleInstances.length === 0) {
+      if (selectedName !== null) setSelectedName(null);
+      return;
+    }
+    if (!selectedName || !visibleInstances.some((i) => i.name === selectedName)) {
+      setSelectedName(visibleInstances[0].name);
+    }
+  }, [visibleInstances, selectedName]);
+
+  const overview = useMemo(() => {
+    let ok = 0;
+    let warn = 0;
+    for (const i of instances) {
+      if (i.state === 'running') ok += 1;
+      else warn += 1;
+    }
+    return { ok, warn };
+  }, [instances]);
 
   async function run(op: () => Promise<unknown>, okMessage?: string): Promise<void> {
     try {
@@ -125,36 +200,78 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     }
   }
 
-  const createEndpoint = () =>
+  // ── 发送记录加载（失败只在该区显式报，不污染主配置流）──
+  const loadDeliveryLog = useCallback(async () => {
+    setLogLoading(true);
+    setLogError(null);
+    try {
+      const rows = await client.listNotificationAuditLog();
+      setDeliveryLog(rows);
+    } catch (err) {
+      setLogError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLogLoading(false);
+    }
+  }, [client]);
+
+  // ── 端点：新建 / 编辑（经模态）──
+  const submitEndpoint = (form: EndpointInputDto, id?: string, hash?: string) =>
     run(async () => {
-      if (!draft.name.trim() || !draft.channel.trim() || !draft.target.trim()) {
+      if (!form.name.trim() || !form.channel.trim() || !form.target.trim()) {
         throw new Error(t('integrations.form.required'));
       }
-      await client.createNotificationEndpoint({
-        ...draft,
-        name: draft.name.trim(),
-        target: draft.target.trim(),
-      });
-      setCreating(false);
-      setDraft({ name: '', channel: '', target: '', template: 'brief' });
+      const payload: EndpointInputDto = {
+        ...form,
+        name: form.name.trim(),
+        target: form.target.trim(),
+      };
+      if (id) {
+        await client.updateNotificationEndpoint(id, payload, hash);
+      } else {
+        await client.createNotificationEndpoint(payload);
+      }
+      setEndpointModal(null);
     });
 
   // ── 渠道实例管理（arch/integrations-ux.md）：email 向导首发；feishu/weixin 后置手动 ──
+  const resetInstanceDraft = () =>
+    setInstanceDraft({
+      plugin: 'email',
+      name: '',
+      address: '',
+      smtpUser: '',
+      smtpHost: '',
+      smtpPort: '587',
+      smtpSecure: false,
+      password: '',
+    });
+
+  // 关闭实例模态即清草稿（#20）：取消后重开不回显上次的密码/表单值
+  const closeInstanceModal = () => {
+    resetInstanceDraft();
+    setShowInstanceForm(false);
+  };
+
   const createInstance = () =>
     run(async () => {
       const d = instanceDraft;
       if (!d.name.trim() || !d.address.trim() || !d.smtpHost.trim()) {
         throw new Error(t('integrations.form.required'));
       }
+      // 端口必须是 1–65535 的整数（#19：非法输入 fail-loud，不静默改写 587）
+      const port = Number(d.smtpPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error(t('integrations.instance.form.portInvalid'));
+      }
       await client.createChannelInstance({
-        plugin: 'email',
+        plugin: d.plugin,
         name: d.name.trim(),
         options: {
           address: d.address.trim(),
           ...(d.smtpUser.trim() ? { smtpUser: d.smtpUser.trim() } : {}),
           smtp: {
             host: d.smtpHost.trim(),
-            port: Number(d.smtpPort) || 587,
+            port,
             secure: d.smtpSecure,
           },
         },
@@ -162,16 +279,7 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
         expectedHash: instancesHash || undefined,
       });
       setShowInstanceForm(false);
-      setInstanceDraft({
-        plugin: 'email',
-        name: '',
-        address: '',
-        smtpUser: '',
-        smtpHost: '',
-        smtpPort: '587',
-        smtpSecure: false,
-        password: '',
-      });
+      resetInstanceDraft();
       setFlash(t('integrations.instance.restartRequired'));
     });
 
@@ -217,29 +325,40 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     return t('integrations.state.unpaired');
   };
 
+  const stateClass = (ep: EndpointSummaryDto): string => {
+    if (ep.enabled && ep.pairing.state === 'paired') return 'integration-badge ok';
+    if (!ep.enabled) return 'integration-badge muted';
+    return 'integration-badge warn';
+  };
+
+  const selected = instances.find((i) => i.name === selectedName) ?? null;
+  const selectedEndpoints = selectedName ? (grouped.get(selectedName) ?? []) : [];
+
   return (
-    <div className="workspace jobs-workspace">
-      <div className="jobs-header">
+    <div className="workspace integration-workspace">
+      {/* ── 页头：标题 + 动作收口右上 ── */}
+      <div className="integration-head">
         <div>
           <h2>{t('integrations.title')}</h2>
-          <p className="jobs-hint">{t('integrations.subtitle')}</p>
+          <p className="integration-item-sub">{t('integrations.subtitle')}</p>
         </div>
-        <div className="jobs-actions">
+        <div className="integration-head-actions">
           {onOpenJobs && (
             <button type="button" className="btn-ghost" onClick={onOpenJobs}>
               {t('app.navJobs')}
             </button>
           )}
-          <button type="button" className="btn-primary" onClick={() => setCreating((v) => !v)}>
-            {t('integrations.newEndpoint')}
+          <button type="button" className="btn-primary" onClick={() => setShowInstanceForm(true)}>
+            {t('integrations.instance.new')}
           </button>
         </div>
       </div>
 
-      {flash && <div className="jobs-hint">{flash}</div>}
-      {error && <div className="jobs-error">{error}</div>}
+      {/* ── 错误/flash 收敛页头下方单条 ── */}
+      {flash && <div className="integration-badge ok">{flash}</div>}
+      {error && <div className="dialog-note">{error}</div>}
       {loadErrors.length > 0 && (
-        <div className="jobs-error">
+        <div className="dialog-note">
           {loadErrors.map((e) => (
             <div key={e.path}>
               {e.path}: {e.error}
@@ -248,310 +367,173 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
         </div>
       )}
 
-      {/* ── 渠道实例：出站/入站渠道的配置与管理（本页第一公民）── */}
-      <div className="jobs-list">
-        <h3>{t('integrations.channelsTitle')}</h3>
-        <div className="jobs-actions">
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setShowInstanceForm((v) => !v)}
-          >
-            {t('integrations.instance.new')}
-          </button>
-        </div>
-        {showInstanceForm && (
-          <div className="jobs-form-panel">
-            <label>
-              {t('integrations.instance.form.plugin')}
-              <select
-                value={instanceDraft.plugin}
-                onChange={(e) => setInstanceDraft({ ...instanceDraft, plugin: e.target.value })}
-              >
-                <option value="email">{t('integrations.instance.form.pluginEmail')}</option>
-                <option value="feishu" disabled>
-                  {t('integrations.instance.form.pluginManual')}
-                </option>
-                <option value="weixin" disabled>
-                  {t('integrations.instance.form.pluginManual')}
-                </option>
-              </select>
-            </label>
-            <label>
-              {t('integrations.instance.form.name')}
-              <input
-                value={instanceDraft.name}
-                placeholder="email-work"
-                onChange={(e) => setInstanceDraft({ ...instanceDraft, name: e.target.value })}
-              />
-            </label>
-            <label>
-              {t('integrations.instance.form.address')}
-              <input
-                value={instanceDraft.address}
-                placeholder="me@corp.com"
-                onChange={(e) => setInstanceDraft({ ...instanceDraft, address: e.target.value })}
-              />
-            </label>
-            <label>
-              {t('integrations.instance.form.smtpUser')}
-              <input
-                value={instanceDraft.smtpUser}
-                onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpUser: e.target.value })}
-              />
-            </label>
-            <label>
-              {t('integrations.instance.form.smtpHost')}
-              <input
-                value={instanceDraft.smtpHost}
-                placeholder="smtp.corp.com"
-                onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpHost: e.target.value })}
-              />
-            </label>
-            <label>
-              {t('integrations.instance.form.smtpPort')}
-              <input
-                value={instanceDraft.smtpPort}
-                onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpPort: e.target.value })}
-              />
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={instanceDraft.smtpSecure}
-                onChange={(e) =>
-                  setInstanceDraft({ ...instanceDraft, smtpSecure: e.target.checked })
-                }
-              />
-              {t('integrations.instance.form.smtpSecure')}
-            </label>
-            <label>
-              {t('integrations.instance.form.password')}
-              <input
-                type="password"
-                value={instanceDraft.password}
-                onChange={(e) => setInstanceDraft({ ...instanceDraft, password: e.target.value })}
-              />
-            </label>
-            <p className="jobs-hint">{t('integrations.instance.secretHint')}</p>
-            <div className="jobs-actions">
-              <button type="button" className="btn-primary" onClick={() => void createInstance()}>
-                {t('integrations.form.save')}
-              </button>
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => setShowInstanceForm(false)}
-              >
-                {t('integrations.form.cancel')}
-              </button>
-            </div>
-          </div>
+      {/* ── 健康总览 + 筛选 ── */}
+      <div className="integration-overview">
+        {instances.length === 0 ? (
+          <span>{t('integrations.overview.none')}</span>
+        ) : (
+          <>
+            <span className="integration-badge ok">
+              {t('integrations.overview.ok', { n: String(overview.ok) })}
+            </span>
+            {overview.warn > 0 && (
+              <span className="integration-badge warn">
+                {t('integrations.overview.warn', { n: String(overview.warn) })}
+              </span>
+            )}
+          </>
         )}
-        {instances.map((inst) => (
-          <div key={inst.name} className="jobs-row">
-            <div className="jobs-row-main">
-              <strong>{inst.name}</strong>
-              <span className="jobs-hint">{inst.plugin}</span>
-              <span className={inst.state === 'running' ? 'jobs-status-ok' : 'jobs-hint'}>
-                {inst.state === 'running'
-                  ? t('integrations.instance.stateRunning')
-                  : t('integrations.instance.stateInactive')}
-              </span>
-              <span className="jobs-hint">
-                {inst.secret.set
-                  ? t('integrations.instance.secretSet')
-                  : t('integrations.instance.secretUnset')}
-              </span>
-              {checkResults[inst.name] && (
-                <span className="jobs-hint">{checkResults[inst.name]}</span>
-              )}
-            </div>
-            <div className="jobs-actions">
-              <button
-                type="button"
-                className="btn-secondary small"
-                onClick={() => void checkInstance(inst.name)}
-              >
-                {t('integrations.instance.check')}
-              </button>
-              <button
-                type="button"
-                className="btn-ghost small"
-                onClick={() => void deleteInstance(inst.name)}
-              >
-                {t('integrations.instance.delete')}
-              </button>
-            </div>
-          </div>
-        ))}
+        <div className="integration-filters">
+          {(['all', 'email', 'im', 'other'] as const).map((f) => (
+            <button
+              key={f}
+              type="button"
+              className={filter === f ? 'btn-tab btn-tab-active' : 'btn-ghost'}
+              onClick={() => setFilter(f)}
+            >
+              {t(`integrations.filter.${f}` as never)}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {creating && (
-        <div className="jobs-form-panel" ref={formRef}>
-          <label>
-            {t('integrations.form.name')}
-            <input
-              value={draft.name}
-              placeholder={t('integrations.form.namePlaceholder')}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-            />
-          </label>
-          <label>
-            {t('integrations.form.channel')}
-            <select
-              value={draft.channel}
-              onChange={(e) => setDraft({ ...draft, channel: e.target.value })}
-            >
-              <option value="">—</option>
-              {channelNames.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {t('integrations.form.target')}
-            <input
-              value={draft.target}
-              onChange={(e) => setDraft({ ...draft, target: e.target.value })}
-            />
-          </label>
-          <label>
-            {t('integrations.form.template')}
-            <select
-              value={draft.template ?? 'brief'}
-              onChange={(e) =>
-                setDraft({ ...draft, template: e.target.value as 'brief' | 'full' })
-              }
-            >
-              <option value="brief">{t('integrations.form.templateBrief')}</option>
-              <option value="full">{t('integrations.form.templateFull')}</option>
-            </select>
-          </label>
-          <div className="jobs-actions">
-            <button type="button" className="btn-primary" onClick={() => void createEndpoint()}>
-              {t('integrations.form.save')}
-            </button>
-            <button type="button" className="btn-ghost" onClick={() => setCreating(false)}>
-              {t('integrations.form.cancel')}
+      {loading ? (
+        <p className="integration-item-sub">…</p>
+      ) : instances.length === 0 ? (
+        /* ── 空态引导卡 ── */
+        <div className="integration-section">
+          <p>{t('integrations.empty')}</p>
+          <p className="integration-item-sub">{t('integrations.emptyHint')}</p>
+          <div>
+            <button type="button" className="btn-primary" onClick={() => setShowInstanceForm(true)}>
+              {t('integrations.instance.new')}
             </button>
           </div>
         </div>
-      )}
-
-      {loading ? (
-        <p className="jobs-hint">…</p>
       ) : (
-        <div className="jobs-list">
-          <h3>{t('integrations.endpointsTitle')}</h3>
-          {/* 渠道实例是本页第一公民（出站/入站渠道管理）：分组无条件渲染，
-              不因"暂无端点/表单未开"而消失——端点只是渠道下的出站目标 */}
-          {endpoints.length === 0 && !creating && (
-            <div className="jobs-empty">
-              <p>{t('integrations.empty')}</p>
-              <p className="jobs-hint">{t('integrations.emptyHint')}</p>
-            </div>
-          )}
-          {channelNames.map((channelName) => {
-            const rows = grouped.get(channelName) ?? [];
-            const channel = channels.find((c) => c.name === channelName);
-            return (
-              <section key={channelName} className="jobs-card">
-                <header className="jobs-card-header">
-                  <strong>{channelName}</strong>
-                  {channel?.state && (
-                    <span className="jobs-hint">
-                      {channel.state}
-                      {channel.detail ? ` · ${channel.detail}` : ''}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-ghost small"
-                    onClick={() => {
-                      setDraft({ ...draft, channel: channelName });
-                      setCreating(true);
-                      // 点击必有可见反应：flash 说明带入了哪个实例 + 滚到表单（"没反应"修复）
-                      setFlash(t('integrations.channel.addTargetFlash', { channel: channelName }));
-                      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                    }}
-                  >
-                    {t('integrations.channel.addTarget')}
-                  </button>
-                </header>
-                {rows.length === 0 ? (
-                  <p className="jobs-hint">{t('integrations.channel.noEndpoints')}</p>
-                ) : (
-                  rows.map((ep) => {
-                    const editing = editingId === ep.id;
-                    const form = editForm[ep.id];
-                    return (
-                      <div key={ep.id} className="jobs-row">
-                        <div className="jobs-row-main">
+        /* ── Master-Detail 双栏：左=实例，右=选中实例的用法 ── */
+        <div className="integration-split">
+          <div className="integration-list">
+            {visibleInstances.map((inst) => (
+              <button
+                key={inst.name}
+                type="button"
+                className={
+                  inst.name === selectedName
+                    ? 'integration-list-item selected'
+                    : 'integration-list-item'
+                }
+                onClick={() => setSelectedName(inst.name)}
+              >
+                <span className="integration-item-name">
+                  <span aria-hidden>{inst.plugin === 'email' ? '📧' : '🤖'}</span>
+                  {inst.name}
+                </span>
+                <span className="integration-item-sub">
+                  {inst.state === 'running'
+                    ? t('integrations.statusDot.running')
+                    : t('integrations.statusDot.inactive')}
+                  {' · '}
+                  {inst.secret.set
+                    ? t('integrations.instance.secretSet')
+                    : t('integrations.instance.secretUnset')}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="integration-detail">
+            {!selected ? (
+              <div className="integration-detail">
+                <p className="integration-item-sub">{t('integrations.detail.empty')}</p>
+              </div>
+            ) : (
+              <>
+                {/* ── 实例详情头：身份 + 体检/删除 ── */}
+                <div className="integration-detail-head">
+                  <div>
+                    <h3>
+                      <span aria-hidden>{selected.plugin === 'email' ? '📧' : '🤖'}</span>{' '}
+                      {selected.name}
+                    </h3>
+                    <p className="integration-item-sub">
+                      {selected.plugin} ·{' '}
+                      {selected.state === 'running'
+                        ? t('integrations.instance.stateRunning')
+                        : t('integrations.instance.stateInactive')}
+                    </p>
+                    {checkResults[selected.name] && (
+                      <p className="integration-item-sub">{checkResults[selected.name]}</p>
+                    )}
+                  </div>
+                  <div className="integration-row-actions">
+                    <button
+                      type="button"
+                      className="btn-secondary small"
+                      onClick={() => void checkInstance(selected.name)}
+                    >
+                      {t('integrations.instance.check')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost small"
+                      onClick={() => void deleteInstance(selected.name)}
+                    >
+                      {t('integrations.instance.delete')}
+                    </button>
+                  </div>
+                </div>
+
+                {/* ── 通知端点（出站）── */}
+                <section className="integration-section">
+                  <div className="integration-section-head">
+                    <strong>{t('integrations.endpointsSection')}</strong>
+                    <button
+                      type="button"
+                      className="btn-secondary small"
+                      onClick={() => {
+                        setDraft({
+                          name: '',
+                          channel: selected.name,
+                          target: '',
+                          template: 'brief',
+                        });
+                        setEndpointModal({ mode: 'create', channel: selected.name });
+                      }}
+                    >
+                      {t('integrations.addEndpoint')}
+                    </button>
+                  </div>
+                  {selectedEndpoints.length === 0 ? (
+                    <p className="integration-item-sub">{t('integrations.endpointsEmpty')}</p>
+                  ) : (
+                    selectedEndpoints.map((ep) => (
+                      <div key={ep.id} className="integration-row">
+                        <div className="integration-row-main">
                           <strong>{ep.name}</strong>
-                          <span className="jobs-hint">→ {ep.target}</span>
-                          <span
-                            className={
-                              ep.enabled && ep.pairing.state === 'paired'
-                                ? 'jobs-status-ok'
-                                : 'jobs-hint'
-                            }
-                          >
-                            {stateLabel(ep)}
-                          </span>
-                          <span className="jobs-hint">
+                          <span className="integration-item-sub">→ {ep.target}</span>
+                          <span className={stateClass(ep)}>{stateLabel(ep)}</span>
+                          <span className="integration-item-sub">
                             {t('integrations.usage', {
                               day: String(ep.usage.dayCount),
                               hour: String(ep.usage.hourCount),
                             })}
                           </span>
                         </div>
-                        <div className="jobs-actions">
+                        <div className="integration-row-actions">
                           {ep.pairing.state !== 'paired' && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn-secondary small"
-                                onClick={() =>
-                                  void run(() => client.requestNotificationEndpointPairing(ep.id))
-                                }
-                              >
-                                {ep.pairing.state === 'pending'
-                                  ? t('integrations.pairing.resend')
-                                  : t('integrations.pairing.send')}
-                              </button>
-                              <input
-                                className="jobs-code-input"
-                                inputMode="numeric"
-                                maxLength={6}
-                                value={pairingCodes[ep.id] ?? ''}
-                                placeholder={t('integrations.pairing.codePlaceholder')}
-                                onChange={(e) =>
-                                  setPairingCodes({
-                                    ...pairingCodes,
-                                    [ep.id]: e.target.value.replace(/\D/g, '').slice(0, 6),
-                                  })
-                                }
-                              />
-                              <button
-                                type="button"
-                                className="btn-primary small"
-                                disabled={(pairingCodes[ep.id] ?? '').trim().length !== 6}
-                                onClick={() =>
-                                  void run(async () => {
-                                    await client.verifyNotificationEndpointPairing(
-                                      ep.id,
-                                      (pairingCodes[ep.id] ?? '').trim(),
-                                    );
-                                    setPairingCodes({ ...pairingCodes, [ep.id]: '' });
-                                  })
-                                }
-                              >
-                                {t('integrations.pairing.verify')}
-                              </button>
-                            </>
+                            <button
+                              type="button"
+                              className="btn-secondary small"
+                              onClick={() => {
+                                setPairingCode('');
+                                setPairingModal(ep);
+                              }}
+                            >
+                              {ep.pairing.state === 'pending'
+                                ? t('integrations.pairing.resend')
+                                : t('integrations.pairing.send')}
+                            </button>
                           )}
                           <button
                             type="button"
@@ -586,17 +568,14 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                             type="button"
                             className="btn-ghost small"
                             onClick={() => {
-                              setEditingId(editing ? null : ep.id);
-                              setEditForm({
-                                ...editForm,
-                                [ep.id]: {
-                                  name: ep.name,
-                                  channel: ep.channel,
-                                  target: ep.target,
-                                  template: ep.template,
-                                  rateLimit: ep.rateLimit ?? undefined,
-                                },
+                              setDraft({
+                                name: ep.name,
+                                channel: ep.channel,
+                                target: ep.target,
+                                template: ep.template,
+                                rateLimit: ep.rateLimit ?? undefined,
                               });
+                              setEndpointModal({ mode: 'edit', endpoint: ep });
                             }}
                           >
                             {t('integrations.actions.edit')}
@@ -617,99 +596,339 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                             {t('integrations.actions.delete')}
                           </button>
                         </div>
-                        {editing && form && (
-                          <div className="jobs-form-panel">
-                            <label>
-                              {t('integrations.form.name')}
-                              <input
-                                value={form.name}
-                                onChange={(e) =>
-                                  setEditForm({ ...editForm, [ep.id]: { ...form, name: e.target.value } })
-                                }
-                              />
-                            </label>
-                            <label>
-                              {t('integrations.form.target')}
-                              <input
-                                value={form.target}
-                                onChange={(e) =>
-                                  setEditForm({ ...editForm, [ep.id]: { ...form, target: e.target.value } })
-                                }
-                              />
-                            </label>
-                            <label>
-                              {t('integrations.form.perHour')}
-                              <input
-                                type="number"
-                                value={form.rateLimit?.perHour ?? ''}
-                                placeholder={t('integrations.form.unlimited')}
-                                onChange={(e) =>
-                                  setEditForm({
-                                    ...editForm,
-                                    [ep.id]: {
-                                      ...form,
-                                      rateLimit: {
-                                        ...form.rateLimit,
-                                        perHour: e.target.value ? Number(e.target.value) : undefined,
-                                      },
-                                    },
-                                  })
-                                }
-                              />
-                            </label>
-                            <label>
-                              {t('integrations.form.perDay')}
-                              <input
-                                type="number"
-                                value={form.rateLimit?.perDay ?? ''}
-                                placeholder={t('integrations.form.unlimited')}
-                                onChange={(e) =>
-                                  setEditForm({
-                                    ...editForm,
-                                    [ep.id]: {
-                                      ...form,
-                                      rateLimit: {
-                                        ...form.rateLimit,
-                                        perDay: e.target.value ? Number(e.target.value) : undefined,
-                                      },
-                                    },
-                                  })
-                                }
-                              />
-                            </label>
-                            <div className="jobs-actions">
-                              <button
-                                type="button"
-                                className="btn-primary small"
-                                onClick={() =>
-                                  void run(async () => {
-                                    await client.updateNotificationEndpoint(ep.id, form, ep.hash);
-                                    setEditingId(null);
-                                  })
-                                }
-                              >
-                                {t('integrations.form.save')}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn-ghost small"
-                                onClick={() => setEditingId(null)}
-                              >
-                                {t('integrations.form.cancel')}
-                              </button>
-                            </div>
-                            {ep.pairing.state !== 'paired' && (
-                              <p className="jobs-hint">{t('integrations.pairing.hint')}</p>
-                            )}
-                          </div>
-                        )}
                       </div>
-                    );
-                  })
+                    ))
+                  )}
+                </section>
+
+                {/* ── 驱动（入站）：P2/P3 占位 ── */}
+                <section className="integration-section">
+                  <div className="integration-section-head">
+                    <strong>{t('integrations.driversSection')}</strong>
+                  </div>
+                  <div className="integration-drivers-placeholder">
+                    {t('integrations.driversPlaceholder')}
+                  </div>
+                </section>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── 发送记录（audit/notifications.jsonl 只读时间线，运行视图）── */}
+      <section className="integration-section">
+        <div className="integration-section-head">
+          <strong>{t('integrations.timelineSection')}</strong>
+          <button
+            type="button"
+            className="btn-ghost small"
+            disabled={logLoading}
+            onClick={() => void loadDeliveryLog()}
+          >
+            {t('integrations.timeline.load')}
+          </button>
+        </div>
+        {logError && <div className="dialog-note">{logError}</div>}
+        {deliveryLog === null ? (
+          <p className="integration-item-sub">{t('integrations.timeline.idle')}</p>
+        ) : deliveryLog.length === 0 ? (
+          <p className="integration-item-sub">{t('integrations.timeline.empty')}</p>
+        ) : (
+          <div className="integration-timeline">
+            {deliveryLog.map((e, idx) => (
+              <div key={`${e.ts}-${idx}`} className="integration-timeline-row">
+                <span className="integration-timeline-time">
+                  {new Date(e.ts).toLocaleString()}
+                </span>
+                <span>{auditTypeLabel(e.type, t)}</span>
+                <span className="integration-item-sub">{e.endpointId}</span>
+                {e.detail && Object.keys(e.detail).length > 0 && (
+                  <span className="integration-item-sub">
+                    {Object.entries(e.detail)
+                      .map(([k, v]) => `${k}=${String(v)}`)
+                      .join(' · ')}
+                  </span>
                 )}
-              </section>
-            );
-          })}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* ── 模态：新建渠道实例 ── */}
+      {showInstanceForm && (
+        <div className="dialog-backdrop" onClick={closeInstanceModal}>
+          <div
+            className="dialog-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('integrations.dialog.instanceTitle')}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dialog-title">{t('integrations.dialog.instanceTitle')}</div>
+            <div className="dialog-body integration-form">
+              {error && <div className="dialog-note">{error}</div>}
+              <label>
+                {t('integrations.instance.form.plugin')}
+                <select
+                  value={instanceDraft.plugin}
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, plugin: e.target.value })}
+                >
+                  <option value="email">{t('integrations.instance.form.pluginEmail')}</option>
+                  <option value="feishu" disabled>
+                    {t('integrations.instance.form.pluginManual')}
+                  </option>
+                  <option value="weixin" disabled>
+                    {t('integrations.instance.form.pluginManual')}
+                  </option>
+                </select>
+              </label>
+              <label>
+                {t('integrations.instance.form.name')}
+                <input
+                  value={instanceDraft.name}
+                  placeholder="email-work"
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, name: e.target.value })}
+                />
+              </label>
+              <label>
+                {t('integrations.instance.form.address')}
+                <input
+                  value={instanceDraft.address}
+                  placeholder="me@corp.com"
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, address: e.target.value })}
+                />
+              </label>
+              <label>
+                {t('integrations.instance.form.smtpUser')}
+                <input
+                  value={instanceDraft.smtpUser}
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpUser: e.target.value })}
+                />
+              </label>
+              <label>
+                {t('integrations.instance.form.smtpHost')}
+                <input
+                  value={instanceDraft.smtpHost}
+                  placeholder="smtp.corp.com"
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpHost: e.target.value })}
+                />
+              </label>
+              <label>
+                {t('integrations.instance.form.smtpPort')}
+                <input
+                  value={instanceDraft.smtpPort}
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, smtpPort: e.target.value })}
+                />
+              </label>
+              <label>
+                <span>
+                  <input
+                    type="checkbox"
+                    checked={instanceDraft.smtpSecure}
+                    onChange={(e) =>
+                      setInstanceDraft({ ...instanceDraft, smtpSecure: e.target.checked })
+                    }
+                  />{' '}
+                  {t('integrations.instance.form.smtpSecure')}
+                </span>
+              </label>
+              <label>
+                {t('integrations.instance.form.password')}
+                <input
+                  type="password"
+                  value={instanceDraft.password}
+                  onChange={(e) => setInstanceDraft({ ...instanceDraft, password: e.target.value })}
+                />
+              </label>
+              <p className="integration-item-sub">{t('integrations.instance.secretHint')}</p>
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="btn-ghost" onClick={closeInstanceModal}>
+                {t('integrations.form.cancel')}
+              </button>
+              <button type="button" className="btn-primary" onClick={() => void createInstance()}>
+                {t('integrations.form.save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 模态：新建 / 编辑端点 ── */}
+      {endpointModal && (
+        <div className="dialog-backdrop" onClick={() => setEndpointModal(null)}>
+          <div
+            className="dialog-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('integrations.dialog.endpointTitle')}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dialog-title">{t('integrations.dialog.endpointTitle')}</div>
+            <div className="dialog-body integration-form">
+              {error && <div className="dialog-note">{error}</div>}
+              <label>
+                {t('integrations.form.name')}
+                <input
+                  value={draft.name}
+                  placeholder={t('integrations.form.namePlaceholder')}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                />
+              </label>
+              <label>
+                {t('integrations.form.target')}
+                <input
+                  value={draft.target}
+                  onChange={(e) => setDraft({ ...draft, target: e.target.value })}
+                />
+              </label>
+              <label>
+                {t('integrations.form.template')}
+                <select
+                  value={draft.template ?? 'brief'}
+                  onChange={(e) =>
+                    setDraft({ ...draft, template: e.target.value as 'brief' | 'full' })
+                  }
+                >
+                  <option value="brief">{t('integrations.form.templateBrief')}</option>
+                  <option value="full">{t('integrations.form.templateFull')}</option>
+                </select>
+              </label>
+              {endpointModal.mode === 'edit' && (
+                <>
+                  <label>
+                    {t('integrations.form.perHour')}
+                    <input
+                      type="number"
+                      value={draft.rateLimit?.perHour ?? ''}
+                      placeholder={t('integrations.form.unlimited')}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          rateLimit: {
+                            ...draft.rateLimit,
+                            perHour: e.target.value ? Number(e.target.value) : undefined,
+                          },
+                        })
+                      }
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.form.perDay')}
+                    <input
+                      type="number"
+                      value={draft.rateLimit?.perDay ?? ''}
+                      placeholder={t('integrations.form.unlimited')}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          rateLimit: {
+                            ...draft.rateLimit,
+                            perDay: e.target.value ? Number(e.target.value) : undefined,
+                          },
+                        })
+                      }
+                    />
+                  </label>
+                </>
+              )}
+              {endpointModal.mode === 'edit' &&
+                endpointModal.endpoint.pairing.state !== 'paired' && (
+                  <p className="integration-item-sub">{t('integrations.pairing.hint')}</p>
+                )}
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="btn-ghost" onClick={() => setEndpointModal(null)}>
+                {t('integrations.form.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() =>
+                  void submitEndpoint(
+                    draft,
+                    endpointModal.mode === 'edit' ? endpointModal.endpoint.id : undefined,
+                    endpointModal.mode === 'edit' ? endpointModal.endpoint.hash : undefined,
+                  )
+                }
+              >
+                {t('integrations.form.save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 模态：配对（发码 + 回填 6 位码）── */}
+      {pairingModal && (
+        <div className="dialog-backdrop" onClick={() => setPairingModal(null)}>
+          <div
+            className="dialog-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('integrations.dialog.pairingTitle')}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dialog-title">{t('integrations.dialog.pairingTitle')}</div>
+            <div className="dialog-body integration-form">
+              {/* 模态内错误（#5）：配对失败原因须可见，否则误烧锁定次数 */}
+              {error && <div className="dialog-note">{error}</div>}
+              <p className="integration-item-sub">{t('integrations.pairing.hint')}</p>
+              <label>
+                {t('integrations.pairing.codePlaceholder')}
+                <input
+                  className="integration-code-input"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pairingCode}
+                  placeholder={t('integrations.pairing.codePlaceholder')}
+                  onChange={(e) => setPairingCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                />
+              </label>
+            </div>
+            <div className="dialog-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() =>
+                  void run(async () => {
+                    const res = await client.requestNotificationEndpointPairing(pairingModal.id);
+                    // 发码成功后同步模态快照（#16）：按钮/过期态随新状态走，不留在旧快照
+                    setPairingModal({
+                      ...pairingModal,
+                      pairing: { state: 'pending', expiresAt: res.expiresAt },
+                    });
+                  })
+                }
+              >
+                {pairingModal.pairing.state === 'pending'
+                  ? t('integrations.pairing.resend')
+                  : t('integrations.pairing.send')}
+              </button>
+              <button type="button" className="btn-ghost" onClick={() => setPairingModal(null)}>
+                {t('integrations.form.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={pairingCode.trim().length !== 6}
+                onClick={() =>
+                  void run(async () => {
+                    await client.verifyNotificationEndpointPairing(
+                      pairingModal.id,
+                      pairingCode.trim(),
+                    );
+                    setPairingModal(null);
+                    setPairingCode('');
+                  })
+                }
+              >
+                {t('integrations.pairing.verify')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

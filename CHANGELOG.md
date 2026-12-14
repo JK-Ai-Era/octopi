@@ -6,6 +6,42 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.1 (2026-12-14)
+
+### Changed
+
+- **集成页布局重设计（Master-Detail）**：从平铺长滚动流改为左=渠道实例列表（健康总览 + 类型筛选）
+  /右=选中实例的端点与驱动占位（arch/integrations-ux.md §2 信息架构落地）。所有表单（新建实例/
+  端点/编辑/配对码）模态化，不再内联展开；空态引导卡指向新流程；≤720px 左栏折叠为横向滚动。
+  新增 `integration-*` CSS 骨架（此前误借 `jobs-*` 幽灵类导致裸 div 渲染，是"看着乱"的视觉主因）。
+
+### Added
+
+- **发送记录时间线**：集成页新增只读「发送记录」区，从 `audit/notifications.jsonl` 读回
+  （`readNotificationAudit` 与 append 同文件单源；detail 白名单：变更字段名/reason/计数等
+  非码键，`code/codeHash/codeSalt` 与嵌套对象绝不透出）。新路由 `GET /notifications/audit`
+  （未认证 503——审计运营信息按 A2 host 认证面口径不给匿名）+ SDK `listNotificationAuditLog`。
+  已知 give-up：坏行跳过在时间线不可见（JSONL 无轮转，见 arch §3.1/§8）。
+
+### Fixed
+
+- 读回安全面加固（独立 review del-0421ec40，27 条全处置）：审计读回 limit 钳位（负数/0 不再
+  绕过上限反取全量）、lstat 先行识破悬空符号链接、JSON null/数字行不再炸整条时间线、错误串
+  不含服务器路径。
+- SDK `listNotificationEndpoints` 透传 `errors`（损坏端点文件的 fail-loud 错误此前被吞，UI
+  永远显示不到）。
+- 渠道实例加载失败不再静默降级成"无实例"（保留上一份数据与乐观锁 hash，显式报错）；端点/
+  实例/配对三个模态内部显示错误（配对失败原因此前藏在遮罩后，用户看不到会误烧锁定次数）。
+- 向导端口非法输入 fail-loud（不再静默改写 587）；提交用表单选中的 plugin；取消建号清空草稿
+  （密码不残留）；筛选切换后选中态与右栏一致；发码后配对弹窗同步新状态；空态文案改实例语义。
+
+### Tests
+
+- 新增 `tests/notification-audit-readback.test.ts`（6 红线钉：limit 钳位/detail 白名单/坏行
+  跳过/非常规文件拒绝且无路径/悬空链接/缺文件）+ `tests/gateway-notification-endpoints.test.ts`
+  追加 3 钉（未认证 503/认证后 200 且钳位/故障 500 无路径）。集成页测试重写对齐 Master-Detail
+  + 模态交互（6 用例，行为红线保持：凭证落地、配对 6 位闸、删除确认、乐观锁 hash）。
+
 ## v0.147.0 (2026-12-14)
 
 ### feat(integrations): channel-instance management (configure email accounts in the UI)

@@ -5,9 +5,16 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { Readable } from 'node:stream';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
+import {
+  appendNotificationAudit,
+  notificationAuditPath,
+} from '@octopi-agent/gateway/gateway/notification-audit.js';
 import { projectEndpointSummary } from '@octopi-agent/gateway/gateway/endpoint-summary.js';
 import type { EndpointFileRecord } from '@octopi-agent/engine/harness/activation/notifications/registry.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
@@ -203,5 +210,54 @@ describe('通知端点管理面（§3.2）', () => {
     expect(
       (await call(router, 'POST', '/api/v1/notifications/endpoints/endpoint-a/test')).status,
     ).toBe(500);
+  });
+});
+
+describe('GET /notifications/audit（发送记录只读面，review #1/#2/#26）', () => {
+  it('未认证 503：审计运营信息不给匿名（A2 口径，对齐 /skills/review 先例）', async () => {
+    const router = routerFor(fakeGateway());
+    const res = await call(router, 'GET', '/api/v1/notifications/audit');
+    expect(res.status).toBe(503);
+    expect(JSON.stringify(res.body)).not.toContain('notifications.jsonl');
+  });
+
+  it('认证后 200 返回审计行；limit 负数被钳到 1（不绕上限全取）', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'octopi-audit-route-'));
+    const prev = process.env.OCTOPI_HOME;
+    process.env.OCTOPI_HOME = home;
+    try {
+      mkdirSync(join(home, 'audit'), { recursive: true });
+      const auditPath = notificationAuditPath(home);
+      appendNotificationAudit(auditPath, { type: 'pairing_issued', endpointId: 'e1' });
+      appendNotificationAudit(auditPath, { type: 'pairing_verified', endpointId: 'e1' });
+      const router = routerFor(fakeGateway(), { approverIdentity: 'user' });
+      const ok = await call(router, 'GET', '/api/v1/notifications/audit?limit=-5');
+      expect(ok.status).toBe(200);
+      const data = ok.body?.data as Array<{ type: string }>;
+      expect(data).toHaveLength(1);
+      expect(data[0].type).toBe('pairing_verified');
+    } finally {
+      if (prev === undefined) delete process.env.OCTOPI_HOME;
+      else process.env.OCTOPI_HOME = prev;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('读取故障 500 且错误串不含服务器路径（#26）', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'octopi-audit-route-'));
+    const prev = process.env.OCTOPI_HOME;
+    process.env.OCTOPI_HOME = home;
+    try {
+      // 审计路径落成目录 → 读取拒绝（非常规文件）
+      mkdirSync(notificationAuditPath(home), { recursive: true });
+      const router = routerFor(fakeGateway(), { approverIdentity: 'user' });
+      const res = await call(router, 'GET', '/api/v1/notifications/audit');
+      expect(res.status).toBe(500);
+      expect(JSON.stringify(res.body)).not.toContain(home);
+    } finally {
+      if (prev === undefined) delete process.env.OCTOPI_HOME;
+      else process.env.OCTOPI_HOME = prev;
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

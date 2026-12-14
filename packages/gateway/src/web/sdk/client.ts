@@ -433,6 +433,14 @@ export interface JobDetailDto {
 /** 通知中心条目（执行记录 + 已读态；arch/jobs.md §4） */
 export type JobNotificationDto = JobRunDto & { read: boolean };
 
+/** 通知审计记录（发送/配对时间线；镜像 gateway notification-audit 投影，不含配对码材料） */
+export interface NotificationAuditRecordDto {
+  ts: number;
+  type: string;
+  endpointId: string;
+  detail?: Record<string, unknown>;
+}
+
 /** 会话日程（UI 投影） */
 export interface SessionScheduleView {
   id: string;
@@ -1877,6 +1885,16 @@ export class OctopiClient {
     return { channels: view.channels, hash: view.hash };
   }
 
+  /** 通知审计记录（发送/配对时间线只读投影；audit/notifications.jsonl 尾部，无配对码材料） */
+  async listNotificationAuditLog(limit = 200): Promise<NotificationAuditRecordDto[]> {
+    const data = await this.getJson(`/notifications/audit?limit=${encodeURIComponent(limit)}`);
+    const rows = data?.data;
+    if (!Array.isArray(rows)) {
+      throw new Error('notification_audit_invalid: malformed response from /notifications/audit');
+    }
+    return rows as NotificationAuditRecordDto[];
+  }
+
   /** 新建渠道实例（secret=明文→凭证库；写后 restartRequired） */
   async createChannelInstance(
     input: ChannelInstanceInputDto,
@@ -1918,14 +1936,20 @@ export class OctopiClient {
     return data?.data as { name: string; state: string; detail?: string };
   }
 
-  /** 端点列表（通知选择器 / 集成页数据源）；响应缺 data.endpoints 时 fail-loud（不静默当空） */
-  async listNotificationEndpoints(): Promise<{ endpoints: EndpointSummaryDto[] }> {
+  /** 端点列表（通知选择器 / 集成页数据源）；响应缺 data.endpoints 时 fail-loud（不静默当空）。
+   *  errors = 损坏端点文件的上浮错误（fail-loud，不静默消失）——透传给调用方展示。 */
+  async listNotificationEndpoints(): Promise<{
+    endpoints: EndpointSummaryDto[];
+    errors: Array<{ path: string; error: string }>;
+  }> {
     const data = await this.getJson('/notifications/endpoints');
-    const view = data?.data as { endpoints?: EndpointSummaryDto[]; errors?: unknown[] } | undefined;
+    const view = data?.data as
+      | { endpoints?: EndpointSummaryDto[]; errors?: Array<{ path: string; error: string }> }
+      | undefined;
     if (!view || !Array.isArray(view.endpoints)) {
       throw new Error('endpoint_list_invalid: malformed response from /notifications/endpoints');
     }
-    return { endpoints: view.endpoints };
+    return { endpoints: view.endpoints, errors: Array.isArray(view.errors) ? view.errors : [] };
   }
 
   /** 端点详情（含 hash 供乐观锁） */
