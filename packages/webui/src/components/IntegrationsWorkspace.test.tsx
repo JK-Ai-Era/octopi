@@ -57,7 +57,6 @@ function endpointFixture(over: Partial<EndpointSummaryDto> = {}): EndpointSummar
     name: '邮箱A',
     channel: 'email',
     target: 'me@corp.com',
-    template: 'brief',
     enabled: true,
     rateLimit: null,
     pairing: { state: 'paired', pairedAt: 1 },

@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.3 (2026-12-14)
+
+### Changed
+
+- **端点职责收敛：结果模板归任务侧**（大哥拍板：发送端点只管"发"，不该管"发什么"）。审计发现
+  端点注册表上的 `template`（brief/full）是个死字段——发送渲染只读 `jobs.notify.template`，
+  端点模板从不影响发送，却在端点表单里以「结果模板」误导用户。现从端点面整个移除
+  （types/registry/service 更新面白名单/EndpointSummaryDto/SDK 输入/WebUI 表单/i18n）；
+  内容控制留在定时任务表单的「结果模板」（brief=简报 / full=全文），该处一直是生效语义。
+  兼容：存量端点文件的 `template` 残留键被忽略（不炸、不复活），回归钉覆盖。
+
 ## v0.147.2 (2026-12-14)
 
 ### Fixed

@@ -137,7 +137,6 @@ export class EndpointService {
     name: string;
     channel: string;
     target: string;
-    template?: 'brief' | 'full';
     rateLimit?: { perHour?: number; perDay?: number };
     enabled?: boolean;
   }): EndpointFileRecord {
@@ -150,7 +149,7 @@ export class EndpointService {
    * 更新端点。改 channel/target = 作废重配（pairing 强制回 unpaired）。
    *
    * @param id - 端点 id
-   * @param changes - 可改字段（name/channel/target/template/rateLimit/enabled）
+   * @param changes - 可改字段（name/channel/target/rateLimit/enabled）
    * @param expectedHash - 乐观锁
    * @returns 更新后的记录
    * @throws {import('./types.js').EndpointConflictError} 并发修改（检测到的）
@@ -158,13 +157,13 @@ export class EndpointService {
   update(
     id: string,
     changes: Partial<
-      Pick<NotificationEndpoint, 'name' | 'channel' | 'target' | 'template' | 'rateLimit' | 'enabled'>
+      Pick<NotificationEndpoint, 'name' | 'channel' | 'target' | 'rateLimit' | 'enabled'>
     >,
     expectedHash?: string,
   ): EndpointFileRecord {
     // 字段白名单是安全边界（review critical）：pairing / rateWindow / createdAt 等
     // 一律不可经更新面写入——未知键 fail-loud 拒绝，绝不静默忽略。越权尝试入审计。
-    const allowed = new Set(['name', 'channel', 'target', 'template', 'rateLimit', 'enabled']);
+    const allowed = new Set(['name', 'channel', 'target', 'rateLimit', 'enabled']);
     for (const key of Object.keys(changes)) {
       if (!allowed.has(key)) {
         this.emitAudit({ type: 'update_refused', endpointId: id, detail: { field: key } });

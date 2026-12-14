@@ -381,7 +381,6 @@ export interface EndpointInputDto {
   name: string;
   channel: string;
   target: string;
-  template?: 'brief' | 'full';
   rateLimit?: { perHour?: number; perDay?: number };
   enabled?: boolean;
 }

@@ -38,7 +38,8 @@ describe('EndpointRegistry — notifications/ 一端点一文件', () => {
       channel: 'email-work',
       target: 'me@corp.com',
     });
-    expect(created.endpoint.template).toBe('brief');
+    // 职责收敛（v0.147.3）：端点纯投递、无内容模板（template 归 jobs.notify）
+    expect(created.endpoint).not.toHaveProperty('template');
     expect(created.endpoint.enabled).toBe(true);
     expect(created.endpoint.pairing).toEqual({ state: 'unpaired' });
     expect(created.raw.id).toBe('endpoint-daily');
@@ -46,6 +47,17 @@ describe('EndpointRegistry — notifications/ 一端点一文件', () => {
     expect(loaded.errors).toEqual([]);
     expect(loaded.records.map((r) => r.endpoint.id)).toEqual(['endpoint-daily']);
     expect(registry.read('endpoint-daily')?.endpoint.name).toBe('日报→我');
+  });
+
+  it('存量端点文件的 template 残留键被忽略（兼容：不炸、不复活字段）', () => {
+    const created = registry.create({
+      id: 'endpoint-legacy',
+      name: 'L',
+      channel: 'feishu',
+      target: 'oc_1',
+      template: 'x',
+    } as never); // 故意含已废键的敌意夹具：模拟存量文件残留
+    expect(created.endpoint).not.toHaveProperty('template');
   });
 
   it('updatedAt round-trips: reads never fabricate a fresh timestamp', () => {
@@ -69,9 +81,6 @@ describe('EndpointRegistry — notifications/ 一端点一文件', () => {
     ).toThrow(EndpointValidationError);
     expect(() =>
       registry.create({ id: 'endpoint-bad', name: '', channel: 'feishu', target: 'oc_1' }),
-    ).toThrow(EndpointValidationError);
-    expect(() =>
-      registry.create({ id: 'endpoint-bad2', name: 'B', channel: 'feishu', target: 'oc_1', template: 'x' as never }),
     ).toThrow(EndpointValidationError);
     expect(existsSync(join(dir, 'endpoint-bad.json'))).toBe(false);
     expect(existsSync(join(dir, 'endpoint-bad2.json'))).toBe(false);

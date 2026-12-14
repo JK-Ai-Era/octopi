@@ -93,7 +93,7 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     name: '',
     channel: '',
     target: '',
-    template: 'brief',
+    rateLimit: undefined,
   });
   const [pairingModal, setPairingModal] = useState<EndpointSummaryDto | null>(null);
   const [pairingCode, setPairingCode] = useState('');
@@ -496,7 +496,7 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                           name: '',
                           channel: selected.name,
                           target: '',
-                          template: 'brief',
+                          rateLimit: undefined,
                         });
                         setEndpointModal({ mode: 'create', channel: selected.name });
                       }}
@@ -572,7 +572,6 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                                 name: ep.name,
                                 channel: ep.channel,
                                 target: ep.target,
-                                template: ep.template,
                                 rateLimit: ep.rateLimit ?? undefined,
                               });
                               setEndpointModal({ mode: 'edit', endpoint: ep });
@@ -783,18 +782,6 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                   value={draft.target}
                   onChange={(e) => setDraft({ ...draft, target: e.target.value })}
                 />
-              </label>
-              <label>
-                {t('integrations.form.template')}
-                <select
-                  value={draft.template ?? 'brief'}
-                  onChange={(e) =>
-                    setDraft({ ...draft, template: e.target.value as 'brief' | 'full' })
-                  }
-                >
-                  <option value="brief">{t('integrations.form.templateBrief')}</option>
-                  <option value="full">{t('integrations.form.templateFull')}</option>
-                </select>
               </label>
               {endpointModal.mode === 'edit' && (
                 <>

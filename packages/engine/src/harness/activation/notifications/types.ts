@@ -7,9 +7,6 @@
  * 配对码回填前仅"待配对"，不进发送选择器）。
  */
 
-/** 结果消息模板（brief=简报 / full=全文，jobs 同源语义） */
-export type EndpointTemplate = 'brief' | 'full';
-
 /** 发送限速护栏（可配置；缺省走全局默认，见 arch/email.md §5） */
 export interface EndpointRateLimit {
   /** 每小时发送上限（正整数） */
@@ -62,8 +59,6 @@ export interface NotificationEndpoint {
   channel: string;
   /** 渠道语义地址（email=收件人地址；feishu=conversationId） */
   target: string;
-  /** 默认消息模板 */
-  template: EndpointTemplate;
   /** 限速护栏（缺省全局默认） */
   rateLimit?: EndpointRateLimit;
   /** 发送限速窗口记账（EndpointService.recordSend 推进；按 epoch 小时/天 key 归零） */
@@ -197,10 +192,6 @@ export function validateEndpointDefinition(
   const name = requireNonEmptyString(raw.name, 'name');
   const channel = requireNonEmptyString(raw.channel, 'channel');
   const target = requireNonEmptyString(raw.target, 'target');
-  const template = raw.template ?? 'brief';
-  if (template !== 'brief' && template !== 'full') {
-    throw new EndpointValidationError(`template must be brief | full, got "${String(template)}"`);
-  }
   const enabled = raw.enabled ?? true;
   if (typeof enabled !== 'boolean') {
     throw new EndpointValidationError('enabled must be a boolean');
@@ -228,7 +219,6 @@ export function validateEndpointDefinition(
     name,
     channel,
     target,
-    template,
     ...(rateLimit === undefined ? {} : { rateLimit }),
     enabled,
     pairing,

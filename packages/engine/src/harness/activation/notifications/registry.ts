@@ -29,7 +29,6 @@ import {
   contentHash,
   validateEndpointDefinition,
   type EndpointRateLimit,
-  type EndpointTemplate,
   type NotificationEndpoint,
 } from './types.js';
 
@@ -153,7 +152,6 @@ export class EndpointRegistry {
     name: string;
     channel: string;
     target: string;
-    template?: EndpointTemplate;
     rateLimit?: EndpointRateLimit;
     enabled?: boolean;
   }): EndpointFileRecord {
@@ -166,7 +164,6 @@ export class EndpointRegistry {
       name: input.name,
       channel: input.channel,
       target: input.target,
-      template: input.template ?? 'brief',
       enabled: input.enabled ?? true,
       pairing: { state: 'unpaired' },
       createdAt: now,

@@ -23,7 +23,6 @@ interface EndpointRecordInput {
   name: string;
   channel: string;
   target: string;
-  template: 'brief' | 'full';
   enabled: boolean;
   rateLimit?: { perHour?: number; perDay?: number };
   rateWindow?: { hourKey: number; hourCount: number; dayKey: number; dayCount: number };
@@ -43,7 +42,6 @@ export interface EndpointSummary {
   channel: string;
   /** 收件人（redactTarget 时为空串——未认证读取脱敏 PII） */
   target: string;
-  template: 'brief' | 'full';
   enabled: boolean;
   rateLimit: { perHour?: number; perDay?: number } | null;
   pairing: {
@@ -83,7 +81,6 @@ export function projectEndpointSummary(
     name: e.name,
     channel: e.channel,
     target: opts?.redactTarget ? '' : e.target,
-    template: e.template,
     enabled: e.enabled,
     rateLimit: e.rateLimit ?? null,
     pairing: {
