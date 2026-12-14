@@ -21,6 +21,9 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 - store 形态扩展：`type|plugin` 恰好其一（对称 ChannelConfigSchema）+ 顶层网络字段
   （port/host/path/corsOrigins），内置 http 渠道由此入 store；`resolveListenPort`
   （serve stop 等早路径）的 http 端口源同步换轨 channels/。
+- 迁移命令装载 `~/.octopi/.env`（loadOctopiEnvFile 时机约束）：vault 主密钥
+  （`OCTOPI_CREDENTIALS_KEY[_FILE]`）经 .env 部署时 CLI 迁移才能解开凭证库——
+  实测发现的缺口，+回归钉。
 
 ## v0.148.4 (2026-12-15)
 

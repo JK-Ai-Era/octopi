@@ -111,4 +111,14 @@ describe('octopi migrate channels', () => {
     expect(process.exitCode).toBe(0);
     expect(existsSync(configPath)).toBe(true);
   });
+
+  it('.env 注入回归钉：主密钥来自 ~/.octopi/.env（loadOctopiEnvFile 时机约束）', async () => {
+    delete process.env.OCTOPI_CREDENTIALS_KEY;
+    writeFileSync(join(home, '.env'), `OCTOPI_CREDENTIALS_KEY=${'1f'.repeat(32)}\n`, 'utf8');
+    writeConfig([{ plugin: 'feishu', apiKey: 'plain-from-env-key' }]);
+    await migrateCommand({ subcommand: 'channels' });
+    expect(existsSync(join(home, 'channels', 'feishu.json'))).toBe(true);
+    const vault = await CredentialStore.openDefault(home);
+    expect(vault.get('channel-feishu')).not.toBeNull();
+  });
 });

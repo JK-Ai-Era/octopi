@@ -13,6 +13,7 @@
 import { readFileSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { getOctopiHome } from '../init.js';
+import { loadOctopiEnvFile } from '@octopi-agent/engine/config-admin/env.js';
 import { ChannelStore } from '@octopi-agent/engine/harness/activation/channels/store.js';
 import { isSecretReference } from '@octopi-agent/engine/harness/activation/channels/types.js';
 import { CredentialStore } from '@octopi-agent/engine/harness/governance/credentials/store.js';
@@ -48,6 +49,9 @@ async function migrateChannels(args: {
   dryRun?: boolean;
 }): Promise<void> {
   const home = getOctopiHome();
+  // .env 装载时机约束（config-admin/env.ts）：主密钥（OCTOPI_CREDENTIALS_KEY[_FILE]）等
+  // 必须先进 process.env，凭证库才能解开——与 daemon 同口径
+  loadOctopiEnvFile(home);
   const configPath = args.config ?? join(home, 'octopi.json');
   let raw: Record<string, unknown>;
   let text: string;
