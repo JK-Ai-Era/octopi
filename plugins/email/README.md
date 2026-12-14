@@ -1,27 +1,27 @@
 # Email Channel Adapter（出厂插件）
 
 SMTP 出站渠道适配器（邮件内置化 P1，设计见仓库 `arch/email.md` / `arch/notification-endpoints.md`）。
-一个 `channels[]` 条目 = 一个邮箱账号实例（实例名 `channels[].name`），支持同插件多实例。
+一个 `~/.octopi/channels/<name>.json` 文件 = 一个邮箱账号实例，支持同插件多实例。
 
-## 配置（octopi.json）
+## 配置（`~/.octopi/channels/<name>.json`，octopi.json channels[] 已退役）
 
 ```jsonc
+// ~/.octopi/channels/email-work.json
 {
-  "channels": [
-    {
-      "plugin": "email",
-      "name": "email-work",                 // 渠道实例名（注册键/消息 label）
-      "apiKey": "${EMAIL_WORK_PASSWORD}",   // SMTP 密码（密钥只走 apiKey / 凭证通道）
-      "options": {
-        "address": "me@corp.com",           // 发件地址（From；默认也是 SMTP 登录用户）
-        "smtpUser": "auth@corp.com",        // 可选：登录用户 ≠ 发件地址时指定
-        "smtp": { "host": "smtp.corp.com", "port": 587, "secure": false },
-        "imap": { "host": "imap.corp.com", "port": 993, "secure": true }  // P2/P3 收信用
-      }
-    }
-  ]
+  "name": "email-work",                    // 渠道实例名（= 文件名；注册键/消息 label）
+  "plugin": "email",
+  "apiKeyRef": "${EMAIL_WORK_PASSWORD}",   // SMTP 密码（只存引用形态；明文进凭证库/环境变量）
+  "options": {
+    "address": "me@corp.com",              // 发件地址（From；默认也是 SMTP 登录用户）
+    "smtpUser": "auth@corp.com",           // 可选：登录用户 ≠ 发件地址时指定
+    "smtp": { "host": "smtp.corp.com", "port": 587, "secure": false },
+    "imap": { "host": "imap.corp.com", "port": 993, "secure": true }  // P2/P3 收信用
+  }
 }
 ```
+
+管理面（WebUI 集成中心）读写同一存储；`octopi migrate channels` 把旧 `octopi.json`
+`channels[]` 一次性迁出（明文密钥自动入凭证库）。
 
 ## 行为
 

@@ -2585,68 +2585,6 @@
         }
       }
     },
-    "channels": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "minLength": 1
-          },
-          "plugin": {
-            "type": "string",
-            "minLength": 1
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1
-          },
-          "port": {
-            "type": "number",
-            "exclusiveMinimum": 0
-          },
-          "host": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "local",
-                  "lan"
-                ]
-              },
-              {
-                "type": "string",
-                "minLength": 1
-              }
-            ]
-          },
-          "path": {
-            "type": "string"
-          },
-          "apiKey": {
-            "type": "string"
-          },
-          "tenantId": {
-            "type": "string",
-            "minLength": 1
-          },
-          "corsOrigins": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "options": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {}
-          }
-        }
-      }
-    },
     "session": {
       "type": "object",
       "properties": {

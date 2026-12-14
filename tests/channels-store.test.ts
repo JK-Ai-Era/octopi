@@ -10,7 +10,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ChannelStore } from '../packages/engine/src/harness/activation/channels/store.js';
-import { mergeChannelEntries } from '../packages/engine/src/harness/activation/channels/sources.js';
+import {
+  mergeChannelEntries,
+  legacyChannelsNotice,
+} from '../packages/engine/src/harness/activation/channels/sources.js';
 import {
   ChannelConflictError,
   ChannelValidationError,
@@ -169,30 +172,46 @@ describe('ChannelStore · 安全口径', () => {
   });
 });
 
-describe('mergeChannelEntries · 双源归集（channels/ 真源 ∪ legacy）', () => {
-  it('真源优先同名 legacy（告警不静默）；legacy 原样透传；name 缺省回落 plugin', () => {
+describe('mergeChannelEntries · 单源归集（channels/ 唯一真源）+ legacy 退役告警', () => {
+  it('store 单源归集：type|plugin 形态与网络字段透传；密钥保持引用形态', () => {
     const { store } = makeStore();
     store.create({ name: 'QQ105766', plugin: 'email', apiKeyRef: '${cred:channel-QQ105766}' });
-    const storeLoad = store.load();
-    const legacy = [
-      { plugin: 'email', name: 'QQ105766', apiKey: 'plaintext-already-expanded', options: { a: 1 } },
-      { type: 'http', name: 'http' },
-      { plugin: 'feishu' },
-    ];
-    const merged = mergeChannelEntries(storeLoad.records, legacy);
-    // 同名：store 优先，legacy 让位 + 告警
-    expect(merged.entries.filter((e) => e.name === 'QQ105766')).toHaveLength(1);
-    expect(merged.entries.find((e) => e.name === 'QQ105766')?.source).toBe('store');
-    expect(merged.warnings.some((w) => w.includes('QQ105766'))).toBe(true);
-    // store 条目密钥保持引用形态（展开在装配侧）
-    expect(merged.entries.find((e) => e.source === 'store')?.entry.apiKey).toBe(
-      '${cred:channel-QQ105766}',
+    store.create({
+      name: 'http',
+      type: 'http',
+      apiKeyRef: '${cred:channel-http}',
+      port: 18180,
+      host: 'lan',
+      path: '/messages',
+      corsOrigins: ['https://x.example'],
+    });
+    const merged = mergeChannelEntries(store.load().records);
+    expect(merged.entries.map((e) => e.name)).toEqual(['QQ105766', 'http']);
+    // 密钥保持引用形态（展开在装配侧）
+    expect(merged.entries[0]!.entry.apiKey).toBe('${cred:channel-QQ105766}');
+    // type 渠道：type|plugin 二选一 + 网络字段透传
+    const http = merged.entries.find((e) => e.name === 'http')!;
+    expect(http.entry.type).toBe('http');
+    expect(http.entry.plugin).toBeUndefined();
+    expect(http.entry.port).toBe(18180);
+    expect(http.entry.host).toBe('lan');
+    expect(http.entry.path).toBe('/messages');
+    expect(http.entry.corsOrigins).toEqual(['https://x.example']);
+  });
+
+  it('type|plugin 恰好其一；网络字段形态校验', () => {
+    const { store } = makeStore();
+    expect(() => store.create({ name: 'x' })).toThrow(/exactly one of type \| plugin/);
+    expect(() => store.create({ name: 'x', type: 'http', plugin: 'email' })).toThrow(
+      /exactly one of type \| plugin/,
     );
-    // legacy 原样透传（type:http 不丢）
-    const httpEntry = merged.entries.find((e) => e.name === 'http');
-    expect(httpEntry?.source).toBe('legacy');
-    expect(httpEntry?.entry.type).toBe('http');
-    // name 缺省回落 plugin
-    expect(merged.entries.find((e) => e.source === 'legacy' && e.name === 'feishu')).toBeTruthy();
+    expect(() => store.create({ name: 'x', type: 'http', port: -1 })).toThrow(/port/);
+  });
+
+  it('legacyChannelsNotice：残留即告警（指引 migrate）、无残留不告警', () => {
+    expect(legacyChannelsNotice([{ plugin: 'email' }])).toMatch(/retired and IGNORED/);
+    expect(legacyChannelsNotice([{ type: 'http' }, { plugin: 'feishu' }])).toMatch(/2 entries/);
+    expect(legacyChannelsNotice([])).toBeNull();
+    expect(legacyChannelsNotice(undefined)).toBeNull();
   });
 });

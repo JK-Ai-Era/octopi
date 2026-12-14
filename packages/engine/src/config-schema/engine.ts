@@ -4,7 +4,7 @@
  * @module
  */
 import { z } from 'zod';
-import { AgentConfigSchema, ChannelConfigSchema, PluginConfigSchema } from './agent.js';
+import { AgentConfigSchema, PluginConfigSchema } from './agent.js';
 import { ArchivesConfigSchema } from './archives.js';
 import { DefaultsSchema, ModelsConfigSchema } from './models.js';
 import {
@@ -85,7 +85,6 @@ export const engineConfigSchema = z.object({
   security: SecurityConfigSchema.optional(),
   /** Named credential vault policy (SEC-3c requireBindings) */
   credentials: CredentialsConfigSchema.optional(),
-  channels: z.array(ChannelConfigSchema).optional(),
   session: SessionConfigSchema.optional(),
   /** 多租户渠道锚定策略（arch/multi-tenancy.md §9）；缺省 fallback */
   tenancy: TenancyConfigSchema.optional(),

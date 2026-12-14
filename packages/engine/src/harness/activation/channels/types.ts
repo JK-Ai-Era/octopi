@@ -16,10 +16,17 @@ export { DEFAULT_TENANT_ID, DEFAULT_OWNER_USER_ID } from '../ownership.js';
 export interface ChannelDefinition {
   /** 渠道实例名（与文件名一致；安全字符集） */
   name: string;
-  /** 插件贡献 id（如 email / feishu / weixin） */
-  plugin: string;
+  /** 内置渠道类型（`http`）；与 plugin 恰好其一 */
+  type?: string;
+  /** 插件贡献 id（如 email / feishu / weixin）；与 type 恰好其一 */
+  plugin?: string;
   /** 密钥引用形态（${cred:…} / ${ENV} 等）；明文永不落文件。缺省=装配时无密钥 */
   apiKeyRef: string;
+  /** 内置渠道网络面（type 路由；对称 octopi.json ChannelConfig 顶层键） */
+  port?: number;
+  host?: string;
+  path?: string;
+  corsOrigins?: string[];
   /** 插件选项（address/smtp/imap/contacts/sendConfirm/sendGuardrails…） */
   options: Record<string, unknown>;
   /** 所有权锚（multi-tenancy §3）；缺省 default */
@@ -127,13 +134,34 @@ export function validateChannelDefinition(
   if (typeof raw.name !== 'string' || raw.name !== name) {
     throw new ChannelValidationError(`name must equal the file name "${name}"`);
   }
-  if (typeof raw.plugin !== 'string' || raw.plugin.trim() === '') {
-    throw new ChannelValidationError('plugin is required');
+  // type | plugin 恰好其一（对称 ChannelConfigSchema 同款闸）
+  const rawType = raw.type;
+  const rawPlugin = raw.plugin;
+  if ((rawType === undefined) === (rawPlugin === undefined)) {
+    throw new ChannelValidationError('exactly one of type | plugin must be set');
+  }
+  if (rawType !== undefined && (typeof rawType !== 'string' || rawType.trim() === '')) {
+    throw new ChannelValidationError('type must be a non-empty string');
+  }
+  if (rawPlugin !== undefined && (typeof rawPlugin !== 'string' || rawPlugin.trim() === '')) {
+    throw new ChannelValidationError('plugin must be a non-empty string');
+  }
+  // 内置渠道网络面（type 路由）：形态校验（对称 ChannelConfigSchema 顶层键）
+  if (raw.port !== undefined && (typeof raw.port !== 'number' || !Number.isInteger(raw.port) || raw.port <= 0)) {
+    throw new ChannelValidationError('port must be a positive integer');
+  }
+  if (raw.host !== undefined && (typeof raw.host !== 'string' || raw.host === '')) {
+    throw new ChannelValidationError('host must be a non-empty string');
+  }
+  if (raw.path !== undefined && (typeof raw.path !== 'string' || raw.path === '')) {
+    throw new ChannelValidationError('path must be a non-empty string');
+  }
+  if (raw.corsOrigins !== undefined && (!Array.isArray(raw.corsOrigins) || raw.corsOrigins.some((o) => typeof o !== 'string'))) {
+    throw new ChannelValidationError('corsOrigins must be an array of strings');
   }
   if (raw.options !== undefined && (typeof raw.options !== 'object' || raw.options === null || Array.isArray(raw.options))) {
     throw new ChannelValidationError('options must be an object');
-  }
-  const options = { ...((raw.options as Record<string, unknown>) ?? {}) };
+  }  const options = { ...((raw.options as Record<string, unknown>) ?? {}) };
   if (options.contacts !== undefined) {
     options.contacts = validateContacts(options.contacts);
     if (options.contacts === undefined) delete options.contacts;
@@ -155,8 +183,13 @@ export function validateChannelDefinition(
   const now = opts.now;
   return {
     name,
-    plugin: raw.plugin.trim(),
+    ...(raw.type !== undefined ? { type: (raw.type as string).trim() } : {}),
+    plugin: rawPlugin !== undefined ? (rawPlugin as string).trim() : undefined,
     apiKeyRef: apiKeyRef ?? '',
+    ...(typeof raw.port === 'number' ? { port: raw.port } : {}),
+    ...(typeof raw.host === 'string' ? { host: raw.host } : {}),
+    ...(typeof raw.path === 'string' ? { path: raw.path } : {}),
+    ...(Array.isArray(raw.corsOrigins) ? { corsOrigins: [...(raw.corsOrigins as string[])] } : {}),
     options,
     tenantId: normalizeOwnerKey(raw.tenantId, 'tenantId'),
     ownerUserId: normalizeOwnerKey(raw.ownerUserId, 'ownerUserId'),

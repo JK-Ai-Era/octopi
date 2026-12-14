@@ -50,28 +50,39 @@ describe('resolveListenConfig', () => {
 // 完整优先级。曾只读 channels[].port，导致 gateway.port 在首选启动路径永远被压掉。
 describe('resolveListenPort (daemon config-file resolution)', () => {
   it('honors gateway.port over channels and CLI over gateway, via real config file', async () => {
-    const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+    const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
     const { resolveListenPort } = await import('../src/cli/daemon.js');
     // 夹具基于 canonical example（engine schema 要求 agents/models 必填，最小配置会校验失败回退）
     const example = JSON.parse(
       readFileSync(new URL('../octopi.example.json', import.meta.url), 'utf-8'),
-    ) as { channels: Array<{ type: string; port?: number }> };
-    const exampleHttpPort = example.channels.find((c) => c.type === 'http')?.port;
+    ) as Record<string, unknown>;
     const dir = mkdtempSync(join(tmpdir(), 'octopi-listen-'));
+    const home = mkdtempSync(join(tmpdir(), 'octopi-listen-home-'));
+    const prevHome = process.env.OCTOPI_HOME;
+    process.env.OCTOPI_HOME = home;
     try {
+      // http 渠道端口来源 = channels/ store（octopi.json channels[] 已退役）
+      mkdirSync(join(home, 'channels'), { recursive: true });
+      writeFileSync(
+        join(home, 'channels', 'http.json'),
+        JSON.stringify({ name: 'http', type: 'http', port: 8123, options: {} }),
+      );
       const withGateway = join(dir, 'with-gateway.json');
       writeFileSync(withGateway, JSON.stringify({ ...example, gateway: { port: 8787 } }));
       expect(resolveListenPort({}, withGateway)).toBe(8787);
       expect(resolveListenPort({ port: 9000 }, withGateway)).toBe(9000);
 
-      const channelsOnly = join(dir, 'channels-only.json');
-      writeFileSync(channelsOnly, JSON.stringify({ ...example, gateway: undefined }));
-      expect(resolveListenPort({}, channelsOnly)).toBe(exampleHttpPort);
-      expect(resolveListenPort({}, join(dir, 'missing.json'))).toBe(18180);
+      const noGateway = join(dir, 'channels-only.json');
+      writeFileSync(noGateway, JSON.stringify({ ...example, gateway: undefined }));
+      expect(resolveListenPort({}, noGateway)).toBe(8123);
+      expect(resolveListenPort({}, join(dir, 'missing.json'))).toBe(8123);
     } finally {
+      if (prevHome === undefined) delete process.env.OCTOPI_HOME;
+      else process.env.OCTOPI_HOME = prevHome;
       rmSync(dir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

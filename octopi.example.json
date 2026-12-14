@@ -310,14 +310,6 @@
     }
   },
 
-  "channels": [{
-    "type": "http",
-    "port": 18180,
-    "host": "local",
-    "path": "/messages",
-    "tenantId": "default"
-  }],
-
   "session": {
     "dmScope": "per-peer"
   },

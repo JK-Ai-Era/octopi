@@ -104,8 +104,8 @@ describe('渠道实例管理', () => {
     const projected = view.channels.find((c) => c.name === 'email-work')!;
     expect(projected.secret).toEqual({ set: true, ref: 'cred' });
     expect(JSON.stringify(view)).not.toContain('s3cret-pass');
-    // 真源在前（同名 legacy 让位）；http 控制台条目不进投影
-    expect(view.channels.map((c) => c.name)).toEqual(['email-work', 'weixin']);
+    // 单源投影：只有 channels/ 条目；legacy（weixin）与 http 控制台条目都不进视图
+    expect(view.channels.map((c) => c.name)).toEqual(['email-work']);
   });
 
   it('明文 apiKey 拒收（必须走 secret）；secret 与 apiKey 互斥', async () => {
@@ -124,12 +124,17 @@ describe('渠道实例管理', () => {
     ).rejects.toThrow(/channel_invalid.*mutually exclusive/);
   });
 
-  it('重名 409 语义；更新/删除 http 条目拒收', async () => {
+  it('重名 409 语义（channels/ 唯一真源）；legacy/http 条目不参与管理面', async () => {
     const service = makeService(fakeConfigAdmin(baseConfig), fakeGateway());
+    await service.createChannelInstance({ plugin: 'email', name: 'weixin', options: {} });
     await expect(
       service.createChannelInstance({ plugin: 'email', name: 'weixin', options: {} }),
     ).rejects.toThrow(/channel_exists/);
+    // legacy（octopi.json channels[]）已退役：管理面只见 channels/，按名查不到
     await expect(service.updateChannelInstance('http', { options: {} })).rejects.toThrow(
+      /channel_not_found/,
+    );
+    await expect(service.deleteChannelInstance('never-migrated')).rejects.toThrow(
       /channel_not_found/,
     );
   });
@@ -156,15 +161,17 @@ describe('渠道实例管理', () => {
     );
     await service.deleteChannelInstance('chan-b');
     expect(existsSync(join(home, 'channels', 'chan-b.json'))).toBe(false);
-    const raw = configAdmin.read().raw as { channels: Array<Record<string, unknown>> };
-    // legacy 条目只读：更新/删除 fail-loud 提示迁移；http 条目按设计保留
+    // legacy 条目已退役：管理面按名查不到（octopi.json channels[] 不读取）
     await expect(service.updateChannelInstance('weixin', { options: {} })).rejects.toThrow(
-      /channel_legacy_readonly/,
+      /channel_not_found/,
     );
     await expect(service.deleteChannelInstance('weixin')).rejects.toThrow(
-      /channel_legacy_readonly/,
+      /channel_not_found/,
     );
-    expect(raw.channels).toHaveLength(2);
+    // octopi.json 的 channels[] 原样保留（迁移是显式动作：octopi migrate channels）
+    expect(
+      (configAdmin.read().raw as { channels?: unknown[] }).channels,
+    ).toHaveLength(2);
   });
 
   it('体检委托 gateway.checkChannelInstance（未注册如实 not_active）', async () => {
@@ -191,12 +198,13 @@ describe('渠道实例管理', () => {
     ).rejects.toThrow(/secret-shaped|options\.smtp\.auth/);
   });
 
-  it('#5 无名旧式条目按有效名（=plugin）占名', async () => {
+  it('#5 legacy 条目已退役：不占名、不进视图（旧「有效名占名」语义随兼容层移除）', async () => {
     const configAdmin = fakeConfigAdmin({ channels: [{ plugin: 'email', options: {} }] });
     const service = makeService(configAdmin, fakeGateway());
     await expect(
       service.createChannelInstance({ plugin: 'email', name: 'email', options: {} }),
-    ).rejects.toThrow(/channel_exists/);
+    ).resolves.toMatchObject({ restartRequired: true });
+    expect(service.getChannelsView().channels.map((c) => c.name)).toEqual(['email']);
   });
 
   it('#6 apiKey 只许本实例 cred 引用或 env 引用；跨域 ${cred:…} 拒绝', async () => {
@@ -330,10 +338,10 @@ describe('渠道实例管理', () => {
     expect(result.restartRequired).toBe(true);
     expect(resolveCredentialRefSync(home, 'channel-QQ')).toBe('auth-code-123');
     const raw = JSON.parse(readFileSync(configPath, 'utf8')) as {
-      channels: Array<Record<string, unknown>>;
+      channels?: unknown;
     };
     // 换轨：声明落 channels/QQ.json（apiKeyRef 引用形态），octopi.json 不再承载
-    expect(raw.channels.find((e) => e.name === 'QQ')).toBeUndefined();
+    expect(raw.channels).toBeUndefined();
     const file = JSON.parse(
       readFileSync(join(home, 'channels', 'QQ.json'), 'utf8'),
     ) as Record<string, unknown>;

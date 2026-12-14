@@ -108,6 +108,11 @@ async function main(): Promise<void> {
       await skillCommand(args);
       break;
     }
+    case 'migrate': {
+      const { migrateCommand } = await import('./migrate-channels.js');
+      await migrateCommand(args);
+      break;
+    }
     case 'llm-diff':
     case 'llmDiff':
       await llmDiffCommand(args);

@@ -59,6 +59,8 @@ Commands:
   skill reject <agentId> <submissionId>   Reject the reviewed submission [--findings "…"]
   skill enable <agentId> <skillId>    Enable an approved skill
   skill disable <agentId> <skillId>   Disable a skill (one-line kill switch)
+  migrate channels  One-shot: move octopi.json channels[] into ~/.octopi/channels/
+                       (plaintext secrets into the credential vault; --dry-run to preview)
   llm-diff [session]
                     Compare dumped LLM requests and locate cache-prefix breaks
   version           Show the installed version

@@ -6,6 +6,22 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.148.5 (2026-12-15)
+
+### Changed
+
+- **渠道配置全迁出（拍板：不留兼容层）**：`octopi.json` `channels[]` 退役——schema 删键、
+  装配/邮件工具/管理面删 legacy 读路径，`~/.octopi/channels/` 成为唯一真源。启动发现
+  残留响亮告警（指引迁移，不读取不生效）；配置写回把 `channels` 当未知键 fail-loud
+  （防老键回流）。行为变化：legacy 条目不再占名、不进管理视图。
+- **`octopi migrate channels`**（一次性显式迁移，可重跑）：逐条迁入 channels/ 文件
+  （含内置 `http` 渠道），明文 apiKey 自动入凭证库 `channel-<name>`（vault 先行+失败
+  回滚零残留）并存 `${cred:…}` 引用；全部成功才从 octopi.json 删键（.bak 备份）；
+  坏条目逐条 FAILED、残留保留可修复重跑；`--dry-run` 只报告。
+- store 形态扩展：`type|plugin` 恰好其一（对称 ChannelConfigSchema）+ 顶层网络字段
+  （port/host/path/corsOrigins），内置 http 渠道由此入 store；`resolveListenPort`
+  （serve stop 等早路径）的 http 端口源同步换轨 channels/。
+
 ## v0.148.4 (2026-12-15)
 
 ### Fixed

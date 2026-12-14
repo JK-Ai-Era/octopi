@@ -3,7 +3,7 @@
  */
 
 /**
- * 读全部 email 账号（channels/ 真源 ∪ octopi.json legacy；密钥展开仅驻内存）。
+ * 读全部 email 账号（channels/ 文件唯一真源；密钥展开仅驻内存）。
  *
  * @returns 账号清单与损坏文件路径
  */

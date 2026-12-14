@@ -21,6 +21,7 @@ import { sharedSkillsDir } from '@octopi-agent/engine/paths.js';
 import { setupWizardUrl, readSetupToken } from './helpers.js';
 import { loadConfig, toGatewayConfig, resolveConfigFilePath } from '../config.js';
 import { resolveListenConfig } from './listen-config.js';
+import { ChannelStore } from '@octopi-agent/engine/harness/activation/channels/store.js';
 import { assembleGlobalTools } from '@octopi-agent/engine/integration/tools/assemble.js';
 import { createArchiveHistorySource } from '@octopi-agent/engine/integration/storage/archives/history-source.js';
 import {
@@ -97,13 +98,21 @@ export function resolveListenPort(
 ): number {
   if (args.port) return args.port;
   const path = configPath ?? args.config;
+  // http 渠道端口来源 = ~/.octopi/channels/ 的 type:'http' 条目（octopi.json channels[] 已退役不读）
+  // 独立于 config 文件存在性：config 不可读时仍按 store 的 http 段解析
+  let httpChannel: { host?: string; port?: number } | undefined;
+  try {
+    const rec = new ChannelStore(join(getOctopiHome(), 'channels'))
+      .load()
+      .records.find((r) => r.channel.type === 'http');
+    if (rec) httpChannel = { host: rec.channel.host, port: rec.channel.port };
+  } catch { /* store 不可读时回落缺省端口 */ }
   try {
     const config = loadConfig(path);
-    const httpChannel = config.channels?.find((c: { type?: string }) => c.type === 'http');
     const gatewayOverride = (config as { gateway?: { port?: number } }).gateway;
     return resolveListenConfig({ gateway: gatewayOverride, http: httpChannel }).port;
   } catch { /* fall through */ }
-  return 18180;
+  return resolveListenConfig({ http: httpChannel }).port;
 }
 
 /**
@@ -1619,7 +1628,50 @@ async function startGatewayBlocking(
     agentSignal: arCfg?.agentSignal,
   });
 
-  const httpConfig = config.channels?.find((c: any) => c.type === 'http');
+  // 渠道条目单源装载（arch/channels-store.md §4 修订）：唯一来源 = ~/.octopi/channels/。
+  // octopi.json channels[] 已退役：残留只告警（legacyChannelsNotice），不读取、不留双源。
+  const { ChannelStore } = await import(
+    '@octopi-agent/engine/harness/activation/channels/store.js'
+  );
+  const { mergeChannelEntries, legacyChannelsNotice } = await import(
+    '@octopi-agent/engine/harness/activation/channels/sources.js'
+  );
+  const { expandEnvPlaceholders } = await import('@octopi-agent/engine/config-admin/env.js');
+  const { resolveCredentialRefSync } = await import(
+    '@octopi-agent/engine/harness/governance/credentials/vault-ref.js'
+  );
+  const channelStore = new ChannelStore(join(getOctopiHome(), 'channels'));
+  const storeLoad = channelStore.load();
+  for (const bad of storeLoad.errors) {
+    console.warn(
+      `[CLI] channel file ${bad.path}: ${bad.error} — skipped (fail-loud: fix or remove the file)`,
+    );
+  }
+  const legacyNotice = legacyChannelsNotice((config as { channels?: unknown }).channels);
+  if (legacyNotice !== null) {
+    console.warn(`[CLI] ${legacyNotice}`);
+  }
+  // store 条目密钥=引用形态：${ENV}/${cred:} 展开单源（值仅驻内存）
+  const channelEntries = mergeChannelEntries(storeLoad.records).entries.map((sourced) => {
+    const entry = { ...sourced.entry } as { apiKey?: string };
+    if (typeof entry.apiKey === 'string' && entry.apiKey !== '') {
+      entry.apiKey = expandEnvPlaceholders(entry.apiKey, {
+        resolveCredentialRef: (name) => resolveCredentialRefSync(getOctopiHome(), name),
+      });
+    }
+    return { ...sourced, entry: entry as Record<string, unknown> };
+  });
+  const httpConfig = channelEntries.find((s) => s.entry.type === 'http')?.entry as
+    | {
+        type?: string;
+        apiKey?: string;
+        port?: number;
+        host?: string;
+        path?: string;
+        corsOrigins?: string[];
+        tenantId?: string;
+      }
+    | undefined;
   // gateway 进程面覆盖段接线（listen-config.ts）：CLI --port > gateway.* > channels[type=http] > 缺省
   const gatewayOverride = (config as { gateway?: { port?: number; host?: string } }).gateway;
   const listenCfg = resolveListenConfig({
@@ -1773,39 +1825,11 @@ async function startGatewayBlocking(
   // 插件 Channel 装配（channels[].plugin → 命名贡献工厂）：与 HttpChannelAdapter
   // 同生命周期（gateway start/stop 驱动 adapter.start/stop）。fail-closed：引用未注册
   // 贡献、工厂返回坏形状、未知内置类型都在启动时报真实原因，不静默丢弃。
-  // 双源（arch/channels-store.md §4）：~/.octopi/channels/ 真源 ∪ octopi.json channels[]
-  // 只读兼容；同名真源优先；legacy 条目告警（不静默迁移）。
+  // 条目唯一来源 = ~/.octopi/channels/（单源装载在前；octopi.json channels[] 已退役）。
   {
     const { createChannelAdapterFromConfig } = await import('@octopi-agent/engine/config.js');
-    const { ChannelStore } = await import(
-      '@octopi-agent/engine/harness/activation/channels/store.js'
-    );
-    const { mergeChannelEntries } = await import(
-      '@octopi-agent/engine/harness/activation/channels/sources.js'
-    );
-    const { expandEnvPlaceholders } = await import('@octopi-agent/engine/config-admin/env.js');
-    const { resolveCredentialRefSync } = await import(
-      '@octopi-agent/engine/harness/governance/credentials/vault-ref.js'
-    );
-    const channelStore = new ChannelStore(join(getOctopiHome(), 'channels'));
-    const storeLoad = channelStore.load();
-    for (const bad of storeLoad.errors) {
-      console.warn(
-        `[CLI] channel file ${bad.path}: ${bad.error} — skipped (fail-loud: fix or remove the file)`,
-      );
-    }
-    const legacyEntries = (config.channels ?? []) as Array<Record<string, unknown>>;
-    if (legacyEntries.length > 0) {
-      console.warn(
-        '[CLI] octopi.json channels[] is read-only legacy — move entries to ~/.octopi/channels/<name>.json (same name wins over legacy); this key will be removed',
-      );
-    }
-    const merged = mergeChannelEntries(storeLoad.records, legacyEntries);
-    for (const warning of merged.warnings) {
-      console.warn(`[CLI] ${warning}`);
-    }
-    for (const sourced of merged.entries) {
-      const entry = { ...sourced.entry } as {
+    for (const sourced of channelEntries) {
+      const entry = sourced.entry as {
         type?: string;
         plugin?: string;
         name?: string;
@@ -1813,12 +1837,6 @@ async function startGatewayBlocking(
         options?: Record<string, unknown>;
         tenantId?: string;
       };
-      // store 条目的密钥是引用形态（文件拒明文）：走 ${ENV}/${cred:} 展开单源
-      if (sourced.source === 'store' && typeof entry.apiKey === 'string' && entry.apiKey !== '') {
-        entry.apiKey = expandEnvPlaceholders(entry.apiKey, {
-          resolveCredentialRef: (name) => resolveCredentialRefSync(getOctopiHome(), name),
-        });
-      }
       if (entry.plugin === undefined) {
         if (entry.type === undefined) {
           throw new Error('Channel: exactly one of type | plugin must be set');

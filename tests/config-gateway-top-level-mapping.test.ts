@@ -60,7 +60,6 @@ const CLASSIFICATION: Record<string, Classification> = {
   wisdom: { kind: 'mapped', target: 'wisdom' },
   security: { kind: 'mapped', target: 'security' },
   credentials: { kind: 'mapped', target: 'credentials' },
-  channels: { kind: 'host-consumed', where: 'daemon channel listener (src/cli/daemon.ts)' },
   session: { kind: 'mapped', target: 'session' },
   tenancy: { kind: 'mapped', target: 'tenancy' },
   toolIsolation: { kind: 'mapped', target: 'toolIsolation' },

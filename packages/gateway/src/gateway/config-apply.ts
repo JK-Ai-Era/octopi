@@ -37,7 +37,6 @@ import { CredentialStore } from '@octopi-agent/engine/harness/governance/credent
 import { resolveCredentialRefSync } from '@octopi-agent/engine/harness/governance/credentials/vault-ref.js';
 import { ChannelStore, type ChannelFileRecord } from '@octopi-agent/engine/harness/activation/channels/store.js';
 import { contentHash, assertNoSecretShapedOptionKeys } from '@octopi-agent/engine/harness/activation/channels/types.js';
-import { effectiveChannelName } from '@octopi-agent/engine/harness/activation/channels/sources.js';
 import { channelInstanceNameError } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import { expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
 import { redactProvider, redactEmbedding, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
@@ -386,7 +385,7 @@ export class ConfigApplyService {
     }>;
     hash: string;
   } {
-    const { raw, hash: configHash } = this.deps.configAdmin.read();
+    const { hash: configHash } = this.deps.configAdmin.read();
     const store = this.openChannelStore();
     const statuses = new Map(
       this.deps.gateway.getChannelStatuses().map((s) => [s.name, s] as const),
@@ -419,11 +418,11 @@ export class ConfigApplyService {
       };
     };
     const channels = [
-      // 真源（同名优先；legacy 同名让位——与装配 merge 口径一致）
+      // channels/ 唯一真源（octopi.json channels[] 已退役，不进视图）
       ...store.load().records.map((r) => ({
         ...project(
           r.channel.name,
-          r.channel.plugin,
+          r.channel.plugin ?? r.channel.type ?? '',
           r.channel.options,
           r.channel.apiKeyRef,
           'store',
@@ -431,42 +430,6 @@ export class ConfigApplyService {
         tenantId: r.channel.tenantId,
         ownerUserId: r.channel.ownerUserId,
       })),
-      ...((raw.channels ?? []) as Array<Record<string, unknown>>)
-        .filter((e) => e.type !== 'http')
-        .flatMap((e) => {
-          // review L2：有效名单源（空串名回落 plugin）+ 单条容错（坏名不打崩整个视图）
-          const effectiveName = effectiveChannelName(e);
-          try {
-            if (store.read(effectiveName) !== null) return [];
-            return [
-              {
-                ...project(
-                  effectiveName,
-                  String(e.plugin ?? e.type ?? ''),
-                  (e.options ?? {}) as Record<string, unknown>,
-                  typeof e.apiKey === 'string' ? e.apiKey : '',
-                  'legacy',
-                ),
-                tenantId: 'default',
-                ownerUserId: 'default',
-              },
-            ];
-          } catch {
-            return [
-              {
-                name: effectiveName,
-                plugin: String(e.plugin ?? e.type ?? ''),
-                options: {},
-                secret: { set: false, ref: 'none' as const },
-                source: 'legacy' as const,
-                tenantId: 'default',
-                ownerUserId: 'default',
-                state: 'degraded',
-                detail: 'unreadable legacy entry (bad name) — migrate or remove it',
-              },
-            ];
-          }
-        }),
     ];
     return { channels, hash: aggregateChannelHash(store, configHash) };
   }
@@ -506,13 +469,9 @@ export class ConfigApplyService {
       }
       assertNoSecretShapedOptionKeys(input.options ?? {});
       const store = this.openChannelStore();
-      const { raw, hash: configHash } = this.deps.configAdmin.read();
-      // 重名检查双源（装配口径 name ?? plugin）：legacy 条目同样占名
-      const legacyEntries = (raw.channels ?? []) as Array<Record<string, unknown>>;
-      if (
-        store.read(name) !== null ||
-        legacyEntries.some((e) => effectiveChannelName(e) === name)
-      ) {
+      const { hash: configHash } = this.deps.configAdmin.read();
+      // 重名检查（channels/ 唯一真源；octopi.json channels[] 已退役，不占名不参与）
+      if (store.read(name) !== null) {
         throw new Error(`channel_exists: channel instance "${name}" already exists`);
       }
       this.assertAggregateHash(store, configHash, expectedHash);
@@ -555,18 +514,10 @@ export class ConfigApplyService {
   ): Promise<{ hash: string; restartRequired: true }> {
     return this.withChannelWriteLock(async () => {
       const store = this.openChannelStore();
-      const { raw, hash: configHash } = this.deps.configAdmin.read();
+      const { hash: configHash } = this.deps.configAdmin.read();
       this.assertAggregateHash(store, configHash, expectedHash);
       const current = store.read(name);
       if (current === null) {
-        const legacy = ((raw.channels ?? []) as Array<Record<string, unknown>>).find(
-          (e) => e.type !== 'http' && effectiveChannelName(e) === name,
-        );
-        if (legacy) {
-          throw new Error(
-            `channel_legacy_readonly: "${name}" lives in octopi.json channels[] (read-only legacy) — migrate it to ~/.octopi/channels/${name}.json first`,
-          );
-        }
         throw new Error(`channel_not_found: channel instance "${name}" not found`);
       }
       if (input.options !== undefined) assertNoSecretShapedOptionKeys(input.options);
@@ -612,18 +563,10 @@ export class ConfigApplyService {
   ): Promise<{ hash: string; restartRequired: true }> {
     return this.withChannelWriteLock(async () => {
       const store = this.openChannelStore();
-      const { raw, hash: configHash } = this.deps.configAdmin.read();
+      const { hash: configHash } = this.deps.configAdmin.read();
       this.assertAggregateHash(store, configHash, expectedHash);
       const current = store.read(name);
       if (current === null) {
-        const legacy = ((raw.channels ?? []) as Array<Record<string, unknown>>).find(
-          (e) => e.type !== 'http' && effectiveChannelName(e) === name,
-        );
-        if (legacy) {
-          throw new Error(
-            `channel_legacy_readonly: "${name}" lives in octopi.json channels[] (read-only legacy) — migrate it to ~/.octopi/channels/${name}.json first`,
-          );
-        }
         throw new Error(`channel_not_found: channel instance "${name}" not found`);
       }
       // 引用检查（对齐 endpoint_in_use 口径）：端点挂在渠道实例上，删实例不能静默断链

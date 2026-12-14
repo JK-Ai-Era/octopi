@@ -23,7 +23,6 @@ function minimalConfig(): Record<string, unknown> {
       },
     },
     agents: [{ id: 'assistant', model: 'openai/gpt-5.5' }],
-    channels: [{ type: 'http', port: 18180 }],
   };
 }
 
@@ -146,7 +145,6 @@ describe('unknown config keys（防 Zod strip 吞 typo）', () => {
         },
       },
       agents: [{ id: 'assistant', model: 'openai/gpt-5.5', effctPolicy: { mode: 'host' } }], // typo：effectPolicy
-      channels: [{ type: 'http', port: 18180 }],
     };
     const unknown = detectUnknownConfigKeys(raw);
     expect(unknown).toContain('models.providers.openai.tieoutSeconds');

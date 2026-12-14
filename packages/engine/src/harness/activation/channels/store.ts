@@ -148,8 +148,13 @@ export class ChannelStore {
    */
   create(input: {
     name: string;
-    plugin: string;
+    type?: string;
+    plugin?: string;
     apiKeyRef?: string;
+    port?: number;
+    host?: string;
+    path?: string;
+    corsOrigins?: string[];
     options?: Record<string, unknown>;
     tenantId?: string;
     ownerUserId?: string;
@@ -157,8 +162,13 @@ export class ChannelStore {
     const now = Date.now();
     const raw: Record<string, unknown> = {
       name: input.name,
-      plugin: input.plugin,
+      ...(input.type !== undefined ? { type: input.type } : {}),
+      ...(input.plugin !== undefined ? { plugin: input.plugin } : {}),
       ...(input.apiKeyRef !== undefined ? { apiKeyRef: input.apiKeyRef } : {}),
+      ...(input.port !== undefined ? { port: input.port } : {}),
+      ...(input.host !== undefined ? { host: input.host } : {}),
+      ...(input.path !== undefined ? { path: input.path } : {}),
+      ...(input.corsOrigins !== undefined ? { corsOrigins: input.corsOrigins } : {}),
       options: input.options ?? {},
       ...(input.tenantId !== undefined ? { tenantId: input.tenantId } : {}),
       ...(input.ownerUserId !== undefined ? { ownerUserId: input.ownerUserId } : {}),
