@@ -35,6 +35,8 @@ import { expandEnvPlaceholders, expandEnvValues } from '@octopi-agent/engine/con
 import { assertSafeConfigName, assertSafePersonaFileName } from '@octopi-agent/engine/config-admin/name-guard.js';
 import { CredentialStore } from '@octopi-agent/engine/harness/governance/credentials/store.js';
 import { resolveCredentialRefSync } from '@octopi-agent/engine/harness/governance/credentials/vault-ref.js';
+import { ChannelStore, type ChannelFileRecord } from '@octopi-agent/engine/harness/activation/channels/store.js';
+import { contentHash } from '@octopi-agent/engine/harness/activation/channels/types.js';
 import { channelInstanceNameError } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import { expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
 import { redactProvider, redactEmbedding, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
@@ -283,55 +285,61 @@ function planChannelApiKey(
 type ChannelKeyPlan = ReturnType<typeof planChannelApiKey>;
 
 /**
- * config + 凭证库的写序编排（时序修复 v0.147.2）。
+ * channel 文件 + 凭证库的写序编排（时序修复 v0.147.2 语义，载体换轨 channels/ 文件——
+ * arch/channels-store.md §3；configAdmin 只剩只读兼容面）。
  *
- * **新凭证名**（vault 中不存在）→ vault 先行：config 写前校验会展开 `${cred:}` 引用
+ * **新凭证名**（vault 中不存在）→ vault 先行：文件写前校验会展开 `${cred:}` 引用
  * （del-12d3576e #1），新引用在凭证落库前必然 `credential_ref_unresolved`——创建路径的
- * 时序盲区。config 写失败即删除新凭证回滚（新名删除=零变化，失败域仍响亮）。
- * **换密**（同名已存在）→ 保持 config 先行（del-12d3576e #3 拍板）：config 失败不触碰
- * 现役密钥；vault 失败=config 已带引用、boot 响亮 credential_ref_unresolved。
+ * 时序盲区。文件写失败即删除新凭证回滚（新名删除=零变化，失败域仍响亮）。
+ * **换密**（同名已存在）→ 保持文件先行（del-12d3576e #3 拍板）：文件写失败不触碰
+ * 现役密钥；vault 失败=文件已带引用、boot 响亮 credential_ref_unresolved。
  *
- * @param configAdmin - 配置写入口（写前校验含 `${cred:}` 展开）
- * @param planned - 密钥计划（writesVault=false 时即 config 单写）
- * @param mutate - config 变更函数
- * @param expectedHash - 乐观锁
- * @returns 写后 { hash, backupPath }
- * @throws config 写失败（凭证已回滚）/ 回滚也失败（组合错误，绝不静默留残片）
+ * @param write - ChannelStore 写操作（create/update）
+ * @param planned - 密钥计划（writesVault=false 时即单写）
+ * @returns 写后记录
+ * @throws 文件写失败（凭证已回滚）/ 回滚也失败（组合错误，绝不静默留残片）
  */
-async function writeConfigWithCredential(
-  configAdmin: ConfigApplyServiceDeps['configAdmin'],
+async function writeChannelWithCredential(
+  write: () => ChannelFileRecord,
   planned: ChannelKeyPlan | undefined,
-  mutate: (rawMut: Record<string, unknown>) => void,
-  expectedHash: string,
-): Promise<{ hash: string; backupPath?: string }> {
+): Promise<ChannelFileRecord> {
   const needsVault = (planned?.writesVault ?? false) && planned!.ref !== '';
   if (needsVault && planned) {
     const credName = /^\$\{cred:([^}]+)\}$/.exec(planned.ref)?.[1];
     const store = await CredentialStore.openDefault(getOctopiHome());
     if (credName && store.get(credName) === null) {
-      // 新名：vault 先行，config 失败即删回滚
+      // 新名：vault 先行，文件写失败即删回滚
       await planned.storeSecret();
       try {
-        return await configAdmin.write(mutate, expectedHash);
+        return write();
       } catch (err) {
         const rolled = (await CredentialStore.openDefault(getOctopiHome())).delete(credName);
         if (!rolled) {
           throw new Error(
-            `channel_write_rollback_failed: config write failed (${err instanceof Error ? err.message : String(err)}) ` +
+            `channel_write_rollback_failed: channel file write failed (${err instanceof Error ? err.message : String(err)}) ` +
               `and credential "${credName}" could not be rolled back — remove it from the vault manually`,
           );
         }
         throw err;
       }
     }
-    // 换密（同名已存在）：落 config 先行（拍板语义），校验展开解析旧值不炸
-    const written = await configAdmin.write(mutate, expectedHash);
+    // 换密（同名已存在）：落文件先行（拍板语义），校验展开解析旧值不炸
+    const written = write();
     await planned.storeSecret();
     return written;
   }
-  const written = await configAdmin.write(mutate, expectedHash);
+  const written = write();
   if (planned) await planned.storeSecret();
   return written;
+}
+
+/** 渠道双源聚合 hash（乐观锁口径：任一侧变动即动锁，等价原全局 config 锁） */
+function aggregateChannelHash(store: ChannelStore, configHash: string): string {
+  const hashes = store
+    .load()
+    .records.map((r) => r.hash)
+    .sort();
+  return contentHash(`${hashes.join(',')}|${configHash}`);
 }
 
 /** `${cred:…}` 解析选项（loadConfig / 写前校验 / 热应用统一口径；review del-12d3576e #1/#10） */
@@ -364,10 +372,28 @@ export class ConfigApplyService {
     return next;
   }
 
+  /** channels/ 真源存储（一渠道一文件；arch/channels-store.md） */
+  private openChannelStore(): ChannelStore {
+    return new ChannelStore(join(getOctopiHome(), 'channels'));
+  }
+
+  /** 聚合 hash 乐观锁校验（expectedHash 省略=无锁写） */
+  private assertAggregateHash(
+    store: ChannelStore,
+    configHash: string,
+    expectedHash?: string,
+  ): void {
+    if (expectedHash === undefined) return;
+    const current = aggregateChannelHash(store, configHash);
+    if (expectedHash !== current) {
+      throw new ConfigConflictError(current);
+    }
+  }
+
   /**
-   * 渠道实例列表（脱敏投影）：channels[] 条目（剔除 type=http 控制台条目）+ 运行时状态。
+   * 渠道实例列表（脱敏投影）：channels/ 真源 ∪ octopi.json 只读兼容条目 + 运行时状态。
    *
-   * @returns 实例投影 + 当前配置 hash（后续写操作的乐观锁）
+   * @returns 实例投影 + 双源聚合 hash（后续写操作的乐观锁；任一侧变动即动锁）
    */
   getChannelsView(): {
     channels: Array<{
@@ -377,53 +403,80 @@ export class ConfigApplyService {
       secret: { set: boolean; ref: 'cred' | 'env' | 'other' | 'none' };
       state?: string;
       detail?: string;
+      source?: 'store' | 'legacy';
     }>;
     hash: string;
   } {
-    const { raw, hash } = this.deps.configAdmin.read();
-    const entries = (raw.channels ?? []) as Array<Record<string, unknown>>;
+    const { raw, hash: configHash } = this.deps.configAdmin.read();
+    const store = this.openChannelStore();
     const statuses = new Map(
       this.deps.gateway.getChannelStatuses().map((s) => [s.name, s] as const),
     );
-    const channels = entries
-      .filter((e) => e.type !== 'http')
-      .map((e) => {
-        const apiKey = typeof e.apiKey === 'string' ? e.apiKey : '';
-        // 注册键口径与装配一致：name 缺省回落插件 id（review #5）
-        const effectiveName = String(e.name ?? e.plugin ?? '');
-        const status = statuses.get(effectiveName);
-        return {
-          name: effectiveName,
-          plugin: String(e.plugin ?? e.type ?? ''),
-          options: (e.options ?? {}) as Record<string, unknown>,
-          // 脱敏投影：只报「设没设/引用形态」，绝不出值（密钥红线）
-          secret: {
-            set: apiKey !== '',
-            ref: ( /^\$\{cred:[\w.-]+\}$/.test(apiKey)
-              ? 'cred'
-              : /^\$\{[\w.-]+(?::-.*?)?\}$/.test(apiKey)
-                ? 'env'
-                : apiKey !== ''
-                  ? 'other'
-                  : 'none') as 'cred' | 'env' | 'other' | 'none',
-          },
-          ...(status?.state ? { state: status.state, detail: status.detail } : {}),
-        };
-      });
-    return { channels, hash };
+    /** 脱敏投影共用（密钥红线：只报设没设/引用形态，绝不出值） */
+    const project = (
+      effectiveName: string,
+      plugin: string,
+      options: Record<string, unknown>,
+      apiKey: string,
+      source: 'store' | 'legacy',
+    ) => {
+      const status = statuses.get(effectiveName);
+      return {
+        name: effectiveName,
+        plugin,
+        options,
+        secret: {
+          set: apiKey !== '',
+          ref: (/^\$\{cred:[\w.-]+\}$/.test(apiKey)
+            ? 'cred'
+            : /^\$\{[\w.-]+(?::-.*?)?\}$/.test(apiKey)
+              ? 'env'
+              : apiKey !== ''
+                ? 'other'
+                : 'none') as 'cred' | 'env' | 'other' | 'none',
+        },
+        source,
+        ...(status?.state ? { state: status.state, detail: status.detail } : {}),
+      };
+    };
+    const channels = [
+      // 真源（同名优先；legacy 同名让位——与装配 merge 口径一致）
+      ...store.load().records.map((r) =>
+        project(
+          r.channel.name,
+          r.channel.plugin,
+          r.channel.options,
+          r.channel.apiKeyRef,
+          'store',
+        ),
+      ),
+      ...((raw.channels ?? []) as Array<Record<string, unknown>>)
+        .filter((e) => e.type !== 'http')
+        .filter((e) => store.read(String(e.name ?? e.plugin ?? '')) === null)
+        .map((e) =>
+          project(
+            String(e.name ?? e.plugin ?? ''),
+            String(e.plugin ?? e.type ?? ''),
+            (e.options ?? {}) as Record<string, unknown>,
+            typeof e.apiKey === 'string' ? e.apiKey : '',
+            'legacy',
+          ),
+        ),
+    ];
+    return { channels, hash: aggregateChannelHash(store, configHash) };
   }
 
   /**
-   * 新建渠道实例（email 等插件渠道；type=http 控制台条目不在此面）。
+   * 新建渠道实例（email 等插件渠道；落 channels/ 一渠道一文件，arch/channels-store.md）。
    *
    * @param input - 实例声明
    * @param input.plugin - 插件 id（email …）
    * @param input.name - 实例名（唯一；同时是渠道 label / 凭证名后缀）
    * @param input.options - 插件 options（禁密钥形态键，由校验兜底）
-   * @param input.secret - 明文密钥 → 落凭证库（`channel-<name>`），apiKey 存 `${cred:…}` 引用
-   * @param input.apiKey - 显式引用形态（`${ENV}` / `${cred:…}`）原样落盘；与 secret 互斥
-   * @param expectedHash - 乐观锁（可省略=无锁写）
-   * @returns 写后 hash + restartRequired（渠道适配器启动注册，需重启生效）
+   * @param input.secret - 明文密钥 → 落凭证库（`channel-<name>`），apiKeyRef 存 `${cred:…}` 引用
+   * @param input.apiKey - 显式引用形态（`${ENV}` / `${cred:…}`）原样落文件；与 secret 互斥
+   * @param expectedHash - 聚合 hash 乐观锁（可省略=无锁写）
+   * @returns 写后聚合 hash + restartRequired（渠道适配器启动注册，需重启生效）
    * @throws `channel_exists` / `channel_invalid` / {@link ConfigConflictError}
    */
   async createChannelInstance(
@@ -447,50 +500,48 @@ export class ConfigApplyService {
         throw new Error('channel_invalid: plugin is required');
       }
       assertNoSecretShapedOptionKeys(input.options ?? {});
-      const { raw, hash } = this.deps.configAdmin.read();
-      const entries = (raw.channels ?? []) as Array<Record<string, unknown>>;
-      // 有效注册名 = name ?? plugin（装配口径）：无名旧式条目同样占名（review #5）
-      if (entries.some((e) => (e.name ?? e.plugin) === name)) {
+      const store = this.openChannelStore();
+      const { raw, hash: configHash } = this.deps.configAdmin.read();
+      // 重名检查双源（装配口径 name ?? plugin）：legacy 条目同样占名
+      const legacyEntries = (raw.channels ?? []) as Array<Record<string, unknown>>;
+      if (
+        store.read(name) !== null ||
+        legacyEntries.some((e) => (e.name ?? e.plugin) === name)
+      ) {
         throw new Error(`channel_exists: channel instance "${name}" already exists`);
       }
+      this.assertAggregateHash(store, configHash, expectedHash);
       const planned = planChannelApiKey(input, name);
-      const entry: Record<string, unknown> = {
-        plugin: input.plugin.trim(),
-        name,
-        options: input.options ?? {},
-        ...(planned.ref ? { apiKey: planned.ref } : {}),
-      };
-      // 写序编排（v0.147.2 时序修复）：新凭证名 vault 先行（config 写前校验展开新
-      // `${cred:}` 引用时凭证必须已落库），config 失败删新名回滚=零变化；
-      // 换密/无密钥保持 config 先行（del-12d3576e #3 语义不变）。
-      const written = await writeConfigWithCredential(
-        this.deps.configAdmin,
+      // 写序编排（v0.147.2 时序修复，载体=channels/ 文件）：新凭证名 vault 先行 + 失败回滚
+      const written = await writeChannelWithCredential(
+        () =>
+          store.create({
+            name,
+            plugin: input.plugin.trim(),
+            apiKeyRef: planned.ref,
+            options: input.options ?? {},
+          }),
         planned,
-        (rawMut) => {
-          const list = (rawMut.channels ?? []) as Array<Record<string, unknown>>;
-          list.push(entry);
-          rawMut.channels = list;
-        },
-        expectedHash ?? hash,
       );
-      this.audit('channel.create', `新建渠道实例 ${name}（${entry.plugin}）`, {
+      const hashAfter = aggregateChannelHash(store, configHash);
+      this.audit('channel.create', `新建渠道实例 ${name}（${input.plugin.trim()}）`, {
         target: name,
-        hashBefore: hash,
+        hashBefore: configHash,
         hashAfter: written.hash,
-        backupPath: written.backupPath,
       });
-      return { hash: written.hash, restartRequired: true };
+      return { hash: hashAfter, restartRequired: true };
     });
   }
 
   /**
-   * 更新渠道实例（name 为身份不可改；options / 密钥可改）。
+   * 更新渠道实例（name 为身份不可改；options / 密钥可改）。legacy（octopi.json）条目
+   * 只读——管理面拒绝改写，先迁移到 channels/（不静默双写）。
    *
    * @param name - 实例名
    * @param input - 变更集（省略字段不动）
-   * @param expectedHash - 乐观锁（可省略=无锁写）
-   * @returns 写后 hash + restartRequired
-   * @throws `channel_not_found` / `channel_invalid` / {@link ConfigConflictError}
+   * @param expectedHash - 聚合 hash 乐观锁（可省略=无锁写）
+   * @returns 写后聚合 hash + restartRequired
+   * @throws `channel_not_found` / `channel_legacy_readonly` / `channel_invalid` / {@link ConfigConflictError}
    */
   async updateChannelInstance(
     name: string,
@@ -498,66 +549,77 @@ export class ConfigApplyService {
     expectedHash?: string,
   ): Promise<{ hash: string; restartRequired: true }> {
     return this.withChannelWriteLock(async () => {
-      const { raw, hash } = this.deps.configAdmin.read();
-      const entries = (raw.channels ?? []) as Array<Record<string, unknown>>;
-      // 有效注册名口径同 create（name ?? plugin）
-      const idx = entries.findIndex((e) => (e.name ?? e.plugin) === name);
-      if (idx < 0) throw new Error(`channel_not_found: channel instance "${name}" not found`);
-      if (entries[idx]!.type === 'http') {
-        throw new Error('channel_invalid: the http console channel is not managed here');
+      const store = this.openChannelStore();
+      const { raw, hash: configHash } = this.deps.configAdmin.read();
+      this.assertAggregateHash(store, configHash, expectedHash);
+      const current = store.read(name);
+      if (current === null) {
+        const legacy = ((raw.channels ?? []) as Array<Record<string, unknown>>).find(
+          (e) => (e.name ?? e.plugin) === name,
+        );
+        if (legacy && legacy.type !== 'http') {
+          throw new Error(
+            `channel_legacy_readonly: "${name}" lives in octopi.json channels[] (read-only legacy) — migrate it to ~/.octopi/channels/${name}.json first`,
+          );
+        }
+        throw new Error(`channel_not_found: channel instance "${name}" not found`);
       }
       if (input.options !== undefined) assertNoSecretShapedOptionKeys(input.options);
       const planned =
         input.secret !== undefined || input.apiKey !== undefined
           ? planChannelApiKey(input, name)
           : undefined;
-      // 写序编排（v0.147.2 时序修复）：换密同名已存在 → config 先行（失败不触碰现役
-      // 密钥）；新加密钥（vault 无该名）→ vault 先行 + config 失败删回滚。
-      const written = await writeConfigWithCredential(
-        this.deps.configAdmin,
+      // 写序编排（v0.147.2 时序修复）：换密同名已存在 → 文件先行；新加密钥 → vault 先行+回滚
+      const written = await writeChannelWithCredential(
+        () =>
+          store.update(name, (rawMut) => {
+            const next = { ...rawMut };
+            if (input.options !== undefined) next.options = input.options;
+            if (planned) {
+              if (planned.ref === '') delete next.apiKeyRef;
+              else next.apiKeyRef = planned.ref;
+            }
+            return next;
+          }),
         planned,
-        (rawMut) => {
-          const list = (rawMut.channels ?? []) as Array<Record<string, unknown>>;
-          const target = list.find((e) => (e.name ?? e.plugin) === name);
-          if (!target) throw new Error(`channel_not_found: channel instance "${name}" not found`);
-          if (input.options !== undefined) target.options = input.options;
-          if (planned) {
-            if (planned.ref === '') delete target.apiKey;
-            else target.apiKey = planned.ref;
-          }
-        },
-        expectedHash ?? hash,
       );
+      const hashAfter = aggregateChannelHash(store, this.deps.configAdmin.read().hash);
       this.audit('channel.update', `更新渠道实例 ${name}`, {
         target: name,
-        hashBefore: hash,
+        hashBefore: configHash,
         hashAfter: written.hash,
-        backupPath: written.backupPath,
       });
-      return { hash: written.hash, restartRequired: true };
+      return { hash: hashAfter, restartRequired: true };
     });
   }
 
   /**
-   * 删除渠道实例（引用检查：有通知端点引用即 fail-loud，不静默失效）。
+   * 删除渠道实例（引用检查：有通知端点引用即 fail-loud，不静默失效）。legacy 条目只读。
    *
    * @param name - 实例名
-   * @param expectedHash - 乐观锁（可省略=无锁写）
-   * @returns 写后 hash + restartRequired
-   * @throws `channel_not_found` / `channel_in_use` / {@link ConfigConflictError}
+   * @param expectedHash - 聚合 hash 乐观锁（可省略=无锁写）
+   * @returns 写后聚合 hash + restartRequired
+   * @throws `channel_not_found` / `channel_legacy_readonly` / `channel_in_use` / {@link ConfigConflictError}
    */
   async deleteChannelInstance(
     name: string,
     expectedHash?: string,
   ): Promise<{ hash: string; restartRequired: true }> {
     return this.withChannelWriteLock(async () => {
-      const { raw, hash } = this.deps.configAdmin.read();
-      const entries = (raw.channels ?? []) as Array<Record<string, unknown>>;
-      // 有效注册名口径同 create（name ?? plugin）
-      const idx = entries.findIndex((e) => (e.name ?? e.plugin) === name);
-      if (idx < 0) throw new Error(`channel_not_found: channel instance "${name}" not found`);
-      if (entries[idx]!.type === 'http') {
-        throw new Error('channel_invalid: the http console channel is not managed here');
+      const store = this.openChannelStore();
+      const { raw, hash: configHash } = this.deps.configAdmin.read();
+      this.assertAggregateHash(store, configHash, expectedHash);
+      const current = store.read(name);
+      if (current === null) {
+        const legacy = ((raw.channels ?? []) as Array<Record<string, unknown>>).find(
+          (e) => (e.name ?? e.plugin) === name,
+        );
+        if (legacy && legacy.type !== 'http') {
+          throw new Error(
+            `channel_legacy_readonly: "${name}" lives in octopi.json channels[] (read-only legacy) — migrate it to ~/.octopi/channels/${name}.json first`,
+          );
+        }
+        throw new Error(`channel_not_found: channel instance "${name}" not found`);
       }
       // 引用检查（对齐 endpoint_in_use 口径）：端点挂在渠道实例上，删实例不能静默断链
       const referencing = this.deps.gateway
@@ -571,18 +633,14 @@ export class ConfigApplyService {
       }
       // give-up（review #11）：凭证库 `channel-<name>` 条目不随删清理（无删除 API），
       // 留孤儿凭证——重建同名实例会覆盖，不构成泄漏面（vault 本身 0700 + 加密）。
-      const written = await this.deps.configAdmin.write((rawMut) => {
-        rawMut.channels = ((rawMut.channels ?? []) as Array<Record<string, unknown>>).filter(
-          (e) => (e.name ?? e.plugin) !== name,
-        );
-      }, expectedHash ?? hash);
+      store.delete(name);
+      const hashAfter = aggregateChannelHash(store, configHash);
       this.audit('channel.delete', `删除渠道实例 ${name}`, {
         target: name,
-        hashBefore: hash,
-        hashAfter: written.hash,
-        backupPath: written.backupPath,
+        hashBefore: configHash,
+        hashAfter,
       });
-      return { hash: written.hash, restartRequired: true };
+      return { hash: hashAfter, restartRequired: true };
     });
   }
 

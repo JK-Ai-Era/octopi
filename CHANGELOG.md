@@ -6,6 +6,32 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.148.0 (2026-12-15)
+
+### Added
+
+- **渠道账号资源化**（大功能批次开段；arch/channels-store.md，大哥 2026-12-15 三连拍板）：
+  - `~/.octopi/channels/` 一渠道实例一文件（声明真源）：`ChannelStore` CRUD（hash 乐观锁、
+    0600 先收紧后写、lstat 拒 symlink、先校验后落盘、未知键不丢）+ 双源归集
+    `mergeChannelEntries`（channels/ 真源 ∪ octopi.json 只读兼容，同名真源优先+告警）。
+  - **归属双字段**（对齐 multi-tenancy §3）：`tenantId`+`ownerUserId`，读侧容缺=默认归属，
+    隔离语义后置 registry 收编时启用。
+  - **密钥红线**：`apiKeyRef` 只许 `${cred:}/${ENV}` 引用形态，明文落文件直接拒（含手改
+    塞入 → load errors 清单 fail-loud）；凭证写序 v0.147.2 语义原样迁移（新名 vault 先行
+    +失败回滚零残留；换密文件先行）。
+  - daemon 装配改双源读（store 密钥走 expandEnvPlaceholders+vault-ref 单源展开；
+    legacy 有内容即打「只读兼容将移除」启动告警）；config-apply 渠道 CRUD 换轨
+    ChannelStore（写回不再碰 octopi.json；legacy 条目管理面只读、操作 fail-loud 提示
+    迁移）；API 乐观锁=双源聚合 hash（语义等价原全局锁）。
+  - `docs/domains.yaml` 登记 activation/channels 模块目录。+13 测试钉
+    （store 8 + 归集 1 + channel-admin 适配 4）。
+
+### Noted
+
+- 批次剩余（同批后续 patch）：jobs/notifications 补归属字段、跨进程修复（run-serve-child
+  工具读 channels/+凭证库自建连接——email 工具空表根因）、集成页白名单字段、weixin_pair
+  同病核实。
+
 ## v0.147.12 (2026-12-15)
 
 ### Added

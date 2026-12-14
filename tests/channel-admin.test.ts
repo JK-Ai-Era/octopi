@@ -4,7 +4,7 @@
  * 覆盖：secret→凭证库（`${cred:channel-<name>}` 引用入 config、明文不落 octopi.json）、
  * 明文 apiKey 拒收、重名/引用检查、http 控制台条目不可管、乐观锁冲突、脱敏投影、体检委托。
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -88,11 +88,15 @@ describe('渠道实例管理', () => {
       secret: 's3cret-pass',
     });
     expect(created.restartRequired).toBe(true);
-    // config 落引用，明文不进 octopi.json
+    // 落 channels/ 一渠道一文件（apiKeyRef 引用形态），明文不进任何声明文件
+    const file = JSON.parse(
+      readFileSync(join(home, 'channels', 'email-work.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(file.apiKeyRef).toBe('${cred:channel-email-work}');
     const raw = configAdmin.read().raw as { channels: Array<Record<string, unknown>> };
-    const entry = raw.channels.find((c) => c.name === 'email-work')!;
-    expect(entry.apiKey).toBe('${cred:channel-email-work}');
+    expect(raw.channels.find((c) => c.name === 'email-work')).toBeUndefined();
     expect(JSON.stringify(raw)).not.toContain('s3cret-pass');
+    expect(JSON.stringify(file)).not.toContain('s3cret-pass');
     // 凭证库可解析出明文
     expect(resolveCredentialRefSync(home, 'channel-email-work')).toBe('s3cret-pass');
     // 脱敏投影：只报 set/ref，不出值
@@ -100,8 +104,8 @@ describe('渠道实例管理', () => {
     const projected = view.channels.find((c) => c.name === 'email-work')!;
     expect(projected.secret).toEqual({ set: true, ref: 'cred' });
     expect(JSON.stringify(view)).not.toContain('s3cret-pass');
-    // http 控制台条目不进投影
-    expect(view.channels.map((c) => c.name)).toEqual(['weixin', 'email-work']);
+    // 真源在前（同名 legacy 让位）；http 控制台条目不进投影
+    expect(view.channels.map((c) => c.name)).toEqual(['email-work', 'weixin']);
   });
 
   it('明文 apiKey 拒收（必须走 secret）；secret 与 apiKey 互斥', async () => {
@@ -133,26 +137,34 @@ describe('渠道实例管理', () => {
   it('删除引用检查：有端点引用 fail-loud（channel_in_use）', async () => {
     const gateway = fakeGateway({
       listNotificationEndpoints: () => ({
-        endpoints: [{ id: 'endpoint-a', channel: 'weixin' }],
+        endpoints: [{ id: 'endpoint-a', channel: 'chan-a' }],
         errors: [],
       }),
     });
     const service = makeService(fakeConfigAdmin(baseConfig), gateway);
-    await expect(service.deleteChannelInstance('weixin')).rejects.toThrow(/channel_in_use/);
+    await service.createChannelInstance({ plugin: 'email', name: 'chan-a', options: {} });
+    await expect(service.deleteChannelInstance('chan-a')).rejects.toThrow(/channel_in_use/);
   });
 
-  it('删除成功后条目移除；乐观锁冲突传播 ConfigConflictError', async () => {
+  it('删除成功后文件移除；乐观锁冲突传播 ConfigConflictError；legacy 只读', async () => {
     const configAdmin = fakeConfigAdmin(baseConfig);
     const service = makeService(configAdmin, fakeGateway());
-    // 冲突先行（存在的实例 + 过期 hash → ConfigConflictError 透传）
-    await expect(service.updateChannelInstance('weixin', { options: {} }, 'stale-hash')).rejects.toThrow(
+    await service.createChannelInstance({ plugin: 'email', name: 'chan-b', options: {} });
+    // 冲突先行（过期 hash → ConfigConflictError 透传）
+    await expect(service.updateChannelInstance('chan-b', { options: {} }, 'stale-hash')).rejects.toThrow(
       ConfigConflictError,
     );
-    await service.deleteChannelInstance('weixin');
+    await service.deleteChannelInstance('chan-b');
+    expect(existsSync(join(home, 'channels', 'chan-b.json'))).toBe(false);
     const raw = configAdmin.read().raw as { channels: Array<Record<string, unknown>> };
-    // http 控制台条目按设计保留（此面只管插件渠道实例）
-    expect(raw.channels).toHaveLength(1);
-    expect(raw.channels[0]!.type).toBe('http');
+    // legacy 条目只读：更新/删除 fail-loud 提示迁移；http 条目按设计保留
+    await expect(service.updateChannelInstance('weixin', { options: {} })).rejects.toThrow(
+      /channel_legacy_readonly/,
+    );
+    await expect(service.deleteChannelInstance('weixin')).rejects.toThrow(
+      /channel_legacy_readonly/,
+    );
+    expect(raw.channels).toHaveLength(2);
   });
 
   it('体检委托 gateway.checkChannelInstance（未注册如实 not_active）', async () => {
@@ -320,8 +332,12 @@ describe('渠道实例管理', () => {
     const raw = JSON.parse(readFileSync(configPath, 'utf8')) as {
       channels: Array<Record<string, unknown>>;
     };
-    const entry = raw.channels.find((e) => e.name === 'QQ');
-    expect(entry?.apiKey).toBe('${cred:channel-QQ}');
+    // 换轨：声明落 channels/QQ.json（apiKeyRef 引用形态），octopi.json 不再承载
+    expect(raw.channels.find((e) => e.name === 'QQ')).toBeUndefined();
+    const file = JSON.parse(
+      readFileSync(join(home, 'channels', 'QQ.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(file.apiKeyRef).toBe('${cred:channel-QQ}');
   });
 
   it('v0.147.2 回归钉：config 写失败 → 新名凭证回滚（零残留）', async () => {

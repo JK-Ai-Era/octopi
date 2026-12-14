@@ -1773,9 +1773,52 @@ async function startGatewayBlocking(
   // 插件 Channel 装配（channels[].plugin → 命名贡献工厂）：与 HttpChannelAdapter
   // 同生命周期（gateway start/stop 驱动 adapter.start/stop）。fail-closed：引用未注册
   // 贡献、工厂返回坏形状、未知内置类型都在启动时报真实原因，不静默丢弃。
+  // 双源（arch/channels-store.md §4）：~/.octopi/channels/ 真源 ∪ octopi.json channels[]
+  // 只读兼容；同名真源优先；legacy 条目告警（不静默迁移）。
   {
     const { createChannelAdapterFromConfig } = await import('@octopi-agent/engine/config.js');
-    for (const entry of config.channels ?? []) {
+    const { ChannelStore } = await import(
+      '@octopi-agent/engine/harness/activation/channels/store.js'
+    );
+    const { mergeChannelEntries } = await import(
+      '@octopi-agent/engine/harness/activation/channels/sources.js'
+    );
+    const { expandEnvPlaceholders } = await import('@octopi-agent/engine/config-admin/env.js');
+    const { resolveCredentialRefSync } = await import(
+      '@octopi-agent/engine/harness/governance/credentials/vault-ref.js'
+    );
+    const channelStore = new ChannelStore(join(getOctopiHome(), 'channels'));
+    const storeLoad = channelStore.load();
+    for (const bad of storeLoad.errors) {
+      console.warn(
+        `[CLI] channel file ${bad.path}: ${bad.error} — skipped (fail-loud: fix or remove the file)`,
+      );
+    }
+    const legacyEntries = (config.channels ?? []) as Array<Record<string, unknown>>;
+    if (legacyEntries.length > 0) {
+      console.warn(
+        '[CLI] octopi.json channels[] is read-only legacy — move entries to ~/.octopi/channels/<name>.json (same name wins over legacy); this key will be removed',
+      );
+    }
+    const merged = mergeChannelEntries(storeLoad.records, legacyEntries);
+    for (const warning of merged.warnings) {
+      console.warn(`[CLI] ${warning}`);
+    }
+    for (const sourced of merged.entries) {
+      const entry = { ...sourced.entry } as {
+        type?: string;
+        plugin?: string;
+        name?: string;
+        apiKey?: string;
+        options?: Record<string, unknown>;
+        tenantId?: string;
+      };
+      // store 条目的密钥是引用形态（文件拒明文）：走 ${ENV}/${cred:} 展开单源
+      if (sourced.source === 'store' && typeof entry.apiKey === 'string' && entry.apiKey !== '') {
+        entry.apiKey = expandEnvPlaceholders(entry.apiKey, {
+          resolveCredentialRef: (name) => resolveCredentialRefSync(getOctopiHome(), name),
+        });
+      }
       if (entry.plugin === undefined) {
         if (entry.type === undefined) {
           throw new Error('Channel: exactly one of type | plugin must be set');
@@ -1793,7 +1836,7 @@ async function startGatewayBlocking(
           `[CLI] channel "${entry.plugin}": session.dmScope is "main" — all senders share one session; set "per-conversation" (IM groups) or "per-peer" for multi-user deployments`,
         );
       }
-      const adapter = await createChannelAdapterFromConfig(entry, (ref) =>
+      const adapter = await createChannelAdapterFromConfig(entry as never, (ref) =>
         gateway.resolvePluginChannelFactory(ref),
       );
       gateway.registerChannel(adapter, entry.tenantId ? { tenantId: entry.tenantId } : undefined);
