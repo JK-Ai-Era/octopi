@@ -19,14 +19,6 @@ export declare function loadEmailAccounts(): {
   badPaths: string[];
 };
 
-/**
- * 解析单个账号（fail-loud：未命名且多账号/未知名/损坏文件都如实报）。
- *
- * @param requestedName - 实例名（单账号可省）
- * @returns 账号（含内存态明文 apiKey）
- */
-export declare function resolveEmailAccount(requestedName?: string): Record<string, unknown>;
-
 /** OCTOPI_HOME 解析。 */
 export declare function octopiHome(): string;
 

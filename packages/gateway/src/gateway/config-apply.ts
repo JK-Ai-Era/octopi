@@ -36,7 +36,8 @@ import { assertSafeConfigName, assertSafePersonaFileName } from '@octopi-agent/e
 import { CredentialStore } from '@octopi-agent/engine/harness/governance/credentials/store.js';
 import { resolveCredentialRefSync } from '@octopi-agent/engine/harness/governance/credentials/vault-ref.js';
 import { ChannelStore, type ChannelFileRecord } from '@octopi-agent/engine/harness/activation/channels/store.js';
-import { contentHash } from '@octopi-agent/engine/harness/activation/channels/types.js';
+import { contentHash, assertNoSecretShapedOptionKeys } from '@octopi-agent/engine/harness/activation/channels/types.js';
+import { effectiveChannelName } from '@octopi-agent/engine/harness/activation/channels/sources.js';
 import { channelInstanceNameError } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import { expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
 import { redactProvider, redactEmbedding, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
@@ -208,31 +209,8 @@ function extractAgentIds(refs: string[]): string[] {
 
 /** `~` 展开复用 engine/paths 的单一实现（#15） */
 
-/** options 密钥形态键写入侧拒绝（与 email 插件 adapter 构建期守卫同语义的第二层防线；双层都 fail-closed） */
-const SECRET_SHAPED_OPTION_KEY = /pass|password|auth|token|secret|apikey|credential/i;
-
-/**
- * options 密钥形态键递归拒绝（review #4：options 会落 octopi.json 并随投影回显，密钥只能走 secret）。
- *
- * @param options - 待写入的插件 options
- * @param path - 错误信息里的路径前缀（递归用）
- * @throws `channel_invalid: …`——发现密钥形态键
- */
-function assertNoSecretShapedOptionKeys(
-  options: Record<string, unknown>,
-  path = 'options',
-): void {
-  for (const [key, value] of Object.entries(options)) {
-    if (SECRET_SHAPED_OPTION_KEY.test(key)) {
-      throw new Error(
-        `channel_invalid: ${path}.${key} looks like a secret — secrets go via secret (credential vault), never options`,
-      );
-    }
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      assertNoSecretShapedOptionKeys(value as Record<string, unknown>, `${path}.${key}`);
-    }
-  }
-}
+// options 密钥形态键判定已收敛单源（activation/channels/types.assertNoSecretShapedOptionKeys，
+// review M3：gateway 管理面/插件工具进程/渠道文件校验同口径，Set∪正则取严）。
 
 /**
  * 渠道实例密钥入参规划（无副作用；review #3 的写序收口、#6 的引用面收口）。
@@ -333,13 +311,14 @@ async function writeChannelWithCredential(
   return written;
 }
 
-/** 渠道双源聚合 hash（乐观锁口径：任一侧变动即动锁，等价原全局 config 锁） */
+/** 渠道双源聚合 hash（乐观锁口径：任一侧变动即动锁） */
 function aggregateChannelHash(store: ChannelStore, configHash: string): string {
-  const hashes = store
-    .load()
-    .records.map((r) => r.hash)
-    .sort();
-  return contentHash(`${hashes.join(',')}|${configHash}`);
+  // review M2 盲区修：文件名与内容 hash 都进聚合（改名/换文件可感知）；坏文件的
+  // 报错行同样进感知集（新增损坏文件也动锁）。
+  const load = store.load();
+  const parts = load.records.map((r) => `${r.channel.name}:${r.hash}`).sort();
+  const broken = load.errors.map((e) => `${e.path}:${e.error}`).sort();
+  return contentHash(`${parts.join(',')}#${broken.join(',')}|${configHash}`);
 }
 
 /** `${cred:…}` 解析选项（loadConfig / 写前校验 / 热应用统一口径；review del-12d3576e #1/#10） */
@@ -441,27 +420,53 @@ export class ConfigApplyService {
     };
     const channels = [
       // 真源（同名优先；legacy 同名让位——与装配 merge 口径一致）
-      ...store.load().records.map((r) =>
-        project(
+      ...store.load().records.map((r) => ({
+        ...project(
           r.channel.name,
           r.channel.plugin,
           r.channel.options,
           r.channel.apiKeyRef,
           'store',
         ),
-      ),
+        tenantId: r.channel.tenantId,
+        ownerUserId: r.channel.ownerUserId,
+      })),
       ...((raw.channels ?? []) as Array<Record<string, unknown>>)
         .filter((e) => e.type !== 'http')
-        .filter((e) => store.read(String(e.name ?? e.plugin ?? '')) === null)
-        .map((e) =>
-          project(
-            String(e.name ?? e.plugin ?? ''),
-            String(e.plugin ?? e.type ?? ''),
-            (e.options ?? {}) as Record<string, unknown>,
-            typeof e.apiKey === 'string' ? e.apiKey : '',
-            'legacy',
-          ),
-        ),
+        .flatMap((e) => {
+          // review L2：有效名单源（空串名回落 plugin）+ 单条容错（坏名不打崩整个视图）
+          const effectiveName = effectiveChannelName(e);
+          try {
+            if (store.read(effectiveName) !== null) return [];
+            return [
+              {
+                ...project(
+                  effectiveName,
+                  String(e.plugin ?? e.type ?? ''),
+                  (e.options ?? {}) as Record<string, unknown>,
+                  typeof e.apiKey === 'string' ? e.apiKey : '',
+                  'legacy',
+                ),
+                tenantId: 'default',
+                ownerUserId: 'default',
+              },
+            ];
+          } catch {
+            return [
+              {
+                name: effectiveName,
+                plugin: String(e.plugin ?? e.type ?? ''),
+                options: {},
+                secret: { set: false, ref: 'none' as const },
+                source: 'legacy' as const,
+                tenantId: 'default',
+                ownerUserId: 'default',
+                state: 'degraded',
+                detail: 'unreadable legacy entry (bad name) — migrate or remove it',
+              },
+            ];
+          }
+        }),
     ];
     return { channels, hash: aggregateChannelHash(store, configHash) };
   }
@@ -506,7 +511,7 @@ export class ConfigApplyService {
       const legacyEntries = (raw.channels ?? []) as Array<Record<string, unknown>>;
       if (
         store.read(name) !== null ||
-        legacyEntries.some((e) => (e.name ?? e.plugin) === name)
+        legacyEntries.some((e) => effectiveChannelName(e) === name)
       ) {
         throw new Error(`channel_exists: channel instance "${name}" already exists`);
       }
@@ -523,7 +528,7 @@ export class ConfigApplyService {
           }),
         planned,
       );
-      const hashAfter = aggregateChannelHash(store, configHash);
+      const hashAfter = aggregateChannelHash(store, this.deps.configAdmin.read().hash);
       this.audit('channel.create', `新建渠道实例 ${name}（${input.plugin.trim()}）`, {
         target: name,
         hashBefore: configHash,
@@ -555,9 +560,9 @@ export class ConfigApplyService {
       const current = store.read(name);
       if (current === null) {
         const legacy = ((raw.channels ?? []) as Array<Record<string, unknown>>).find(
-          (e) => (e.name ?? e.plugin) === name,
+          (e) => e.type !== 'http' && effectiveChannelName(e) === name,
         );
-        if (legacy && legacy.type !== 'http') {
+        if (legacy) {
           throw new Error(
             `channel_legacy_readonly: "${name}" lives in octopi.json channels[] (read-only legacy) — migrate it to ~/.octopi/channels/${name}.json first`,
           );
@@ -580,7 +585,7 @@ export class ConfigApplyService {
               else next.apiKeyRef = planned.ref;
             }
             return next;
-          }),
+          }, current.hash),
         planned,
       );
       const hashAfter = aggregateChannelHash(store, this.deps.configAdmin.read().hash);
@@ -612,9 +617,9 @@ export class ConfigApplyService {
       const current = store.read(name);
       if (current === null) {
         const legacy = ((raw.channels ?? []) as Array<Record<string, unknown>>).find(
-          (e) => (e.name ?? e.plugin) === name,
+          (e) => e.type !== 'http' && effectiveChannelName(e) === name,
         );
-        if (legacy && legacy.type !== 'http') {
+        if (legacy) {
           throw new Error(
             `channel_legacy_readonly: "${name}" lives in octopi.json channels[] (read-only legacy) — migrate it to ~/.octopi/channels/${name}.json first`,
           );
@@ -633,8 +638,8 @@ export class ConfigApplyService {
       }
       // give-up（review #11）：凭证库 `channel-<name>` 条目不随删清理（无删除 API），
       // 留孤儿凭证——重建同名实例会覆盖，不构成泄漏面（vault 本身 0700 + 加密）。
-      store.delete(name);
-      const hashAfter = aggregateChannelHash(store, configHash);
+      store.delete(name, current.hash);
+      const hashAfter = aggregateChannelHash(store, this.deps.configAdmin.read().hash);
       this.audit('channel.delete', `删除渠道实例 ${name}`, {
         target: name,
         hashBefore: configHash,

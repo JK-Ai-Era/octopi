@@ -6,6 +6,30 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.148.4 (2026-12-15)
+
+### Fixed
+
+- 批次独立 review（del-c6a6771b，3H/4M/4L）全 11 条处置：
+  - **H1 密钥红线可绕**：`${VAR:-default}` 默认值明文可落文件 → 引用形态白名单收紧为
+    精确 `${cred:NAME}` / `${VAR}`（默认值形态/非法形态一律拒，含 API 与手改双通道）。
+  - **H2 坏源静默**：工具路径丢弃 badPaths/损坏 legacy → 全量上浮（`email_accounts` 带
+    `badPaths` 字段、解析错误带坏源清单、legacy 损坏与 ENOENT 区分）；坏账号不连坐。
+  - **H3 展开静默**：`${VAR}` 缺失不再静默空串/字面量——缺失 fail-loud，展开值进打码
+    注册表；残留 `${...}` 非法形态拒。
+  - **M1 刷新失效**：SMTP shim 随记录重建（闭包旧密钥不再抵消"每次刷新"）。
+  - **M2 乐观锁盲区**：聚合 hash 纳入文件名与坏源行（改名/坏文件可感知）；update/delete
+    传 per-file CAS；返回 hash 口径统一写后重读。
+  - **M3 双实现漂移**：密钥形态键判定收敛单源（channels/types，Set∪正则取严），
+    gateway/插件/文件校验三处同口径。
+  - **M4 归属未贯通**：sources 映射补 ownerUserId；view 投影带归属。
+  - **L1** 构造期 chmod 拒 symlink（不跟随收紧链接目标）；**L2** 有效名判定单源
+    （effectiveChannelName）+ 视图单条容错（坏 legacy 名不再打崩 500）；**L3** 测试缝
+    声明前移；**L4** 删死代码 resolveEmailAccount + 测试密钥改真 `${VAR}` 形态
+    （原 `${ENV:...}` 从不被展开——假密钥当字面量穿测试，review 点名属实）。
+- 显式后置记档：jobs/notifications 的 create 归属显式入参（现经手改文件带入）随
+  registry 收编一次做（arch/channels-store.md §7 口径）。
+
 ## v0.148.3 (2026-12-15)
 
 ### Added

@@ -66,6 +66,8 @@ export class ChannelStore {
     for (const entry of readdirSync(dir)) {
       if (!CHANNEL_FILE_RE.test(entry)) continue;
       try {
+        // review L1：symlink 不许 chmod 跟随收紧链接目标（与 readFile 拒 symlink 同口径）
+        if (lstatSync(join(dir, entry)).isSymbolicLink()) continue;
         restrictToOwner(join(dir, entry), 'file');
       } catch (err) {
         // 单文件收紧失败显式告警不静默；目录已收紧，此后新写入安全

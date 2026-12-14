@@ -28,22 +28,9 @@
 import { createTransport } from 'nodemailer';
 import { buildImapOptions, probeImap } from './imap.mjs';
 import { registerEmailAttachmentTool, registerEmailReadTools, registerEmailSendTools } from './tools.mjs';
+import { assertNoSecretShapedOptionKeys } from '@octopi-agent/engine/harness/activation/channels/types.js';
 
-/** 任意深度禁止出现的密钥形态键名（密钥只走 apiKey / 凭证通道） */
-const BANNED_SECRET_KEYS = new Set([
-  'pass',
-  'password',
-  'passwd',
-  'secret',
-  'token',
-  'auth',
-  'apikey',
-  'api_key',
-  'accesskey',
-  'access_key',
-  'passphrase',
-  'credentials',
-]);
+/** 密钥形态键判定已收敛单源（activation/channels/types.assertNoSecretShapedOptionKeys，review M3） */
 
 /** options 顶层允许的键（未知键 fail-loud——与 feishu-channel 校验严格度对齐） */
 const ALLOWED_OPTION_KEYS = new Set([
@@ -71,22 +58,19 @@ function requireNonEmptyString(value, name) {
 }
 
 /**
- * 递归拒绝密钥形态键（nodemailer 的 `auth: { pass }` 等嵌套形态一并堵死）
+ * 递归拒绝密钥形态键（nodemailer 的 `auth: { pass }` 等嵌套形态一并堵死）——
+ * 判定收敛单源（review M3：插件/管理面/文件校验同口径，Set∪正则取严）。
  *
  * @param {unknown} value - 任意 JSON 值
  * @param {string} path - 错误信息用的键路径
  */
 function assertNoSecretKeys(value, path) {
-  if (Array.isArray(value)) {
-    value.forEach((child, i) => assertNoSecretKeys(child, `${path}[${i}]`));
-    return;
-  }
-  if (typeof value !== 'object' || value === null) return;
-  for (const [key, child] of Object.entries(value)) {
-    if (BANNED_SECRET_KEYS.has(key.toLowerCase())) {
-      throw new Error(`email channel: options.${path}.${key} is forbidden — secrets go through apiKey`);
-    }
-    assertNoSecretKeys(child, `${path}.${key}`);
+  try {
+    assertNoSecretShapedOptionKeys(value, path);
+  } catch (err) {
+    throw new Error(
+      `email channel: options.${path} contains a secret-shaped key — secrets go through apiKey (${err instanceof Error ? err.message : String(err)})`,
+    );
   }
 }
 

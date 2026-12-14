@@ -141,13 +141,17 @@ export function validateChannelDefinition(
   if (raw.apiKeyRef !== undefined && typeof raw.apiKeyRef !== 'string') {
     throw new ChannelValidationError('apiKeyRef must be a string (credential reference form)');
   }
-  // 密钥红线：文件里只许引用形态，明文拒绝（${...} 形态或空）
+  // 密钥红线（review H1 收紧）：只许两种精确形态——${cred:NAME}（凭证库引用）与
+  // ${VAR}（纯环境变量名）。${VAR:-default} 的默认值可承载明文落文件；${ENV:…} 等
+  // 非法形态会被展开层当字面量密码使用——两类一律拒绝。
   const apiKeyRef = raw.apiKeyRef as string | undefined;
-  if (apiKeyRef !== undefined && apiKeyRef !== '' && !apiKeyRef.startsWith('${')) {
+  if (apiKeyRef !== undefined && apiKeyRef !== '' && !isSecretReference(apiKeyRef)) {
     throw new ChannelValidationError(
-      'apiKeyRef must be a reference form (${cred:…}/${ENV}); plaintext secrets never land in channel files',
+      'apiKeyRef must be exactly ${cred:NAME} or ${VAR}; plaintext or default-valued secrets never land in channel files',
     );
   }
+  // 密钥形态键递归拒（review M3）：工具进程与主进程/管理面同一判定（单源在此）
+  assertNoSecretShapedOptionKeys(options);
   const now = opts.now;
   return {
     name,
@@ -159,4 +163,48 @@ export function validateChannelDefinition(
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
   };
+}
+
+/**
+ * 密钥引用白名单形态（review H1）：仅 `${cred:NAME}`（凭证库）与 `${VAR}`（纯 env 名）。
+ *
+ * @param ref - apiKeyRef 原文
+ * @returns 是否合法引用形态
+ */
+export function isSecretReference(ref: string): boolean {
+  return /^\$\{cred:[\w.-]+\}$/.test(ref) || /^\$\{[A-Za-z_][\w]*\}$/.test(ref);
+}
+
+/** 密钥形态键黑名单（递归拒；auth 不可配置——唯一凭据=apiKeyRef）。 */
+const SECRET_SHAPED_KEYS = new Set([
+  'password',
+  'pass',
+  'secret',
+  'token',
+  'apiKey',
+  'api_key',
+  'accessKey',
+  'access_key',
+  'auth',
+]);
+
+/**
+ * options 内禁密钥形态键（递归）——单源判定（review M3）：gateway 管理面、插件
+ * 工具进程、渠道文件校验同用本实现，勿各抄一份。
+ *
+ * @param value - 待检对象（options 树）
+ * @param path - 当前路径（报错用）
+ * @throws 命中密钥形态键
+ */
+export function assertNoSecretShapedOptionKeys(value: unknown, path = 'options'): void {
+  if (typeof value !== 'object' || value === null) return;
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    // 取严合并（review M3 单源化）：精确键黑名单 ∪ 子串正则（与 gateway 管理面原语义同宽或更严）
+    if (SECRET_SHAPED_KEYS.has(key) || /pass|password|auth|token|secret|apikey|credential/i.test(key)) {
+      throw new ChannelValidationError(
+        `${path}.${key}: secret-shaped option keys are refused — the only credential is apiKeyRef`,
+      );
+    }
+    assertNoSecretShapedOptionKeys(child, `${path}.${key}`);
+  }
 }

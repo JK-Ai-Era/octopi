@@ -36,12 +36,14 @@ import {
 
 /**
  * 注册表刷新（跨进程换源，arch/channels-store.md §4）：每次解析先同步 channels/ 真源
- * ∪ octopi.json legacy。测试缝（imapConnect/SMTP transport）由既有条目继承。
+ * ∪ octopi.json legacy。shim 每次随记录重建（review M1：闭包捕获旧密钥/旧选项会抵消
+ * "每次刷新"语义）；imapConnect 缝由既有条目继承（测试注入）。
  *
  * @param {Map<string, import('./tools.d.mts').EmailAccountRecord>} accounts - 注册表
+ * @returns {string[]} 坏源清单（损坏文件/坏账号/同名覆盖告警——上浮不静默）
  */
 function syncAccountsFromFiles(accounts) {
-  const { accounts: loaded } = loadEmailAccounts();
+  const { accounts: loaded, badPaths } = loadEmailAccounts();
   for (const a of loaded) {
     const prev = accounts.get(a.name);
     accounts.set(a.name, {
@@ -50,12 +52,13 @@ function syncAccountsFromFiles(accounts) {
       options: a.options,
       apiKey: a.apiKey,
       imapConnect: a.imapConnect ?? prev?.imapConnect,
-      adapter: prev?.adapter ?? makeSmtpShim(a),
+      adapter: makeSmtpShim(a),
     });
   }
   for (const key of [...accounts.keys()]) {
     if (!loaded.some((a) => a.name === key)) accounts.delete(key);
   }
+  return badPaths;
 }
 
 /**
@@ -106,7 +109,8 @@ function makeSmtpShim(account) {
  * @returns {import('./tools.d.mts').EmailAccountRecord} 命中的账号记录
  */
 export function resolveAccount(accounts, requested) {
-  syncAccountsFromFiles(accounts);
+  const badPaths = syncAccountsFromFiles(accounts);
+  const brokenNote = badPaths.length > 0 ? `; broken sources: ${badPaths.join('; ')}` : '';
   const entries = [...accounts.values()];
   if (requested !== undefined && requested !== null && requested !== '') {
     if (typeof requested !== 'string') {
@@ -114,13 +118,13 @@ export function resolveAccount(accounts, requested) {
     }
     const found = accounts.get(requested);
     if (!found) {
-      throw new Error(`email: unknown account "${requested}" (available: ${entries.map((a) => a.name).join(', ') || 'none'})`);
+      throw new Error(`email: unknown account "${requested}" (available: ${entries.map((a) => a.name).join(', ') || 'none'})${brokenNote}`);
     }
     return found;
   }
   if (entries.length === 1) return entries[0];
   throw new Error(
-    `email: account is required when multiple accounts are configured (available: ${entries.map((a) => a.name).join(', ') || 'none'})`,
+    `email: account is required when multiple accounts are configured (available: ${entries.map((a) => a.name).join(', ') || 'none'})${brokenNote}`,
   );
 }
 
@@ -173,7 +177,7 @@ export function registerEmailReadTools(api, accounts) {
       capabilities: ['host-read'],
     },
     async () => {
-      syncAccountsFromFiles(accounts);
+      const badPaths = syncAccountsFromFiles(accounts);
       return {
         accounts: [...accounts.values()].map((account) => {
           const status = account.adapter.status();
@@ -186,6 +190,8 @@ export function registerEmailReadTools(api, accounts) {
             ...(status.detail === undefined ? {} : { detail: status.detail }),
           };
         }),
+        // 坏源上浮（review H2）：损坏文件/坏账号/同名覆盖告警——不静默缺项
+        badPaths,
       };
     },
   );

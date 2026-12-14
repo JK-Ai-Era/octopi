@@ -97,7 +97,11 @@ describe('ChannelStore · 密钥红线与形状校验', () => {
     const { store } = makeStore();
     expect(() =>
       store.create({ name: 'x', plugin: 'email', apiKeyRef: 'plaintext-secret' }),
-    ).toThrow(/reference form/);
+    ).toThrow(/must be exactly|reference form/);
+    // review H1 钉：${VAR:-default} 默认值可承载明文 → 一律拒
+    expect(() =>
+      store.create({ name: 'x', plugin: 'email', apiKeyRef: '${SMTP_PASS:-myRealPassword}' }),
+    ).toThrow(/must be exactly/);
     expect(() =>
       store.create({ name: 'x', plugin: 'email', apiKeyRef: '${cred:channel-x}' }),
     ).not.toThrow();
@@ -109,7 +113,7 @@ describe('ChannelStore · 密钥红线与形状校验', () => {
     );
     const loadBad = new ChannelStore(dir).load();
     expect(loadBad.records).toHaveLength(0);
-    expect(loadBad.errors.some((e) => /reference form/.test(e.error))).toBe(true);
+    expect(loadBad.errors.some((e) => /must be exactly|reference form/.test(e.error))).toBe(true);
   });
 
   it('contacts.allow 非字符串数组拒；name≠文件名拒；未知键不丢（raw 保留）', () => {

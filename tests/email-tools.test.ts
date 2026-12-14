@@ -131,7 +131,7 @@ function setupAccounts(options?: { personalImap?: boolean }) {
     JSON.stringify({
       name: 'email-work',
       plugin: 'email',
-      apiKeyRef: '${ENV:OCTOPI_TEST_KEY_WORK}',
+      apiKeyRef: '${OCTOPI_TEST_KEY_WORK}',
       options: { address: 'work@corp.com', smtp: { host: 'smtp.test' }, imap: { host: 'imap.test' } },
     }),
   );
@@ -140,7 +140,7 @@ function setupAccounts(options?: { personalImap?: boolean }) {
     JSON.stringify({
       name: 'email-personal',
       plugin: 'email',
-      apiKeyRef: '${ENV:OCTOPI_TEST_KEY_PERSONAL}',
+      apiKeyRef: '${OCTOPI_TEST_KEY_PERSONAL}',
       options: {
         address: 'me@qq.com',
         smtp: { host: 'smtp.qq.com' },

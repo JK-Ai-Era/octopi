@@ -181,14 +181,14 @@ describe('渠道实例管理', () => {
         name: 'x',
         options: { password: 'leak' },
       }),
-    ).rejects.toThrow(/channel_invalid.*options\.password/);
+    ).rejects.toThrow(/secret-shaped|options\.password/);
     await expect(
       service.createChannelInstance({
         plugin: 'email',
         name: 'x',
         options: { smtp: { auth: 'leak' } },
       }),
-    ).rejects.toThrow(/channel_invalid.*options\.smtp\.auth/);
+    ).rejects.toThrow(/secret-shaped|options\.smtp\.auth/);
   });
 
   it('#5 无名旧式条目按有效名（=plugin）占名', async () => {

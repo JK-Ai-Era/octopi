@@ -46,6 +46,7 @@ export function mergeChannelEntries(
         apiKey: channel.apiKeyRef,
         options: channel.options,
         tenantId: channel.tenantId,
+        ownerUserId: channel.ownerUserId,
       },
       source: 'store',
       name: channel.name,
@@ -70,4 +71,17 @@ export function mergeChannelEntries(
   }
 
   return { entries, warnings };
+}
+
+/**
+ * 渠道条目有效注册名（review L2 单源）：name 缺省或空串回落 plugin——与装配/归集
+ * 同口径。gateway 管理面（视图/重名检查/更新/删除）一律用本判定，勿再手写 `name ?? plugin`。
+ *
+ * @param entry - 渠道条目（legacy 形状或 store 归一形状）
+ * @returns 有效注册名
+ */
+export function effectiveChannelName(entry: Record<string, unknown>): string {
+  const name = entry.name;
+  if (typeof name === 'string' && name !== '') return name;
+  return String(entry.plugin ?? '');
 }

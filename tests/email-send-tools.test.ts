@@ -82,7 +82,7 @@ async function setup(options?: {
     JSON.stringify({
       name: 'email-work',
       plugin: 'email',
-      apiKeyRef: '${ENV:OCTOPI_TEST_SEND_KEY}',
+      apiKeyRef: '${OCTOPI_TEST_SEND_KEY}',
       options: {
         address: 'me@corp.com',
         smtp: { host: 'smtp.test' },
@@ -314,7 +314,7 @@ describe('email_reply · 线程归并与收件人继承', () => {
       JSON.stringify({
         name: 'email-work',
         plugin: 'email',
-        apiKeyRef: '${ENV:OCTOPI_TEST_SEND_KEY}',
+        apiKeyRef: '${OCTOPI_TEST_SEND_KEY}',
         options: {
           address: 'me@corp.com',
           smtp: { host: 'smtp.test' },
