@@ -1,18 +1,19 @@
 /**
- * Email channel adapter (factory plugin) — SMTP send-side.
+ * Email channel adapter (factory plugin) — SMTP send-side + IMAP probe.
  *
  * P1 of the email-integration plan (arch/email.md §3/§7): one adapter instance
  * per mailbox account. `channels[]` entries with `plugin: "email"` instantiate
  * this factory once per entry; the instance name (`channels[].name`) is the
  * channel label and the gateway registry key.
  *
- * options shape (secrets never live here — the SMTP password goes through
+ * options shape (secrets never live here — the SMTP/IMAP password goes through
  * `apiKey`, typically a `${ENV}` reference resolved by the host):
  *   {
  *     address:  string                    // From address (also SMTP auth user by default)
  *     smtpUser?: string                   // SMTP auth user when it differs from address
+ *     imapUser?: string                   // IMAP login user when it differs from address
  *     smtp:     { host, port?, secure?, ... }  // passed through to nodemailer (non-secret)
- *     imap?:    { host, port?, secure? }  // kept for P2/P3 (read side / live IMAP probe)
+ *     imap?:    { host, port?, secure?, ... }  // read side (P2): passed through to imapflow
  *   }
  *
  * Inbound (IMAP IDLE → ChannelMessage) lands with the connections plan
@@ -25,6 +26,7 @@
  */
 
 import { createTransport } from 'nodemailer';
+import { buildImapOptions, probeImap } from './imap.mjs';
 
 /** 任意深度禁止出现的密钥形态键名（密钥只走 apiKey / 凭证通道） */
 const BANNED_SECRET_KEYS = new Set([
@@ -43,7 +45,7 @@ const BANNED_SECRET_KEYS = new Set([
 ]);
 
 /** options 顶层允许的键（未知键 fail-loud——与 feishu-channel 校验严格度对齐） */
-const ALLOWED_OPTION_KEYS = new Set(['address', 'smtpUser', 'smtp', 'imap']);
+const ALLOWED_OPTION_KEYS = new Set(['address', 'smtpUser', 'imapUser', 'smtp', 'imap']);
 
 /**
  * @param {unknown} value - 待校验值
@@ -94,13 +96,30 @@ export function buildSmtpOptions(smtp, apiKey, address, smtpUser) {
 }
 
 /**
+ * 校验 options.imap（可选）：对象 + host 必填 + 密钥红线
+ *
+ * @param {Record<string, unknown>} opts - 工厂 options
+ * @returns {Record<string, unknown> | undefined} 合法的 imap 选项或 undefined
+ */
+function validateImapOptions(opts) {
+  if (opts.imap === undefined) return undefined;
+  const imap = opts.imap;
+  if (typeof imap !== 'object' || imap === null) {
+    throw new Error('email channel: options.imap must be an object with at least host');
+  }
+  requireNonEmptyString(imap.host, 'imap.host');
+  assertNoSecretKeys(imap, 'imap');
+  return imap;
+}
+
+/**
  * 构建一个邮箱账号的渠道适配器
  *
- * @param {{ channelName: string, apiKey?: string, options?: Record<string, unknown> }} context - 工厂上下文
+ * @param {{ channelName: string, apiKey?: string, options?: Record<string, unknown>, imapConnect?: import('./imap.d.mts').ImapConnect }} context - 工厂上下文（imapConnect 为测试注入缝，宿主不传）
  * @returns {import('./index.d.mts').EmailChannelAdapter} 渠道适配器（最小契约 + check 探针）
  */
 function buildEmailChannelAdapter(context) {
-  const { channelName, apiKey, options } = context ?? {};
+  const { channelName, apiKey, options, imapConnect } = context ?? {};
   if (typeof channelName !== 'string' || channelName.trim() === '') {
     throw new Error('email channel: context.channelName must be a non-empty string');
   }
@@ -119,9 +138,7 @@ function buildEmailChannelAdapter(context) {
   }
   requireNonEmptyString(smtp.host, 'smtp.host');
   assertNoSecretKeys(smtp, 'smtp');
-  if (opts.imap !== undefined) {
-    assertNoSecretKeys(opts.imap, 'imap');
-  }
+  const imap = validateImapOptions(opts);
   const transport = createTransport(buildSmtpOptions(smtp, apiKey ?? '', address, opts.smtpUser));
 
   let started = false;
@@ -197,9 +214,9 @@ function buildEmailChannelAdapter(context) {
     },
 
     /**
-     * 活性体检（纯探针，不改生命周期状态）：SMTP verify。
+     * 活性体检（纯探针，不改生命周期状态）：SMTP verify；配了 imap 则加 IMAP 登录探针。
      * nodemailer 包装层恒有 verify()，但底层 transport 不支持时它返回 false 而非抛错——
-     * false/非 true 一律如实报 degraded（绝不未探测报 running）。IMAP 活探针随 P2 落地。
+     * false/非 true 一律如实报 degraded（绝不未探测报 running）。
      */
     async check() {
       const ok = await transport.verify();
@@ -208,6 +225,16 @@ function buildEmailChannelAdapter(context) {
           state: 'degraded',
           detail: 'smtp verify did not confirm connectivity (transport may not support verify)',
         };
+      }
+      if (imap !== undefined) {
+        const probe = await probeImap(
+          buildImapOptions(imap, apiKey ?? '', address, opts.imapUser),
+          imapConnect,
+        );
+        if (!probe.ok) {
+          return { state: 'degraded', detail: `imap probe failed: ${probe.detail}` };
+        }
+        return probe.detail === undefined ? { state: 'running' } : { state: 'running', detail: probe.detail };
       }
       return { state: 'running' };
     },

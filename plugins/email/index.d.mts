@@ -4,22 +4,28 @@ import type {
   ChannelAdapter,
   ChannelAdapterStatus,
 } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
+import type { ImapConnect } from './imap.d.mts';
 
 /** Factory context handed to the channel factory by the host. */
 export interface EmailChannelFactoryContext {
   /** Channel instance name (channels[].name ?? plugin id) — the adapter name. */
   channelName: string;
-  /** SMTP password (empty string = keyless); typically a `${ENV}` reference. */
+  /** SMTP/IMAP password (empty string = keyless); typically a `${ENV}` reference. */
   apiKey: string;
-  /** Non-secret options (address / smtpUser / smtp / imap); secrets are rejected at any depth. */
+  /** Non-secret options (address / smtpUser / imapUser / smtp / imap); secrets are rejected at any depth. */
   options?: Record<string, unknown>;
+  /**
+   * IMAP connection factory seam (tests inject fakes; the host never passes it).
+   * Defaults to imapflow's ImapFlow.
+   */
+  imapConnect?: ImapConnect;
 }
 
 /** The channel adapter plus the active probe (SPI check?() made concrete). */
 export type EmailChannelAdapter = ChannelAdapter & {
   /** Always implemented by this plugin (SPI has it optional). */
   status(): ChannelAdapterStatus;
-  /** Active SMTP probe (management-surface 体检); never mutates lifecycle state. */
+  /** Active probe (management-surface 体检): SMTP verify + IMAP login probe when imap is configured; never mutates lifecycle state. */
   check(): Promise<ChannelAdapterStatus>;
 };
 

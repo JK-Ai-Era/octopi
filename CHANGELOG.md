@@ -6,6 +6,18 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.7 (2026-12-14)
+
+### Added
+
+- 邮件 P2 步 A · IMAP 连接层（`plugins/email/imap.mjs`）：`buildImapOptions`（对称
+  buildSmtpOptions：密钥只走 apiKey、协议日志恒关不可配置开启）、IMAP 活探针 `probeImap`
+  （connect 含登录 → logout，清理失败如实附带 detail）、渠道 `check()` 升级双探针
+  （SMTP verify + IMAP login，配了 `options.imap` 才探，SMTP 侧先失败不触 IMAP）。
+  options 校验升级：`imap` 必须是含 host 的对象、新增 `imapUser` 白名单；`imapflow` +
+  `mailparser` 依赖进 `packages/engine`（GBK 编码由 mailparser charset 覆盖，步 B 实测）。
+  arch/email.md §9 记 P2 实施拆步与接口决策。+8 测试钉。
+
 ## v0.147.6 (2026-12-14)
 
 ### Fixed
