@@ -84,6 +84,7 @@ export const zh = {
   'jobs.form.notifyChannel': '通知端点（可多选）',
   'jobs.form.notifyLegacyHint':
     '此任务是旧渠道配置（{channel} → {target}）：勾选上方端点即替换旧配置；不勾选则保持原样。建议改用已配对端点。',
+  'jobs.form.notifyEmpty': '暂无通知端点——去「集成」页添加端点并完成配对后即可勾选。',
   'jobs.form.notifyTemplate': '消息模板',
   'jobs.form.brief': '任务简报',
   'jobs.form.full': '结果全文',
@@ -199,6 +200,8 @@ export const en: Record<keyof typeof zh, string> = {
   'jobs.form.notifyChannel': 'Notification endpoints (multi-select)',
   'jobs.form.notifyLegacyHint':
     'This job uses the legacy channel config ({channel} → {target}): tick endpoints above to replace it; leave untouched to keep it as-is. Prefer paired endpoints.',
+  'jobs.form.notifyEmpty':
+    'No notification endpoints yet — add and pair one on the Integrations page to enable selection here.',
   'jobs.form.notifyTemplate': 'Template',
   'jobs.form.brief': 'Brief',
   'jobs.form.full': 'Full result',

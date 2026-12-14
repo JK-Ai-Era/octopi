@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import type {
   JobInputDto,
   JobListItemDto,
@@ -130,5 +130,30 @@ describe('JobFormDrawer — 端点选择器渲染矩阵', () => {
     expect(boxes[0]!.checked).toBe(true);
     fireEvent.click(boxes[0]!);
     expect(boxes[0]!.checked).toBe(false);
+  });
+
+  it('端点加载错误上浮显示（不静默缺项——review 同款诚实钉）', async () => {
+    const client = {
+      listNotificationEndpoints: vi.fn().mockResolvedValue({
+        endpoints: [],
+        errors: [{ path: 'notifications/ep-broken.json', error: 'target must be non-empty' }],
+      }),
+    } as unknown as OctopiClient;
+    const { getByText } = render(
+      <JobFormDrawer {...drawerProps({ client, endpoints: undefined })} />,
+    );
+    await waitFor(() =>
+      expect(getByText(/ep-broken\.json: target must be non-empty/)).toBeTruthy(),
+    );
+  });
+
+  it('端点拉取失败 fail-loud 上浮（不吞成"没有端点"）', async () => {
+    const client = {
+      listNotificationEndpoints: vi.fn().mockRejectedValue(new Error('boom')),
+    } as unknown as OctopiClient;
+    const { getByText } = render(
+      <JobFormDrawer {...drawerProps({ client, endpoints: undefined })} />,
+    );
+    await waitFor(() => expect(getByText(/listNotificationEndpoints: boom/)).toBeTruthy());
   });
 });

@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.5 (2026-12-14)
+
+### Fixed
+
+- 任务通知端点复选行样式：checkbox 不再被 `jobs-form-grid label` 的纵向布局甩到名字上方
+  独占一行（新增 `jobs-notify-row` 横向行类）。
+- 任务表单端点列表 fail-loud（实测反馈"配的邮箱端点没有在选项中"的排查修复）：端点文件损坏/
+  不合规此前被静默丢弃（`errors` 未渲染）、拉取失败被 `.catch(() => {})` 吞成"没有端点"——
+  两者均无声缺项，看起来像端点丢了。现错误上浮显示（含文件路径与原因）、拉取失败显式报错、
+  空列表显示"去集成页添加并配对"引导。+2 回归钉。
+
 ## v0.147.4 (2026-12-14)
 
 ### Added

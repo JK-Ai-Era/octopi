@@ -213,6 +213,8 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
   const [endpointsFromApi, setEndpointsFromApi] = useState<
     Array<{ id: string; name: string; enabled: boolean; pairingState: string }>
   >([]);
+  // 端点加载错误（损坏/不合规文件）：上浮显示，绝不静默缺项（对齐 IntegrationsWorkspace fail-loud）
+  const [endpointErrors, setEndpointErrors] = useState<Array<{ path: string; error: string }>>([]);
   useEffect(() => {
     if (props.endpoints) return;
     let alive = true;
@@ -228,9 +230,17 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
             pairingState: ep.pairing.state,
           })),
         );
+        setEndpointErrors(view.errors ?? []);
       })
-      .catch(() => {
-        // 选择器降级为纯旧形状（端点加载失败不阻塞表单）
+      .catch((err) => {
+        if (!alive) return;
+        // 拉取失败 fail-loud 上浮（不静默吞成"没有端点"——用户会以为端点丢了）
+        setEndpointErrors([
+          {
+            path: 'listNotificationEndpoints',
+            error: err instanceof Error ? err.message : String(err),
+          },
+        ]);
       });
     return () => {
       alive = false;
@@ -404,7 +414,10 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
               {(props.endpoints ?? endpointsFromApi).map((ep) => {
                 const selectable = ep.enabled && ep.pairingState === 'paired';
                 return (
-                  <label key={ep.id} className={selectable ? undefined : 'jobs-hint'}>
+                  <label
+                    key={ep.id}
+                    className={selectable ? 'jobs-notify-row' : 'jobs-notify-row jobs-hint'}
+                  >
                     <input
                       type="checkbox"
                       className="jobs-notify-ep"
@@ -425,6 +438,16 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
                 );
               })}
             </div>
+            {/* 端点加载错误/损坏文件：fail-loud 上浮（否则"少项"看起来像端点丢了） */}
+            {endpointErrors.map((e) => (
+              <div key={`${e.path}-${e.error}`} className="jobs-hint">
+                ⚠ {e.path}: {e.error}
+              </div>
+            ))}
+            {(props.endpoints ?? endpointsFromApi).length === 0 &&
+              endpointErrors.length === 0 && (
+                <p className="jobs-hint">{t('jobs.form.notifyEmpty')}</p>
+              )}
             {/* 选中端点已被删（数据漂移）：显式显示 missing，绝不静默丢（review #1 语义保持） */}
             {f.notifyInstances
               .filter((id) => !(props.endpoints ?? endpointsFromApi).some((ep) => ep.id === id))
