@@ -149,6 +149,14 @@ export async function fetchMessage(client, request) {
     seen: (msg.flags ?? new Set()).has('\\Seen'),
     text: truncated ? fullText.slice(0, maxChars) : fullText,
     truncated,
+    messageId: parsed.messageId ?? '',
+    // mailparser 对 references 已按空白拆分归一化为 string[]（mail-parser.js case 'references'）；
+    // string 防御分支按同一语义拆，绝不把整串当单个引用
+    references: Array.isArray(parsed.references)
+      ? parsed.references
+      : typeof parsed.references === 'string'
+        ? parsed.references.split(/\s+/).filter(Boolean)
+        : [],
     attachments: (parsed.attachments ?? []).map((attachment, index) => ({
       index,
       filename: attachment.filename ?? `attachment-${index}`,

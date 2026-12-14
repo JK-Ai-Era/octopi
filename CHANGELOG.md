@@ -10,6 +10,9 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ### Added
 
+- **email_reply 线程归并字段**：`fetchMessage` 返回 `messageId` / `references`
+  （References 头按 mailparser 归一化语义逐元素拆分，类型声明同步）——回复邮件
+  串线 In-Reply-To/References 头 + 原引用链保留，多引用不并成整串（+回归钉）。
 - **渠道实例编辑按钮 + 三形态编辑表单**（拍板 2026-12-15）：集成中心实例详情头「编辑」
   ——email 实例=向导字段回显（含白名单/IMAP 段，补 QQ 邮箱收信配置场景）；builtin
   实例=网络面（host/port/path/corsOrigins）+ API 密钥（`${…}` 引用原样存 / 明文入

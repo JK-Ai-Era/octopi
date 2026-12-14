@@ -103,6 +103,8 @@ const originalSource = Buffer.from(
     'Cc: cc@corp.com',
     'Subject: Q4 review',
     'Message-ID: <orig@corp.com>',
+    // 多引用头：钉 mailparser 归一化（空白拆分）与 reply 线程串联
+    'References: <r1@x> <r2@x>',
     'Content-Type: text/plain; charset=utf-8',
     '',
     'Please review.',
@@ -335,6 +337,10 @@ describe('email_reply · 线程归并与收件人继承', () => {
     expect(result.subject).toBe('Re: Q4 review');
     const mail = sent[0];
     expect(mail.data.inReplyTo).toBe('<orig@corp.com>');
-    expect((mail.data.references as string[]).join(' ')).toContain('<orig@corp.com>');
+    const refs = mail.data.references as string[];
+    // 线程串联：原 references 逐个保留 + 追加被回信的 Message-ID
+    expect(refs).toEqual(['<r1@x>', '<r2@x>', '<orig@corp.com>']);
+    // 归一化语义钉：多引用必须逐元素（mailparser 空白拆分），绝不并成单个整串
+    expect(refs.some((r) => r.includes(' '))).toBe(false);
   });
 });
