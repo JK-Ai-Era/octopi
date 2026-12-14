@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.10 (2026-12-15)
+
+### Fixed
+
+- 模态框按钮被挤出视口（实测反馈：缩放比例略大时「取消/保存」够不着且页面无法滚动）：
+  dialog-panel 补 `max-height: calc(100vh - 32px)` 限高 + 纵向 flex，dialog-body 补
+  `flex:1 / min-height:0 / overflow-y:auto`——表单长时面板内滚动，标题与操作按钮固定可见。
+  修复覆盖所有模态（实例表单 / 端点表单 / 强确认框）。
+
 ## v0.147.9 (2026-12-15)
 
 ### Added

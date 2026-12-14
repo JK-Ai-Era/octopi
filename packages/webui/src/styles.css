@@ -2692,6 +2692,10 @@ button.ctx-band {
   padding: 16px;
   min-width: 320px;
   max-width: 480px;
+  /* 视口缩放/小窗下不把按钮挤出屏幕：面板限高 + 内部滚动（见 .dialog-body） */
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
 }
 .dialog-title {
   font-weight: 600;
@@ -2701,6 +2705,10 @@ button.ctx-band {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* 表单长时在面板内滚动：标题与操作按钮始终可见可点 */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 .dialog-note {
   color: var(--color-error);
