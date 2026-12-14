@@ -6,6 +6,24 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.147.2 (2026-12-14)
+
+### Fixed
+
+- **创建渠道实例 500 `credential_ref_unresolved`**（QQ 邮箱实测报障）：config 写前校验会展开
+  `${cred:}` 引用，但旧写序（凭证库在 config 写成功后才落）意味着新实例的引用在校验时必然
+  解析失败——v0.146.6 修写前校验 blocker 时的时序盲区（当时测试钉只覆盖"凭证已存在"场景）。
+  修复=写序编排按凭证名分流（`writeConfigWithCredential`）：**新凭证名 vault 先行**（config
+  写失败即删除新名回滚=零变化，失败域仍响亮）；**换密同名已存在保持 config 先行**
+  （del-12d3576e #3 语义不变：config 失败不触碰现役密钥）。回归钉走真 FileConfigService 全链
+  （创建成功 + config 失败回滚零残留）。
+
+### Changed
+
+- 邮箱密钥文案补授权模式说明：标签改「密码 / 授权码 / 应用专用密码」，hint 说明 QQ/163 填
+  SMTP/IMAP 授权码、Gmail/Outlook 填应用专用密码（都不是登录密码）。授权码/应用专用密码在
+  协议层就是 SMTP AUTH 凭据，现有密码通道直接支持，仅文案未说清。
+
 ## v0.147.1 (2026-12-14)
 
 ### Changed

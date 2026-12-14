@@ -296,4 +296,53 @@ describe('渠道实例管理', () => {
       ),
     ).rejects.toThrow(/credential_ref_unresolved/);
   });
+
+  it('v0.147.2 回归钉：创建实例全链（vault 无该名）——写前校验展开新 ${cred:} 不再 500', async () => {
+    const { FileConfigService } = await import('../src/config-service.js');
+    const configPath = join(home, 'octopi.json');
+    writeFileSync(
+      configPath,
+      readFileSync(join(process.cwd(), 'octopi.example.json'), 'utf8'),
+      'utf8',
+    );
+    const svc = new FileConfigService({ configPath });
+    const apply = makeService(svc as unknown as ConfigAdminPort, fakeGateway());
+    // 复现 QQ 邮箱 500：config 写前校验展开 ${cred:channel-QQ}，凭证还没落库
+    // （旧写序=storeSecret 在 config 写成功后）→ credential_ref_unresolved。修复=vault 先行。
+    const result = await apply.createChannelInstance({
+      plugin: 'email',
+      name: 'QQ',
+      options: {},
+      secret: 'auth-code-123',
+    });
+    expect(result.restartRequired).toBe(true);
+    expect(resolveCredentialRefSync(home, 'channel-QQ')).toBe('auth-code-123');
+    const raw = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      channels: Array<Record<string, unknown>>;
+    };
+    const entry = raw.channels.find((e) => e.name === 'QQ');
+    expect(entry?.apiKey).toBe('${cred:channel-QQ}');
+  });
+
+  it('v0.147.2 回归钉：config 写失败 → 新名凭证回滚（零残留）', async () => {
+    const { FileConfigService } = await import('../src/config-service.js');
+    const configPath = join(home, 'octopi.json');
+    writeFileSync(
+      configPath,
+      readFileSync(join(process.cwd(), 'octopi.example.json'), 'utf8'),
+      'utf8',
+    );
+    const svc = new FileConfigService({ configPath });
+    const apply = makeService(svc as unknown as ConfigAdminPort, fakeGateway());
+    await expect(
+      apply.createChannelInstance(
+        { plugin: 'email', name: 'QQ2', options: {}, secret: 'auth-code-123' },
+        'stale-hash',
+      ),
+    ).rejects.toThrow(ConfigConflictError);
+    // vault 已回滚：新名不存在（否则留孤儿凭证=静默残片）
+    expect(() => resolveCredentialRefSync(home, 'channel-QQ2')).toThrow(
+      /credential_ref_unresolved/,
+    );
+  });
 });

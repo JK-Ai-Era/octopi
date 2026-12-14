@@ -241,21 +241,23 @@ function assertNoSecretShapedOptionKeys(
  *
  * @param input - secret / apiKey 二选一（都省略=不动）
  * @param name - 实例名（凭证名后缀与引用锚）
- * @returns ref（写入 config apiKey 的引用字符串；''=清除）+ storeSecret（**配置写成功后**调用）
+ * @returns ref（写入 config apiKey 的引用字符串；''=清除）+ writesVault（storeSecret 是否真写库）
+ * + storeSecret（落凭证库；新名场景由 writeConfigWithCredential 提前调用）
  */
 function planChannelApiKey(
   input: { secret?: string; apiKey?: string },
   name: string,
-): { ref: string; storeSecret: () => Promise<void> } {
+): { ref: string; writesVault: boolean; storeSecret: () => Promise<void> } {
   if (input.secret !== undefined && input.apiKey !== undefined) {
     throw new Error('channel_invalid: secret and apiKey are mutually exclusive');
   }
   if (input.secret !== undefined) {
     const secret = input.secret;
-    if (secret === '') return { ref: '', storeSecret: async () => undefined };
+    if (secret === '') return { ref: '', writesVault: false, storeSecret: async () => undefined };
     const credName = `channel-${name}`;
     return {
       ref: `\${cred:${credName}}`,
+      writesVault: true,
       storeSecret: async () => {
         const store = await CredentialStore.openDefault(getOctopiHome());
         store.set({ name: credName, kind: 'api_key', secretValue: secret });
@@ -273,9 +275,63 @@ function planChannelApiKey(
         );
       }
     }
-    return { ref, storeSecret: async () => undefined };
+    return { ref, writesVault: false, storeSecret: async () => undefined };
   }
-  return { ref: '', storeSecret: async () => undefined };
+  return { ref: '', writesVault: false, storeSecret: async () => undefined };
+}
+
+type ChannelKeyPlan = ReturnType<typeof planChannelApiKey>;
+
+/**
+ * config + 凭证库的写序编排（时序修复 v0.147.2）。
+ *
+ * **新凭证名**（vault 中不存在）→ vault 先行：config 写前校验会展开 `${cred:}` 引用
+ * （del-12d3576e #1），新引用在凭证落库前必然 `credential_ref_unresolved`——创建路径的
+ * 时序盲区。config 写失败即删除新凭证回滚（新名删除=零变化，失败域仍响亮）。
+ * **换密**（同名已存在）→ 保持 config 先行（del-12d3576e #3 拍板）：config 失败不触碰
+ * 现役密钥；vault 失败=config 已带引用、boot 响亮 credential_ref_unresolved。
+ *
+ * @param configAdmin - 配置写入口（写前校验含 `${cred:}` 展开）
+ * @param planned - 密钥计划（writesVault=false 时即 config 单写）
+ * @param mutate - config 变更函数
+ * @param expectedHash - 乐观锁
+ * @returns 写后 { hash, backupPath }
+ * @throws config 写失败（凭证已回滚）/ 回滚也失败（组合错误，绝不静默留残片）
+ */
+async function writeConfigWithCredential(
+  configAdmin: ConfigApplyServiceDeps['configAdmin'],
+  planned: ChannelKeyPlan | undefined,
+  mutate: (rawMut: Record<string, unknown>) => void,
+  expectedHash: string,
+): Promise<{ hash: string; backupPath?: string }> {
+  const needsVault = (planned?.writesVault ?? false) && planned!.ref !== '';
+  if (needsVault && planned) {
+    const credName = /^\$\{cred:([^}]+)\}$/.exec(planned.ref)?.[1];
+    const store = await CredentialStore.openDefault(getOctopiHome());
+    if (credName && store.get(credName) === null) {
+      // 新名：vault 先行，config 失败即删回滚
+      await planned.storeSecret();
+      try {
+        return await configAdmin.write(mutate, expectedHash);
+      } catch (err) {
+        const rolled = (await CredentialStore.openDefault(getOctopiHome())).delete(credName);
+        if (!rolled) {
+          throw new Error(
+            `channel_write_rollback_failed: config write failed (${err instanceof Error ? err.message : String(err)}) ` +
+              `and credential "${credName}" could not be rolled back — remove it from the vault manually`,
+          );
+        }
+        throw err;
+      }
+    }
+    // 换密（同名已存在）：落 config 先行（拍板语义），校验展开解析旧值不炸
+    const written = await configAdmin.write(mutate, expectedHash);
+    await planned.storeSecret();
+    return written;
+  }
+  const written = await configAdmin.write(mutate, expectedHash);
+  if (planned) await planned.storeSecret();
+  return written;
 }
 
 /** `${cred:…}` 解析选项（loadConfig / 写前校验 / 热应用统一口径；review del-12d3576e #1/#10） */
@@ -404,15 +460,19 @@ export class ConfigApplyService {
         options: input.options ?? {},
         ...(planned.ref ? { apiKey: planned.ref } : {}),
       };
-      // 先写 config 再落凭证库（review #3）：失败域都响亮——config 失败=零变化；
-      // vault 失败=config 已带引用、boot 响亮 credential_ref_unresolved（re-save 修复）。
-      // 反向（vault 先行）的失败是静默换钥/并发交叉绑定，不可接受。
-      const written = await this.deps.configAdmin.write((rawMut) => {
-        const list = (rawMut.channels ?? []) as Array<Record<string, unknown>>;
-        list.push(entry);
-        rawMut.channels = list;
-      }, expectedHash ?? hash);
-      await planned.storeSecret();
+      // 写序编排（v0.147.2 时序修复）：新凭证名 vault 先行（config 写前校验展开新
+      // `${cred:}` 引用时凭证必须已落库），config 失败删新名回滚=零变化；
+      // 换密/无密钥保持 config 先行（del-12d3576e #3 语义不变）。
+      const written = await writeConfigWithCredential(
+        this.deps.configAdmin,
+        planned,
+        (rawMut) => {
+          const list = (rawMut.channels ?? []) as Array<Record<string, unknown>>;
+          list.push(entry);
+          rawMut.channels = list;
+        },
+        expectedHash ?? hash,
+      );
       this.audit('channel.create', `新建渠道实例 ${name}（${entry.plugin}）`, {
         target: name,
         hashBefore: hash,
@@ -451,18 +511,23 @@ export class ConfigApplyService {
         input.secret !== undefined || input.apiKey !== undefined
           ? planChannelApiKey(input, name)
           : undefined;
-      // 先写 config、成功后才落凭证库（update 的 ref 不变、只换库值——失败不触碰现役密钥）
-      const written = await this.deps.configAdmin.write((rawMut) => {
-        const list = (rawMut.channels ?? []) as Array<Record<string, unknown>>;
-        const target = list.find((e) => (e.name ?? e.plugin) === name);
-        if (!target) throw new Error(`channel_not_found: channel instance "${name}" not found`);
-        if (input.options !== undefined) target.options = input.options;
-        if (planned) {
-          if (planned.ref === '') delete target.apiKey;
-          else target.apiKey = planned.ref;
-        }
-      }, expectedHash ?? hash);
-      if (planned) await planned.storeSecret();
+      // 写序编排（v0.147.2 时序修复）：换密同名已存在 → config 先行（失败不触碰现役
+      // 密钥）；新加密钥（vault 无该名）→ vault 先行 + config 失败删回滚。
+      const written = await writeConfigWithCredential(
+        this.deps.configAdmin,
+        planned,
+        (rawMut) => {
+          const list = (rawMut.channels ?? []) as Array<Record<string, unknown>>;
+          const target = list.find((e) => (e.name ?? e.plugin) === name);
+          if (!target) throw new Error(`channel_not_found: channel instance "${name}" not found`);
+          if (input.options !== undefined) target.options = input.options;
+          if (planned) {
+            if (planned.ref === '') delete target.apiKey;
+            else target.apiKey = planned.ref;
+          }
+        },
+        expectedHash ?? hash,
+      );
       this.audit('channel.update', `更新渠道实例 ${name}`, {
         target: name,
         hashBefore: hash,
