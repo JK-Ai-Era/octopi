@@ -6,6 +6,36 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.146.6 (2026-12-14)
+
+### feat(notifications): structured audit trail (closes the §3.1 GIVE-UP)
+
+`EndpointService` emits security events through an injected `options.audit`
+sink (service stays I/O-free): endpoint lifecycle (`endpoint_created/
+updated/deleted`), unauthorized-update attempts (`update_refused`), the full
+pairing state machine (`pairing_issued/send_failed/issue_refused/verified/
+verify_refused/code_mismatch/expired/voided`) and `send_denied_rate_limit`.
+Update audits carry changed field names only (PII minimization); `pairing_voided`
+fires only when a pairing actually existed; channel error text is scrubbed of
+the plaintext code and carries the rollback outcome before landing in audit.
+Gateway appends JSONL to `<OCTOPI_HOME>/audit/notifications.jsonl` via
+`restrictToOwner` (single-source permissions: POSIX chmod / Windows icacls) —
+**tighten before write** (no world-readable window; pre-existing permissive
+`audit/` dirs from init are tightened on first write), symlink/non-regular
+targets refused. Sink failures degrade loudly (warn, never block the primary
+operation). Explicit exclusions recorded in `arch/notification-endpoints.md`
+§3.1 (`endpoint_in_use` refusals, registry conflicts, create-validation —
+daemon log lines only).
+
+Hardening (independent review del-5446a6f5, 9 findings dispositioned):
+verifyPairing `locked`/`not_pending` refusals now audited (were invisible);
+audit path hardening moved off hand-rolled chmod onto `restrictToOwner`;
+false `pairing_voided`/`endpoint_updated` events eliminated; async sink
+rejections no longer escape the degradation guard. New tests
+(`tests/notification-endpoint-audit.test.ts`, 6): event sequence, no-code-
+material (plaintext + hash + salt), refusal events, dir-drift tightening,
+symlink refusal, sink-failure semantics.
+
 ## v0.146.5 (2026-12-14)
 
 ### feat(webui/gateway): notification-endpoint management surface (P1 step 5)

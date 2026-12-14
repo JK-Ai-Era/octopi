@@ -9,13 +9,46 @@
  * - 改 channel/target = 作废重配（pairing 回 unpaired）；
  * - 发码失败回滚 pending（绝不留无人收到的码悬在盘上）。
  * 全部时长/阈值可配置（options），部署差异不落死常量。
- * 状态转换打审计日志行（无码材料）；结构化审计落 audit/ 随 HTTP 面（P1 步骤 3）接线。
+ * 状态转换打审计日志行（无码材料）；结构化审计经 options.audit sink 外送
+ * （gateway 落 audit/notifications.jsonl，0600——sink 失败告警降级不阻断主操作）。
  */
 
 import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { EndpointRegistry, type EndpointFileRecord } from './registry.js';
 import { EndpointValidationError } from './types.js';
 import type { NotificationEndpoint } from './types.js';
+
+/**
+ * 结构化审计事件（安全事件面）：端点生命周期 + 配对状态转换/拒绝 + 发送限速拒绝。
+ * detail 只放事件语义细节（字段名、计数、时间戳），**永不放配对码材料**
+ * （code / codeHash / codeSalt）——审计文件不是码的第二落点；渠道错误文本
+ * 落账前定向抹码（requestPairing 内）。
+ *
+ * 显式不审计（arch/notification-endpoints.md §3.1 排除清单）：gateway 侧
+ * `endpoint_in_use` 引用拒绝、registry 冲突/未找到、创建校验失败——均为
+ * 无状态变更的拒绝，留在 daemon 日志行。
+ */
+export interface EndpointAuditEvent {
+  /** 事件类型（稳定枚举值，供审计消费端解析） */
+  type:
+    | 'endpoint_created'
+    | 'endpoint_updated'
+    | 'endpoint_deleted'
+    | 'update_refused'
+    | 'pairing_issued'
+    | 'pairing_send_failed'
+    | 'pairing_issue_refused'
+    | 'pairing_verified'
+    | 'pairing_verify_refused'
+    | 'pairing_code_mismatch'
+    | 'pairing_expired'
+    | 'pairing_voided'
+    | 'send_denied_rate_limit';
+  /** 端点 id */
+  endpointId: string;
+  /** 无码材料的补充细节（changed 字段名、reason、计数等） */
+  detail?: Record<string, string | number | boolean>;
+}
 
 /** 配对状态机可调参数（部署差异暴露为配置，不硬编码） */
 export interface EndpointServiceOptions {
@@ -27,6 +60,11 @@ export interface EndpointServiceOptions {
   maxAttempts?: number;
   /** 时钟（测试注） */
   now?: () => number;
+  /**
+   * 结构化审计 sink（gateway 注入文件落盘；缺省不审计，服务保持 I/O 无关）。
+   * 契约为**同步**：返回 Promise 的 sink 是误用，emitAudit 会对拒绝降级告警。
+   */
+  audit?: (event: EndpointAuditEvent) => void;
 }
 
 /**
@@ -53,7 +91,7 @@ export class EndpointService {
   /**
    * @param registry - 端点文件注册表
    * @param sendPairingCode - 把明文配对码投递到端点目标（email/IM 渠道）；失败显式抛错（回滚 pending）
-   * @param options - 配对状态机可调参数
+   * @param options - 配对状态机可调参数 + 可选审计 sink
    */
   constructor(
     private readonly registry: EndpointRegistry,
@@ -63,6 +101,29 @@ export class EndpointService {
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
+  }
+
+  /**
+   * 审计事件外送。sink 失败只告警、不吞、不阻断主操作（显式降级，见
+   * arch/notification-endpoints.md §3.1 give-up：审计是记录不是闸门）。
+   * 误传 async sink 时其拒绝同样走告警（否则会静默丢失事件）。
+   */
+  private emitAudit(event: EndpointAuditEvent): void {
+    if (!this.options.audit) return;
+    try {
+      const result = this.options.audit(event) as unknown;
+      if (result !== null && typeof (result as { then?: unknown } | null)?.then === 'function') {
+        void (result as Promise<void>).catch((err: unknown) => {
+          console.warn(
+            `[notifications] audit sink rejected (${event.type}/${event.endpointId}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+      }
+    } catch (err) {
+      console.warn(
+        `[notifications] audit sink failed (${event.type}/${event.endpointId}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**
@@ -80,7 +141,9 @@ export class EndpointService {
     rateLimit?: { perHour?: number; perDay?: number };
     enabled?: boolean;
   }): EndpointFileRecord {
-    return this.registry.create(input);
+    const record = this.registry.create(input);
+    this.emitAudit({ type: 'endpoint_created', endpointId: input.id });
+    return record;
   }
 
   /**
@@ -100,27 +163,65 @@ export class EndpointService {
     expectedHash?: string,
   ): EndpointFileRecord {
     // 字段白名单是安全边界（review critical）：pairing / rateWindow / createdAt 等
-    // 一律不可经更新面写入——未知键 fail-loud 拒绝，绝不静默忽略。
+    // 一律不可经更新面写入——未知键 fail-loud 拒绝，绝不静默忽略。越权尝试入审计。
     const allowed = new Set(['name', 'channel', 'target', 'template', 'rateLimit', 'enabled']);
     for (const key of Object.keys(changes)) {
       if (!allowed.has(key)) {
+        this.emitAudit({ type: 'update_refused', endpointId: id, detail: { field: key } });
         throw new EndpointValidationError(
           `update: field "${key}" is not updatable (allowed: ${[...allowed].join(', ')})`,
         );
       }
     }
-    return this.registry.update(
+    let voidedReason: string | undefined;
+    let priorPairingState: string | undefined;
+    const updated = this.registry.update(
       id,
       (raw) => {
         const next: Record<string, unknown> = { ...raw, ...changes };
-        // 目标变了，旧配对不再证明控制权：作废重配
+        priorPairingState = (raw.pairing as { state?: string } | undefined)?.state;
+        // 目标变了，旧配对不再证明控制权：作废重配（仅当确有配对可作废才记 voided）
         if (next.channel !== raw.channel || next.target !== raw.target) {
           next.pairing = { state: 'unpaired' };
+          if (priorPairingState === 'paired' || priorPairingState === 'pending') {
+            voidedReason =
+              next.channel !== raw.channel && next.target !== raw.target
+                ? 'channel_and_target_changed'
+                : next.channel !== raw.channel
+                  ? 'channel_changed'
+                  : 'target_changed';
+          }
         }
         return next;
       },
       expectedHash,
     );
+    const changedKeys = Object.keys(changes);
+    // 审计只记变更字段名不记值（PII 最小化）；无实际字段的更新不产生事件
+    if (changedKeys.length > 0) {
+      this.emitAudit({
+        type: 'endpoint_updated',
+        endpointId: id,
+        detail: { changed: changedKeys.join(',') },
+      });
+    }
+    if (voidedReason !== undefined) {
+      this.emitAudit({ type: 'pairing_voided', endpointId: id, detail: { reason: voidedReason } });
+    }
+    return updated;
+  }
+
+  /**
+   * 删除端点。引用级联检查在调用方（gateway 需要 jobs 视图，arch/notification-endpoints.md §6）；
+   * 本方法只做删除 + 审计。
+   *
+   * @param id - 端点 id
+   * @param expectedHash - 乐观锁
+   * @throws 端点不存在或乐观锁冲突（registry 抛错原样上抛，此时不产生 endpoint_deleted 事件）
+   */
+  delete(id: string, expectedHash?: string): void {
+    this.registry.delete(id, expectedHash);
+    this.emitAudit({ type: 'endpoint_deleted', endpointId: id });
   }
 
   /**
@@ -145,6 +246,17 @@ export class EndpointService {
       (limit.perHour !== undefined && hourCount >= limit.perHour) ||
       (limit.perDay !== undefined && dayCount >= limit.perDay)
     ) {
+      // 未配置的限额不落 -1 哨兵（review #9）：缺省字段直接不出现在 detail
+      this.emitAudit({
+        type: 'send_denied_rate_limit',
+        endpointId: id,
+        detail: {
+          hourCount,
+          dayCount,
+          ...(limit.perHour === undefined ? {} : { perHour: limit.perHour }),
+          ...(limit.perDay === undefined ? {} : { perDay: limit.perDay }),
+        },
+      });
       throw new Error(
         `endpoint_rate_limited: "${id}" (hour ${hourCount}/${limit.perHour ?? '∞'}, day ${dayCount}/${limit.perDay ?? '∞'})`,
       );
@@ -197,6 +309,11 @@ export class EndpointService {
     const now = this.now();
     const current = record.endpoint.pairing;
     if (current.state === 'pending' && current.lockedUntil !== undefined && current.lockedUntil > now) {
+      this.emitAudit({
+        type: 'pairing_issue_refused',
+        endpointId: id,
+        detail: { lockedUntil: current.lockedUntil },
+      });
       throw new Error(
         `endpoint_pairing_locked: "${id}" locked until ${new Date(current.lockedUntil).toISOString()} — re-issue refused during cooldown`,
       );
@@ -222,18 +339,29 @@ export class EndpointService {
       await this.sendPairingCode(updated.endpoint, code);
     } catch (err) {
       // 发送失败：回滚 pending，绝不留无人收到的码悬在盘上。回滚自身的失败只声明不掩盖原始错误。
+      let rollback: 'rolled_back' | 'left_pending' = 'rolled_back';
       try {
         this.registry.update(id, (raw) => ({ ...raw, pairing: { state: 'unpaired' } }), updated.hash);
       } catch (rollbackErr) {
+        rollback = 'left_pending';
         console.warn(
           `[notifications] pairing rollback failed for "${id}" (left pending): ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
         );
       }
+      // 渠道错误文本可能回显消息体（内含明文码）：落账前定向抹码 + 截断（review #5）
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const safeMsg = rawMsg.split(code).join('[code]').slice(0, 200);
+      this.emitAudit({
+        type: 'pairing_send_failed',
+        endpointId: id,
+        detail: { error: safeMsg, rollback },
+      });
       throw new Error(
-        `endpoint_pairing_send_failed: "${id}" code not delivered (${err instanceof Error ? err.message : String(err)}); pairing rolled back — request a new code`,
+        `endpoint_pairing_send_failed: "${id}" code not delivered (${rawMsg.split(code).join('[code]')}); pairing rolled back — request a new code`,
       );
     }
     console.info(`[notifications] pairing_issued: endpoint=${id} target=${updated.endpoint.target} expiresAt=${expiresAt}`);
+    this.emitAudit({ type: 'pairing_issued', endpointId: id, detail: { expiresAt } });
     return { endpointId: id, expiresAt };
   }
 
@@ -253,16 +381,27 @@ export class EndpointService {
     }
     const pairing = record.endpoint.pairing;
     if (pairing.state !== 'pending') {
+      this.emitAudit({
+        type: 'pairing_verify_refused',
+        endpointId: id,
+        detail: { reason: 'not_pending' },
+      });
       throw new Error(`endpoint_pairing_not_pending: "${id}" is ${pairing.state}`);
     }
     const now = this.now();
     if (pairing.lockedUntil !== undefined && pairing.lockedUntil > now) {
+      this.emitAudit({
+        type: 'pairing_verify_refused',
+        endpointId: id,
+        detail: { reason: 'locked', lockedUntil: pairing.lockedUntil },
+      });
       throw new Error(
         `endpoint_pairing_locked: "${id}" locked until ${new Date(pairing.lockedUntil).toISOString()} (too many wrong codes)`,
       );
     }
     if (pairing.expiresAt <= now) {
       console.info(`[notifications] pairing_expired: endpoint=${id}`);
+      this.emitAudit({ type: 'pairing_expired', endpointId: id });
       throw new Error(`endpoint_pairing_expired: "${id}" code expired; request a new pairing code`);
     }
     const actual = Buffer.from(hashPairingCode(code, pairing.codeSalt), 'hex');
@@ -286,6 +425,16 @@ export class EndpointService {
         expectedHash ?? record.hash,
       );
       console.info(`[notifications] pairing_code_mismatch: endpoint=${id} attempts=${attempts}/${maxAttempts}${lockedUntil === undefined ? '' : ' locked'}`);
+      this.emitAudit({
+        type: 'pairing_code_mismatch',
+        endpointId: id,
+        detail: {
+          attempts,
+          maxAttempts,
+          locked: lockedUntil !== undefined,
+          ...(lockedUntil === undefined ? {} : { lockedUntil }),
+        },
+      });
       throw new Error(`endpoint_pairing_code_mismatch: "${id}" attempts ${attempts}/${maxAttempts}`);
     }
     const paired = this.registry.update(
@@ -294,6 +443,7 @@ export class EndpointService {
       expectedHash ?? record.hash,
     );
     console.info(`[notifications] pairing_verified: endpoint=${id}`);
+    this.emitAudit({ type: 'pairing_verified', endpointId: id });
     return paired;
   }
 }

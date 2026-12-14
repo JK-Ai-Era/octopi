@@ -1380,20 +1380,30 @@ export class Gateway {
       const { EndpointService } = await import(
         '@octopi-agent/engine/harness/activation/notifications/service.js'
       );
+      const { appendNotificationAudit, notificationAuditPath } = await import(
+        './notification-audit.js'
+      );
+      const notificationAuditPathResolved = notificationAuditPath(getOctopiHome());
       // 配对码发信 = 端点的 channel 实例 + 目标（arch/notification-endpoints.md §3.1：
       // 明文码只随这条消息送达目标）。同时承载发送限速记账。
-      this.endpointService = new EndpointService(this.endpointRegistry, async (endpoint, code) => {
-        const adapter = this.channels.get(endpoint.channel);
-        if (!adapter) {
-          throw new Error(`channel_not_found: ${endpoint.channel}`);
-        }
-        await adapter.send({
-          channel: endpoint.channel,
-          conversationId: endpoint.target,
-          content: `端点「${endpoint.name}」配对码：${code}（10 分钟内有效）`,
-          metadata: { subject: '[octopi] 通知端点配对' },
-        });
-      });
+      // 结构化审计 sink：JSONL 落 audit/notifications.jsonl（0600）；sink 失败由
+      // EndpointService.emitAudit 告警降级，不阻断主操作。
+      this.endpointService = new EndpointService(
+        this.endpointRegistry,
+        async (endpoint, code) => {
+          const adapter = this.channels.get(endpoint.channel);
+          if (!adapter) {
+            throw new Error(`channel_not_found: ${endpoint.channel}`);
+          }
+          await adapter.send({
+            channel: endpoint.channel,
+            conversationId: endpoint.target,
+            content: `端点「${endpoint.name}」配对码：${code}（10 分钟内有效）`,
+            metadata: { subject: '[octopi] 通知端点配对' },
+          });
+        },
+        { audit: (event) => appendNotificationAudit(notificationAuditPathResolved, event) },
+      );
       this.jobService = new JobService({
         jobsDir: join(getOctopiHome(), 'jobs'),
         dbPath: join(getOctopiHome(), 'jobs.db'),
@@ -4998,7 +5008,8 @@ export class Gateway {
         `endpoint_in_use: "${id}" is referenced by job(s): ${referencing.join(', ')} — re-point or delete those jobs first`,
       );
     }
-    this.requireEndpointRegistry().delete(id, expectedHash);
+    // 删除经 service（审计埋点单源在 EndpointService，见 notification-audit.ts）
+    this.requireEndpointService().delete(id, expectedHash);
   }
 
   /**
