@@ -7,7 +7,7 @@
  * 编辑走 hash 乐观锁；配对码只回填、绝不在此展示（明文码只随渠道消息送达目标）。
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   OctopiClient,
   type EndpointInputDto,
@@ -54,6 +54,7 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<EditForm>({});
   const [flash, setFlash] = useState<string | null>(null);
+  const formRef = useRef<HTMLDivElement | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -169,7 +170,7 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
       )}
 
       {creating && (
-        <div className="jobs-form-panel">
+        <div className="jobs-form-panel" ref={formRef}>
           <label>
             {t('integrations.form.name')}
             <input
@@ -224,14 +225,17 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
 
       {loading ? (
         <p className="jobs-hint">…</p>
-      ) : endpoints.length === 0 && !creating ? (
-        <div className="jobs-empty">
-          <p>{t('integrations.empty')}</p>
-          <p className="jobs-hint">{t('integrations.emptyHint')}</p>
-        </div>
       ) : (
         <div className="jobs-list">
           <h3>{t('integrations.channelsTitle')}</h3>
+          {/* 渠道实例是本页第一公民（出站/入站渠道管理）：分组无条件渲染，
+              不因"暂无端点/表单未开"而消失——端点只是渠道下的出站目标 */}
+          {endpoints.length === 0 && !creating && (
+            <div className="jobs-empty">
+              <p>{t('integrations.empty')}</p>
+              <p className="jobs-hint">{t('integrations.emptyHint')}</p>
+            </div>
+          )}
           {channelNames.map((channelName) => {
             const rows = grouped.get(channelName) ?? [];
             const channel = channels.find((c) => c.name === channelName);
@@ -251,6 +255,9 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                     onClick={() => {
                       setDraft({ ...draft, channel: channelName });
                       setCreating(true);
+                      // 点击必有可见反应：flash 说明带入了哪个实例 + 滚到表单（"没反应"修复）
+                      setFlash(t('integrations.channel.addTargetFlash', { channel: channelName }));
+                      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                     }}
                   >
                     {t('integrations.channel.addTarget')}

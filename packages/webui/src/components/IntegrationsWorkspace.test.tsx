@@ -2,6 +2,7 @@
 /**
  * 集成页冒烟 + 配对输入闸（review del-6d10bdcf #17 回归钉）：
  * 空码不可提交（防误点烧尝试次数），满 6 位才可回填并携带正确参数。
+ * 渠道组「新建端点」按钮必须有可见反应（打开表单并带入渠道实例——「没反应」回归钉）。
  * SDK 模块整体替换成 stub 跑组件自取数据路径（基建为仓库现有 jsdom/testing-library，
  * 组件测试先例见同目录 AccessKeyGate/AgentSettingsPanel 等）。
  */
@@ -98,5 +99,28 @@ describe('IntegrationsWorkspace', () => {
         '123456',
       ),
     );
+  });
+
+  it('渠道组「新建端点」按钮：打开表单并带入渠道实例（"没反应"回归钉）', async () => {
+    mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
+    mocks.listJobChannels.mockResolvedValue([
+      { name: 'feishu', state: 'running' },
+      { name: 'weixin', state: 'running' },
+    ]);
+    const { container, getByText, getAllByRole } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('feishu')).toBeTruthy());
+
+    // 分组按钮（每渠道实例一个）——点击必须有可见反应：表单开 + 渠道实例已带入
+    const addButtons = getAllByRole('button').filter((b) =>
+      b.textContent?.includes('新建端点'),
+    ) as HTMLButtonElement[];
+    expect(addButtons.length).toBeGreaterThan(0);
+    fireEvent.click(addButtons[0]);
+
+    const selects = Array.from(container.querySelectorAll('select'));
+    const channelSelect = selects.find((s) => s.querySelector('option[value=""]'))!;
+    await waitFor(() => expect(channelSelect.value).toBe('feishu'));
+    // 可见反馈：flash 带渠道实例名（"没反应"→ 有明确反应）
+    expect(getByText('已在上方表单带入渠道实例 feishu')).toBeTruthy();
   });
 });

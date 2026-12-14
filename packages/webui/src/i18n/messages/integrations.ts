@@ -7,12 +7,15 @@
 export const zh = {
   'integrations.nav': '集成',
   'integrations.title': '集成',
-  'integrations.subtitle': '按渠道实例管理通知端点：一个邮箱 / 一个 bot 是一个实例，端点是「往哪发」。入站驱动随连接中心（P2/P3）接入。',
+  'integrations.subtitle':
+    '集成 = 出站 / 入站消息渠道的配置与管理。渠道实例是一个邮箱 / 一个 bot；出站端点是「往哪发」（定时任务等通知的落点，配对后生效）；入站随连接中心接入（P2/P3）。',
   'integrations.newEndpoint': '新建通知端点',
   'integrations.empty': '还没有通知端点',
-  'integrations.emptyHint': '为定时任务结果选一个通知目标：新建端点 → 发配对码 → 目标回填码生效。',
+  'integrations.emptyHint':
+    '出站目标在这里添加：从渠道实例「新建端点」→ 发配对码 → 目标回填码生效。定时任务在「定时任务」页把这些端点选作通知落点。',
   'integrations.channelsTitle': '渠道实例',
   'integrations.channel.noEndpoints': '该渠道暂无端点',
+  'integrations.channel.addTargetFlash': '已在上方表单带入渠道实例 {channel}',
   'integrations.channel.addTarget': '+ 新建端点',
   'integrations.form.name': '端点名',
   'integrations.form.namePlaceholder': '如：日报→我',
@@ -54,12 +57,15 @@ export const zh = {
 export const en: Record<keyof typeof zh, string> = {
   'integrations.nav': 'Integrations',
   'integrations.title': 'Integrations',
-  'integrations.subtitle': 'Notification endpoints per channel instance: one mailbox / one bot is an instance; endpoints answer "where to notify". Inbound drivers arrive with the connections hub (P2/P3).',
+  'integrations.subtitle':
+    'Integrations = configuring and managing outbound / inbound message channels. A channel instance is one mailbox / one bot; outbound endpoints answer "where to" (delivery targets for notifications such as scheduled-job results, active after pairing). Inbound arrives with the connections hub (P2/P3).',
   'integrations.newEndpoint': 'New endpoint',
   'integrations.empty': 'No notification endpoints yet',
-  'integrations.emptyHint': 'Pick a notification target for scheduled-job results: create an endpoint → send pairing code → the target confirms.',
+  'integrations.emptyHint':
+    'Add outbound targets here: "New endpoint" on a channel instance → send pairing code → the target confirms. Scheduled jobs pick these endpoints as delivery targets on the Jobs page.',
   'integrations.channelsTitle': 'Channel instances',
   'integrations.channel.noEndpoints': 'No endpoints on this channel yet',
+  'integrations.channel.addTargetFlash': 'Channel instance {channel} pre-filled in the form above',
   'integrations.channel.addTarget': '+ New endpoint',
   'integrations.form.name': 'Endpoint name',
   'integrations.form.namePlaceholder': 'e.g. Daily report → me',

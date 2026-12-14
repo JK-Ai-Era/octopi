@@ -6,6 +6,33 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.146.8 (2026-12-14)
+
+### fix(webui): integrations page conceptual framing + channel-instance visibility bug
+
+Conceptual correction (user review of the live page): the「集成」page's
+business is **configuring and managing outbound / inbound message channels** —
+"picking a notification target for scheduled-job results" is the Jobs page's
+business and the copy wrongly claimed it. Subtitle/empty-hint rewritten
+(zh/en) around the channel-integration framing: channel instances (one
+mailbox / one bot) are the first-class object; outbound endpoints are the
+"where to" targets beneath them (delivery targets for notifications such as
+scheduled-job results, selected on the Jobs page); inbound arrives with the
+connections hub (P2/P3).
+
+Bug fix (the "button does nothing" report): channel-instance groups were
+rendered only when `endpoints.length > 0 || creating` — with no endpoints and
+the form closed, the groups (and their "+ New endpoint" buttons) vanished
+entirely, coupling the page's first-class object to "has endpoints / form
+open". Groups now render unconditionally; the group button gives visible
+feedback (flash naming the pre-filled instance + scroll to the form).
+Regression pin in `IntegrationsWorkspace.test.tsx` (groups visible with zero
+endpoints, click pre-fills the channel select, flash shown).
+
+Channel-instance configuration (adding email accounts in the UI) is the
+follow-on chunk: channels-admin write path + per-type forms — tracked as the
+next step under arch/integrations-ux.md.
+
 ## v0.146.7 (2026-12-14)
 
 ### refactor(gateway): endpoint projection/DTO compile-time single source; webui regression pins
