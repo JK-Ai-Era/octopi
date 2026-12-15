@@ -12,7 +12,10 @@
  */
 
 // type-only：编译期擦除，SDK 运行时保持零依赖
-import type { ChannelPairingResult } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
+import type {
+  ChannelConversation,
+  ChannelPairingResult,
+} from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
 
 // ──────────────────────────────────────
 // Types
@@ -391,6 +394,9 @@ export interface ChannelPairingResultDto {
   name: string;
   result: ChannelPairingResult;
 }
+
+/** 最近会话条目（type-only 引用 engine 单源 ChannelConversation——字段漂移即编译错误） */
+export type ChannelConversationDto = ChannelConversation;
 
 /** 渠道实例管理 API（arch/integrations-ux.md；写后 restartRequired=true） */
 export interface ChannelInstanceWriteResultDto {
@@ -1942,6 +1948,18 @@ export class OctopiClient {
   async pairChannelInstance(name: string): Promise<ChannelPairingResultDto> {
     const data = await this.postJson(`/channels/instances/${encodeURIComponent(name)}/pair`, {});
     return data?.data as ChannelPairingResultDto;
+  }
+
+  /** 端点 target 选择器数据源（只读）：渠道实例的最近入站会话（新→旧）；无 SPI 的渠道为空数组 */
+  async listChannelConversations(name: string): Promise<ChannelConversationDto[]> {
+    const data = await this.getJson(`/channels/instances/${encodeURIComponent(name)}/conversations`);
+    const conversations = (data?.data as { conversations?: unknown } | undefined)?.conversations;
+    // 契约漂移 fail-loud：缺字段/非数组 = 服务端形变，不冒充「无数据」（review F8）；
+    // 合法空数组才是「无最近会话」
+    if (!Array.isArray(conversations)) {
+      throw new Error('channel_conversations_contract: response missing data.conversations array');
+    }
+    return conversations as ChannelConversationDto[];
   }
 
   /** 删除渠道实例（引用检查：有端点引用即 409；expectedHash 乐观锁可选） */

@@ -83,6 +83,25 @@ export interface ChannelAdapter {
    * (cross-process instances are unreachable from run-serve-child).
    */
   pair?(): Promise<ChannelPairingResult>;
+
+  /**
+   * Management-surface query: recent inbound conversations (most recent
+   * first) — the picker source for notification-endpoint `target` fields.
+   * Absent means the channel offers no picker and the UI falls back to
+   * manual target entry. Read-only; never fabricates entries.
+   */
+  listConversations?(): Promise<ChannelConversation[]>;
+}
+
+/**
+ * A recent inbound conversation, surfaced by {@link ChannelAdapter.listConversations}.
+ * `conversationId` is exactly what an endpoint `target` expects for this channel.
+ */
+export interface ChannelConversation {
+  /** Opaque conversation id (the reply target of inbound messages). */
+  conversationId: string;
+  /** Epoch ms of the last inbound message seen from this conversation. */
+  lastSeenMs: number;
 }
 
 /**

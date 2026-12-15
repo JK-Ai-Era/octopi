@@ -34,6 +34,7 @@ import type { AgentDefinition, ModelConfig } from '@octopi-agent/engine/harness/
 import type {
   ChannelAdapter,
   ChannelMessage,
+  ChannelConversation,
   ChannelPairingResult,
   ChannelReply,
 } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
@@ -1913,6 +1914,25 @@ export class Gateway {
     }
     const result = await adapter.pair();
     return { name, result };
+  }
+
+  /**
+   * 端点 target 选择器数据源（管理面只读）：活 adapter 的最近入站会话。
+   * 无 listConversations SPI 的渠道返回空列表（UI 回落手动填写）。
+   *
+   * @param name - 渠道实例名
+   * @returns 最近会话（新→旧）
+   * @throws `channel_not_found`（无活实例）
+   */
+  async listChannelConversations(name: string): Promise<ChannelConversation[]> {
+    const adapter = this.channels.get(name);
+    if (!adapter) {
+      throw new Error(
+        `channel_not_found: channel instance "${name}" has no live instance (the Host has not instantiated it)`,
+      );
+    }
+    if (typeof adapter.listConversations !== 'function') return [];
+    return adapter.listConversations();
   }
 
   /**

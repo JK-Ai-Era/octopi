@@ -713,6 +713,30 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
     await gateway.stop();
   });
 
+  it('listChannelConversations: 404 no live instance / empty without SPI / passthrough (picker source)', async () => {
+    const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
+    gateway.registerChannel({ name: 'plain', start: async () => {}, send: async () => {}, stop: async () => {} });
+    gateway.registerChannel({
+      name: 'chatty',
+      start: async () => {},
+      send: async () => {},
+      stop: async () => {},
+      listConversations: async () => [
+        { conversationId: 'c2', lastSeenMs: 20 },
+        { conversationId: 'c1', lastSeenMs: 10 },
+      ],
+    });
+    await gateway.start();
+    await expect(gateway.listChannelConversations('nope')).rejects.toThrow(/channel_not_found/);
+    // 无 listConversations SPI 的渠道：空列表（UI 回落手动填写），不是错误
+    expect(await gateway.listChannelConversations('plain')).toEqual([]);
+    expect(await gateway.listChannelConversations('chatty')).toEqual([
+      { conversationId: 'c2', lastSeenMs: 20 },
+      { conversationId: 'c1', lastSeenMs: 10 },
+    ]);
+    await gateway.stop();
+  });
+
   it('getChannelStatuses: a throwing status() degrades that channel without breaking health', async () => {
     const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
     gateway.registerChannel({

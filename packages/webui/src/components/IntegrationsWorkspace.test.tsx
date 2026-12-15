@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   createChannelInstance: vi.fn(),
   updateChannelInstance: vi.fn(),
   pairChannelInstance: vi.fn(),
+  listChannelConversations: vi.fn().mockResolvedValue([]),
   deleteChannelInstance: vi.fn(),
   checkChannelInstance: vi.fn(),
   listNotificationAuditLog: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock('@octopi-agent/gateway/web/sdk/client', () => ({
     createChannelInstance = mocks.createChannelInstance;
     updateChannelInstance = mocks.updateChannelInstance;
     pairChannelInstance = mocks.pairChannelInstance;
+    listChannelConversations = mocks.listChannelConversations;
     deleteChannelInstance = mocks.deleteChannelInstance;
     checkChannelInstance = mocks.checkChannelInstance;
     listNotificationAuditLog = mocks.listNotificationAuditLog;
@@ -157,8 +159,8 @@ describe('IntegrationsWorkspace', () => {
       hash: 'h1',
     });
     mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
-    const { getByText, getByRole } = render(<IntegrationsWorkspace />);
-    await waitFor(() => expect(getByText('feishu')).toBeTruthy());
+    const { getByRole, getAllByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getAllByText('feishu').length).toBeGreaterThan(0));
 
     // 「+ 添加端点」→ 打开端点模态（必须有可见反应：模态出现）
     const addLabel = translate(getLang(), 'integrations.addEndpoint');
@@ -315,7 +317,7 @@ describe('IntegrationsWorkspace', () => {
     const { getByText } = render(<IntegrationsWorkspace />);
     await waitFor(() => expect(getByText('发送记录')).toBeTruthy());
     // 未加载前不谎称"暂无记录"（#13）
-    expect(getByText('点「加载发送记录」查看最近的发送 / 配对事件')).toBeTruthy();
+    expect(getByText('点「加载发送记录」查看最近的发送 / 授权事件')).toBeTruthy();
     fireEvent.click(getByText('加载发送记录'));
     await waitFor(() => expect(mocks.listNotificationAuditLog).toHaveBeenCalled());
     // 已知类型本地化渲染（非原始枚举）
@@ -443,13 +445,13 @@ describe('IntegrationsWorkspace', () => {
     await waitFor(() => expect(getByText('weixin')).toBeTruthy());
     const detailHead = document.querySelector('.integration-detail-head') as HTMLElement;
     // 配对按钮只对 pairable（SPI pair()）实例渲染
-    fireEvent.click(within(detailHead).getByText('配对'));
+    fireEvent.click(within(detailHead).getByText('扫码配对'));
     await waitFor(() => expect(mocks.pairChannelInstance).toHaveBeenCalledWith('weixin'));
     // 配对模态弹出（QR 由 qrcode 本地渲染为 data URL，扫码目标不外泄）
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
-    expect(getByText('渠道配对 · weixin')).toBeTruthy();
+    expect(getByText('扫码配对 · weixin')).toBeTruthy();
     await waitFor(() => {
-      const img = document.querySelector<HTMLImageElement>('img[alt="配对二维码"]');
+      const img = document.querySelector<HTMLImageElement>('img[alt="扫码配对二维码"]');
       expect(img?.src.startsWith('data:image/png')).toBe(true);
     });
   });
@@ -461,6 +463,115 @@ describe('IntegrationsWorkspace', () => {
     });
     const { getByText, queryByText } = render(<IntegrationsWorkspace />);
     await waitFor(() => expect(getByText('email-work')).toBeTruthy());
-    expect(queryByText('配对')).toBeNull();
+    expect(queryByText('扫码配对')).toBeNull();
+  });
+});
+
+describe('集成页补强（2026-12-15 三项）', () => {
+  it('新建渠道实例：weixin 零配置分支（只需实例名，凭据随扫码配对）', async () => {
+    mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
+    mocks.createChannelInstance.mockResolvedValue({ hash: 'h1', restartRequired: true });
+    const { getAllByRole, getByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('新建渠道实例')).toBeTruthy());
+    fireEvent.click(getAllByRole('button', { name: '新建渠道实例' })[0]);
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    // 类型下拉切换到 weixin（旧版 disabled 拦路的手动配置，现已放开）
+    fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: 'weixin' } });
+    // weixin 分支不渲染 email 向导字段（SMTP/IMAP 与本类型无关）
+    expect(document.querySelector('input[placeholder="smtp.corp.com"]')).toBeNull();
+    fireEvent.change(within(dialog).getByPlaceholderText('email-work'), { target: { value: 'weixin-2' } });
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: translate(getLang(), 'integrations.form.save') }),
+    );
+    await waitFor(() =>
+      expect(mocks.createChannelInstance).toHaveBeenCalledWith(
+        expect.objectContaining({ plugin: 'weixin', name: 'weixin-2', options: {} }),
+      ),
+    );
+  });
+
+  it('端点 target 选择器：有最近会话时渲染下拉，选择即填入 target', async () => {
+    mocks.listChannelConversations.mockResolvedValueOnce([
+      { conversationId: 'conv-1', lastSeenMs: 1797330000000 },
+    ]);
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [instanceFixture({ name: 'weixin-2', plugin: 'weixin' })],
+      hash: 'h1',
+    });
+    mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
+    const { getByRole, getByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('weixin-2')).toBeTruthy());
+    const addLabel = translate(getLang(), 'integrations.addEndpoint');
+    fireEvent.click(getByRole('button', { name: addLabel }));
+    await waitFor(() => expect(getByRole('dialog')).toBeTruthy());
+    const dialog = getByRole('dialog');
+    // 候选到达后渲染选择器（无 SPI/无数据时不渲染，回落手动填写）
+    await waitFor(() => expect(within(dialog).getByText(/conv-1/)).toBeTruthy());
+    const selects = within(dialog).getAllByRole('combobox');
+    const picker = selects[selects.length - 1] as HTMLSelectElement;
+    fireEvent.change(picker, { target: { value: 'conv-1' } });
+    const targetInput = within(dialog).getByPlaceholderText(
+      translate(getLang(), 'integrations.form.targetPlaceholder'),
+    ) as HTMLInputElement;
+    expect(targetInput.value).toBe('conv-1');
+  });
+
+  it('feishu 创建分支：App ID/Secret 必填校验 + options.appId 与 secret 落库（review F5/F7）', async () => {
+    mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
+    mocks.createChannelInstance.mockClear();
+    mocks.createChannelInstance.mockResolvedValue({ hash: 'h1', restartRequired: true });
+    const { getAllByRole, getByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('新建渠道实例')).toBeTruthy());
+    fireEvent.click(getAllByRole('button', { name: '新建渠道实例' })[0]);
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: 'feishu' } });
+    fireEvent.change(within(dialog).getByPlaceholderText('email-work'), { target: { value: 'feishu-2' } });
+    // 缺 App ID/Secret：fail-loud 拒绝（实例域文案，不是端点域）
+    fireEvent.click(within(dialog).getByRole('button', { name: translate(getLang(), 'integrations.form.save') }));
+    await waitFor(() =>
+      expect(within(dialog).getByText(translate(getLang(), 'integrations.instance.form.required'))).toBeTruthy(),
+    );
+    expect(mocks.createChannelInstance).not.toHaveBeenCalled();
+    fireEvent.change(within(dialog).getByPlaceholderText('cli_a0xxxxxxxxxxxxxx'), { target: { value: 'cli_test' } });
+    const secretInput = dialog.querySelector('input[type="password"]') as HTMLInputElement;
+    fireEvent.change(secretInput, { target: { value: 'sec-1' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: translate(getLang(), 'integrations.form.save') }));
+    await waitFor(() =>
+      expect(mocks.createChannelInstance).toHaveBeenCalledWith(
+        expect.objectContaining({
+          plugin: 'feishu',
+          name: 'feishu-2',
+          options: { appId: 'cli_test' },
+          secret: 'sec-1',
+        }),
+      ),
+    );
+  });
+
+  it('最近会话查询失败：显示失败提示（与「无数据」可区分），手动填写仍可用（review F3/F7）', async () => {
+    mocks.listChannelConversations.mockRejectedValueOnce(new Error('boom'));
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [instanceFixture({ name: 'weixin-2', plugin: 'weixin' })],
+      hash: 'h1',
+    });
+    mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
+    const { getByRole, getByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('weixin-2')).toBeTruthy());
+    fireEvent.click(getByRole('button', { name: translate(getLang(), 'integrations.addEndpoint') }));
+    await waitFor(() => expect(getByRole('dialog')).toBeTruthy());
+    // 失败提示上浮（不是静默空）
+    await waitFor(() =>
+      expect(
+        within(getByRole('dialog')).getByText(translate(getLang(), 'integrations.form.conversationsUnavailable')),
+      ).toBeTruthy(),
+    );
+    // 手动填写照常可用
+    const targetInput = within(getByRole('dialog')).getByPlaceholderText(
+      translate(getLang(), 'integrations.form.targetPlaceholder'),
+    ) as HTMLInputElement;
+    fireEvent.change(targetInput, { target: { value: 'me@corp.com' } });
+    expect(targetInput.value).toBe('me@corp.com');
   });
 });

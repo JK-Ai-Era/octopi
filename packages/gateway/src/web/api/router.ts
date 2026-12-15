@@ -1604,6 +1604,30 @@ export class WebApiRouter {
         }
       }
 
+      // 端点 target 选择器数据源（管理面只读）：最近入站会话（新→旧）。
+      // 无 listConversations SPI 的渠道返回空列表（UI 回落手动填写）。
+      const channelConversationsMatch = relativePath.match(/^\/channels\/instances\/([^/]+)\/conversations$/);
+      if (channelConversationsMatch && method === 'GET') {
+        // conversationId = 收件人可定位标识（PII）——无认证部署不给匿名枚举
+        // （对齐端点读面 redactTarget 的 PII 口径；选择器必须拿到真 ID，脱敏
+        // 即失去功能，故 fail-loud 拒绝而非静默返回空）（review F2）
+        if (!this.approverIdentity) {
+          return this.json(res, 503, {
+            ok: false,
+            error:
+              'channel_conversations_unauthenticated: listing conversations requires an authenticated deployment (apiKey)',
+          });
+        }
+        try {
+          const conversations = await this.gateway.listChannelConversations(
+            decodeURIComponent(channelConversationsMatch[1]),
+          );
+          return this.json(res, 200, { ok: true, data: { conversations } });
+        } catch (err) {
+          return this.channelAdminErrorResponse(res, err);
+        }
+      }
+
       // 配对（拍板 2026-12-15）：活实例操作直达主进程（WebUI → adapter.pair()）——
       // agent 工具侧跨进程取不到实例，配对只走这条管理面路径。写类闸同 A2 口径。
       const channelPairMatch = relativePath.match(/^\/channels\/instances\/([^/]+)\/pair$/);

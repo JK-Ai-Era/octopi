@@ -25,6 +25,8 @@ import weixinPlugin, {
   parseOptions,
   toChannelMessage,
   queryPairingState,
+  normalizeRecentConversations,
+  rememberConversationIn,
 } from '../examples/plugins/weixin-clawbot/index.mjs';
 import { expectRestrictedToOwner } from './helpers/file-mode.js';
 
@@ -860,5 +862,116 @@ describe('weixin factory migration ownership + queryPairingState (review M1/M2/M
     );
     const r = await queryPairingState({ instance: 'weixin', stateDir: dir, channelsDir: join(dir, 'channels'), secrets: null });
     expect(r.paired).toBe(true);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 9. recent conversations (endpoint target picker source)
+// ─────────────────────────────────────────────────────────────
+
+describe('recent conversations (endpoint target picker source)', () => {
+  it('normalizeRecentConversations: validates, dedupes first-wins, caps', () => {
+    expect(normalizeRecentConversations(undefined)).toEqual([]);
+    expect(normalizeRecentConversations('junk')).toEqual([]);
+    const raw = [
+      { conversationId: 'c1', lastSeenMs: 1 },
+      { conversationId: 'c1', lastSeenMs: 2 }, // dup — first occurrence wins
+      { conversationId: '', lastSeenMs: 3 }, // empty id — dropped
+      { conversationId: 'c2', lastSeenMs: 4, extra: 'x' }, // extra fields tolerated
+      'garbage',
+    ];
+    expect(normalizeRecentConversations(raw)).toEqual([
+      { conversationId: 'c1', lastSeenMs: 1 },
+      { conversationId: 'c2', lastSeenMs: 4 },
+    ]);
+    expect(
+      normalizeRecentConversations(
+        Array.from({ length: 30 }, (_, i) => ({ conversationId: `c${i}`, lastSeenMs: i })),
+        3,
+      ),
+    ).toHaveLength(3);
+  });
+
+  it('rememberConversationIn: newest first, repeats move to front, capped at 20', () => {
+    const list: Array<{ conversationId: string; lastSeenMs: number }> = [];
+    rememberConversationIn(list, 'a', 1);
+    rememberConversationIn(list, 'b', 2);
+    rememberConversationIn(list, 'a', 3);
+    expect(list).toEqual([
+      { conversationId: 'a', lastSeenMs: 3 },
+      { conversationId: 'b', lastSeenMs: 2 },
+    ]);
+    rememberConversationIn(list, '', 9); // empty id ignored
+    expect(list).toHaveLength(2);
+    for (let i = 0; i < 25; i += 1) rememberConversationIn(list, `x${i}`, i);
+    expect(list).toHaveLength(20);
+  });
+
+  it('inbound messages feed listConversations and persist in the state file', async () => {
+    const sp = join(root, 'state-recent.json');
+    writeFileSync(sp, JSON.stringify({ baseurl: BASEURL, get_updates_buf: '', bot_token: 'tok-1' }));
+    const t = fakeTransport();
+    let polls = 0;
+    t.on((url) => {
+      if (url.includes('getupdates')) {
+        polls += 1;
+        return polls === 1
+          ? { ret: 0, msgs: [inboundMessage({ message_id: 9001, from_user_id: 'conv-9' })], get_updates_buf: 'buf-1' }
+          : { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+      }
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(
+      { channelName: 'weixin', apiKey: '', options: { statePath: sp } },
+      fastDeps(t),
+    );
+    await adapter.start(async () => {});
+    await flush();
+    expect(await adapter.listConversations()).toEqual([
+      { conversationId: 'conv-9', lastSeenMs: expect.any(Number) },
+    ]);
+    await adapter.stop();
+    // 采集随 cursor save 落盘（重启后仍在）
+    expect(JSON.parse(readFileSync(sp, 'utf8')).recent_conversations).toEqual([
+      { conversationId: 'conv-9', lastSeenMs: expect.any(Number) },
+    ]);
+  });
+
+  it('token-expiry re-login keeps recent conversations — missing field never wipes history (review F1)', async () => {
+    const sp = join(root, 'state-relogin.json');
+    writeFileSync(sp, JSON.stringify({ baseurl: BASEURL, get_updates_buf: '', bot_token: 'tok-1' }));
+    const t = fakeTransport();
+    let polls = 0;
+    t.on((url) => {
+      if (url.includes('getupdates')) {
+        polls += 1;
+        if (polls === 1) {
+          return { ret: 0, msgs: [inboundMessage({ message_id: 9002, from_user_id: 'conv-re' })], get_updates_buf: 'buf-1' };
+        }
+        if (polls === 2) return { ret: 0, errcode: -14, errmsg: 'expired' };
+        return { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+      }
+      // 重登走配对确认响应（不含 recent_conversations 字段——F1 的清空路径）
+      if (url.includes('get_bot_qrcode')) return { ret: 0, qrcode: 'qr-r', qrcode_img_content: 'QR' };
+      if (url.includes('get_qrcode_status')) return { ret: 0, status: 'confirmed', bot_token: 'tok-2', baseurl: BASEURL };
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(
+      { channelName: 'weixin', apiKey: '', options: { statePath: sp } },
+      fastDeps(t),
+    );
+    await adapter.start(async () => {});
+    await flush();
+    await flush();
+    await flush();
+    expect(t.calls.some((c) => c.url.includes('get_bot_qrcode'))).toBe(true); // 重登确实发生
+    // 重登（服务端响应无 recent_conversations 字段）不得抹掉历史会话
+    expect(await adapter.listConversations()).toEqual([
+      { conversationId: 'conv-re', lastSeenMs: expect.any(Number) },
+    ]);
+    await adapter.stop();
+    expect(JSON.parse(readFileSync(sp, 'utf8')).recent_conversations).toEqual([
+      { conversationId: 'conv-re', lastSeenMs: expect.any(Number) },
+    ]);
   });
 });

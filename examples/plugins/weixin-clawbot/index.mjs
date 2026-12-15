@@ -128,6 +128,48 @@ export function parseOptions(raw, defaultStatePath = join(process.env.OCTOPI_HOM
  * @returns Host ChannelMessage, or null when the message is not forwardable
  *   (bot's own message, non-text-only content) — never fabricated
  */
+/** Cap for the recent-conversations picker source (state file field). */
+const RECENT_CONVERSATIONS_MAX = 20;
+
+/**
+ * Normalize a persisted recent-conversations list: keep only valid entries,
+ * dedupe by conversationId (first occurrence wins), cap at `max`.
+ * @param {unknown} raw - parsed state field (may be absent/corrupt)
+ * @param {number} [max] - cap
+ * @returns {{conversationId: string, lastSeenMs: number}[]}
+ */
+export function normalizeRecentConversations(raw, max = RECENT_CONVERSATIONS_MAX) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const conversationId = typeof item?.conversationId === 'string' ? item.conversationId : '';
+    const lastSeenMs = typeof item?.lastSeenMs === 'number' ? item.lastSeenMs : 0;
+    if (!conversationId || seen.has(conversationId)) continue;
+    seen.add(conversationId);
+    out.push({ conversationId, lastSeenMs });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/**
+ * Record a conversation sighting: most recent first, dedup by id, capped.
+ * Mutates and returns `list` in place.
+ * @param {{conversationId: string, lastSeenMs: number}[]} list
+ * @param {string} conversationId
+ * @param {number} lastSeenMs
+ * @param {number} [max]
+ */
+export function rememberConversationIn(list, conversationId, lastSeenMs, max = RECENT_CONVERSATIONS_MAX) {
+  if (typeof conversationId !== 'string' || conversationId === '') return list;
+  const idx = list.findIndex((c) => c.conversationId === conversationId);
+  if (idx >= 0) list.splice(idx, 1);
+  list.unshift({ conversationId, lastSeenMs });
+  if (list.length > max) list.length = max;
+  return list;
+}
+
 export function toChannelMessage(channelName, msg, contextTokens) {
   if (msg.message_type !== 1) return null; // 2 = the bot's own message (loop guard)
   // Group messaging is unverified against live traffic — the reply target for
@@ -207,7 +249,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
   let lastPollError = null;
   /** Server-adaptive long-poll timeout hint (review #16). */
   let pollHintMs = undefined;
-  /** @type {{bot_token: string, baseurl: string, ilink_bot_id?: string, ilink_user_id?: string, get_updates_buf?: string} | null} */
+  /** @type {{bot_token: string, baseurl: string, ilink_bot_id?: string, ilink_user_id?: string, get_updates_buf?: string, recent_conversations?: {conversationId: string, lastSeenMs: number}[]} | null} */
   let session = null;
 
   // ── state persistence ──
@@ -262,6 +304,11 @@ export function createWeixinChannelAdapter(ctx, deps) {
         typeof fallbackBuf === 'string' ? fallbackBuf
           : typeof data.get_updates_buf === 'string' ? data.get_updates_buf
             : '',
+      // 最近会话随状态走：显式带字段（loadState 从文件来）用它；重登路径（服务端
+      // 配对响应无此字段）保留内存现状——缺字段≠清空授权，历史会话不因重登蒸发
+      recent_conversations: normalizeRecentConversations(
+        data.recent_conversations !== undefined ? data.recent_conversations : session?.recent_conversations,
+      ),
     };
     await saveState();
   }
@@ -516,6 +563,8 @@ export function createWeixinChannelAdapter(ctx, deps) {
     for (const msg of msgs) {
       const mapped = toChannelMessage(ctx.channelName, msg, { set: (id, token) => rememberContextToken(id, token) });
       if (!mapped) continue;
+      // 最近会话采集（端点 target 选择器数据源）：随 cursor save 一起落盘
+      rememberConversationIn(session.recent_conversations ??= [], mapped.conversationId, mapped.timestamp);
       // Dispatch detached (fire-and-forget), like the feishu/http adapters:
       // a long agent run must not block receiving, and the cursor advances on
       // acceptance (at-most-once on crash — documented trade-off, review #10).
@@ -619,6 +668,10 @@ export function createWeixinChannelAdapter(ctx, deps) {
       return { state: 'running' };
     },
 
+    /** Management-surface picker source: recent inbound conversations (newest first). */
+    async listConversations() {
+      return normalizeRecentConversations(session?.recent_conversations);
+    },
     /**
      * On-demand pairing: fetch a QR code and return it immediately.
      * Confirmation continues in the background; once paired, the poll loop starts.

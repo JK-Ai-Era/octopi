@@ -14,6 +14,7 @@ import QRCode from 'qrcode';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   OctopiClient,
+  type ChannelConversationDto,
   type ChannelInstanceSummaryDto,
   type EndpointInputDto,
   type EndpointSummaryDto,
@@ -89,6 +90,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     imapSecure: true,
     contactsAllow: '',
     password: '',
+    feishuAppId: '',
+    feishuAppSecret: '',
   });
   const [endpointModal, setEndpointModal] = useState<
     | null
@@ -101,9 +104,39 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     target: '',
     rateLimit: undefined,
   });
+  // ── 端点 target 选择器数据源：渠道最近入站会话（无 SPI/无数据 → 回落手动填写；
+  // 查询失败与「无数据」必须可区分——显示失败提示，不冒充空列表）（review F3）──
+  const [targetCandidates, setTargetCandidates] = useState<ChannelConversationDto[] | null>(null);
+  const [targetCandidatesError, setTargetCandidatesError] = useState(false);
   const [pairingModal, setPairingModal] = useState<EndpointSummaryDto | null>(null);
   const [pairingCode, setPairingCode] = useState('');
   const [checkResults, setCheckResults] = useState<Record<string, string>>({});
+
+  // 打开端点模态即拉最近会话候选（异步；查询失败按空降级——手动填写永远可行）
+  useEffect(() => {
+    if (!endpointModal) {
+      setTargetCandidates(null);
+      return;
+    }
+    const channel = endpointModal.mode === 'create' ? endpointModal.channel : endpointModal.endpoint.channel;
+    let cancelled = false;
+    setTargetCandidates(null);
+    setTargetCandidatesError(false);
+    void client
+      .listChannelConversations(channel)
+      .then((conversations) => {
+        if (!cancelled) setTargetCandidates(conversations);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTargetCandidates([]);
+          setTargetCandidatesError(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [endpointModal]);
 
   // ── 渠道实例编辑（「编辑」按钮 → 向导同款字段回显；builtin=网络面，其余=JSON+密钥）──
   const [editing, setEditing] = useState<ChannelInstanceSummaryDto | null>(null);
@@ -267,6 +300,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
       imapSecure: true,
       contactsAllow: '',
       password: '',
+      feishuAppId: '',
+      feishuAppSecret: '',
     });
 
   // 关闭实例模态即清草稿（#20）：取消后重开不回显上次的密码/表单值
@@ -278,45 +313,72 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
   const createInstance = () =>
     run(async () => {
       const d = instanceDraft;
-      if (!d.name.trim() || !d.address.trim() || !d.smtpHost.trim()) {
-        throw new Error(t('integrations.form.required'));
+      const name = d.name.trim();
+      if (!name) {
+        throw new Error(t('integrations.instance.form.required'));
       }
-      // 端口必须是 1–65535 的整数（#19：非法输入 fail-loud，不静默改写 587）
-      const port = Number(d.smtpPort);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new Error(t('integrations.instance.form.portInvalid'));
-      }
-      // IMAP 可选：留空服务器 = 只发不收；填了就把端口一并校验（fail-loud，不静默改写 993）
-      const imapHost = d.imapHost.trim();
-      const imapPort = Number(d.imapPort);
-      if (imapHost && (!Number.isInteger(imapPort) || imapPort < 1 || imapPort > 65535)) {
-        throw new Error(t('integrations.instance.form.portInvalid'));
-      }
-      await client.createChannelInstance({
-        plugin: d.plugin,
-        name: d.name.trim(),
-        options: {
-          address: d.address.trim(),
-          ...(d.smtpUser.trim() ? { smtpUser: d.smtpUser.trim() } : {}),
-          smtp: {
-            host: d.smtpHost.trim(),
-            port,
-            secure: d.smtpSecure,
+      if (d.plugin === 'weixin') {
+        // weixin 零配置创建：凭据随「扫码配对」落库（bot_token），实例只要名字
+        await client.createChannelInstance({
+          plugin: 'weixin',
+          name,
+          options: {},
+          expectedHash: instancesHash || undefined,
+        });
+      } else if (d.plugin === 'feishu') {
+        const appId = d.feishuAppId.trim();
+        if (!appId || !d.feishuAppSecret.trim()) {
+          throw new Error(t('integrations.instance.form.required'));
+        }
+        await client.createChannelInstance({
+          plugin: 'feishu',
+          name,
+          options: { appId },
+          secret: d.feishuAppSecret.trim(),
+          expectedHash: instancesHash || undefined,
+        });
+      } else {
+        // email 向导：SMTP 必填 + IMAP 可选（只发不收）
+        if (!d.address.trim() || !d.smtpHost.trim()) {
+          throw new Error(t('integrations.instance.form.required'));
+        }
+        // 端口必须是 1–65535 的整数（#19：非法输入 fail-loud，不静默改写 587）
+        const port = Number(d.smtpPort);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error(t('integrations.instance.form.portInvalid'));
+        }
+        // IMAP 可选：留空服务器 = 只发不收；填了就把端口一并校验（fail-loud，不静默改写 993）
+        const imapHost = d.imapHost.trim();
+        const imapPort = Number(d.imapPort);
+        if (imapHost && (!Number.isInteger(imapPort) || imapPort < 1 || imapPort > 65535)) {
+          throw new Error(t('integrations.instance.form.portInvalid'));
+        }
+        await client.createChannelInstance({
+          plugin: d.plugin,
+          name,
+          options: {
+            address: d.address.trim(),
+            ...(d.smtpUser.trim() ? { smtpUser: d.smtpUser.trim() } : {}),
+            smtp: {
+              host: d.smtpHost.trim(),
+              port,
+              secure: d.smtpSecure,
+            },
+            ...(d.imapUser.trim() ? { imapUser: d.imapUser.trim() } : {}),
+            ...(imapHost ? { imap: { host: imapHost, port: imapPort, secure: d.imapSecure } } : {}),
+            // 收件人白名单：textarea 按行拆（容空行/首尾空白）；留空不产生键（历史积累兜底）
+            ...(() => {
+              const allow = d.contactsAllow
+                .split('\n')
+                .map((line) => line.trim())
+                .filter((line) => line !== '');
+              return allow.length > 0 ? { contacts: { allow } } : {};
+            })(),
           },
-          ...(d.imapUser.trim() ? { imapUser: d.imapUser.trim() } : {}),
-          ...(imapHost ? { imap: { host: imapHost, port: imapPort, secure: d.imapSecure } } : {}),
-          // 收件人白名单：textarea 按行拆（容空行/首尾空白）；留空不产生键（历史积累兜底）
-          ...(() => {
-            const allow = d.contactsAllow
-              .split('\n')
-              .map((line) => line.trim())
-              .filter((line) => line !== '');
-            return allow.length > 0 ? { contacts: { allow } } : {};
-          })(),
-        },
-        ...(d.password ? { secret: d.password } : {}),
-        expectedHash: instancesHash || undefined,
-      });
+          ...(d.password ? { secret: d.password } : {}),
+          expectedHash: instancesHash || undefined,
+        });
+      }
       setShowInstanceForm(false);
       resetInstanceDraft();
       setFlash(t('integrations.instance.restartRequired'));
@@ -354,6 +416,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
         imapSecure: opts.imap?.secure ?? true,
         contactsAllow: (opts.contacts?.allow ?? []).join('\n'),
         password: '',
+        feishuAppId: '',
+        feishuAppSecret: '',
       });
     } else if (inst.builtin) {
       setHttpDraft({
@@ -894,12 +958,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                   onChange={(e) => setInstanceDraft({ ...instanceDraft, plugin: e.target.value })}
                 >
                   <option value="email">{t('integrations.instance.form.pluginEmail')}</option>
-                  <option value="feishu" disabled>
-                    {t('integrations.instance.form.pluginManual')}
-                  </option>
-                  <option value="weixin" disabled>
-                    {t('integrations.instance.form.pluginManual')}
-                  </option>
+                  <option value="weixin">{t('integrations.instance.form.pluginWeixin')}</option>
+                  <option value="feishu">{t('integrations.instance.form.pluginFeishu')}</option>
                 </select>
               </label>
               <label>
@@ -910,6 +970,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                   onChange={(e) => setInstanceDraft({ ...instanceDraft, name: e.target.value })}
                 />
               </label>
+              {instanceDraft.plugin === 'email' && (
+                <>
               <label>
                 {t('integrations.instance.form.address')}
                 <input
@@ -1007,6 +1069,32 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                 />
               </label>
               <p className="integration-item-sub">{t('integrations.instance.secretHint')}</p>
+                </>
+              )}
+              {instanceDraft.plugin === 'feishu' && (
+                <>
+                  <label>
+                    {t('integrations.instance.form.feishuAppId')}
+                    <input
+                      value={instanceDraft.feishuAppId}
+                      placeholder="cli_a0xxxxxxxxxxxxxx"
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, feishuAppId: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t('integrations.instance.form.feishuAppSecret')}
+                    <input
+                      type="password"
+                      value={instanceDraft.feishuAppSecret}
+                      onChange={(e) => setInstanceDraft({ ...instanceDraft, feishuAppSecret: e.target.value })}
+                    />
+                  </label>
+                  <p className="integration-item-sub">{t('integrations.instance.secretHint')}</p>
+                </>
+              )}
+              {instanceDraft.plugin === 'weixin' && (
+                <p className="dialog-note">{t('integrations.instance.form.weixinHint')}</p>
+              )}
             </div>
             <div className="dialog-actions">
               <button type="button" className="btn-ghost" onClick={closeInstanceModal}>
@@ -1273,8 +1361,27 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
               </label>
               <label>
                 {t('integrations.form.target')}
+                {targetCandidates && targetCandidates.length > 0 && (
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) setDraft({ ...draft, target: e.target.value });
+                    }}
+                  >
+                    <option value="">{t('integrations.form.pickConversation')}</option>
+                    {targetCandidates.map((c) => (
+                      <option key={c.conversationId} value={c.conversationId}>
+                        {c.conversationId} · {new Date(c.lastSeenMs).toLocaleString()}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {targetCandidatesError && (
+                  <small className="integration-item-sub">{t('integrations.form.conversationsUnavailable')}</small>
+                )}
                 <input
                   value={draft.target}
+                  placeholder={t('integrations.form.targetPlaceholder')}
                   onChange={(e) => setDraft({ ...draft, target: e.target.value })}
                 />
               </label>

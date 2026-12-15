@@ -37,12 +37,31 @@ export interface WeixinPairResult {
   message: string;
 }
 
+/** A recent inbound conversation (endpoint `target` picker source). */
+export interface WeixinConversation {
+  conversationId: string;
+  lastSeenMs: number;
+}
+
+/** Normalize a persisted recent-conversations list (dedupe, cap). */
+export function normalizeRecentConversations(raw: unknown, max?: number): WeixinConversation[];
+
+/** Record a conversation sighting (newest first, dedupe, capped; mutates list). */
+export function rememberConversationIn(
+  list: WeixinConversation[],
+  conversationId: string,
+  lastSeenMs: number,
+  max?: number,
+): WeixinConversation[];
+
 export interface WeixinChannelAdapter {
   name: string;
   /** Resolves when background pairing completes (null before pair()). */
   pairingPromise: Promise<void> | null;
   /** Health probe (P6-2): dormant (unpaired/not started) | degraded (poll failing) | running. */
   status(): { state: 'running' | 'dormant' | 'degraded' | 'retiring'; detail?: string };
+  /** Management-surface picker source: recent inbound conversations (newest first). */
+  listConversations(): Promise<WeixinConversation[]>;
   /** On-demand pairing: fetch a QR code and return immediately. */
   pair(): Promise<WeixinPairResult>;
   start(handler: (msg: ChannelMessage) => Promise<void>): Promise<void>;

@@ -6,6 +6,39 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.148.8 (2026-12-15)
+
+### Added
+
+- **新建渠道实例放开 weixin/feishu**：类型下拉可选（原「暂只支持手动编辑
+  配置文件」禁用态移除）；weixin 零配置创建（只需实例名，凭据随「扫码配对」
+  落库），feishu 最简表单（App ID + App Secret，secret 只进凭证库）；email
+  向导不变。
+- **端点 target「从最近会话选择」**：weixin adapter 入站消息采集最近会话
+  （状态文件环形 20 条，随 cursor save 落盘、重登保留）；SPI 新增可选
+  `ChannelAdapter.listConversations?()` + `ChannelConversation`（SDK
+  type-only 单源镜像）；`GET /channels/instances/:name/conversations`
+  管理面只读（无 SPI 渠道返回空列表，UI 回落手动填写）；端点表单下拉选择
+  即填 target，placeholder 给出格式（email=收件地址；weixin=conversationId）。
+
+### Changed
+
+- **「配对」词条按语义拆分**（zh/en/jobs 全对齐）：渠道实例的扫码登录统一叫
+  「扫码配对」；端点的配对码流统一叫「发送授权」（发授权码/确认授权/待授权），
+  杜绝两个「配对」撞名误导。
+
+### Fixed
+
+- Review 修正（del-8263b632，1 high + 3 medium + 4 low 全处置）：微信 token
+  过期重登会清空 `recent_conversations`（服务端配对响应无该字段被误当清空
+  授权）——改为缺字段沿用内存现状，历史会话不因重登蒸发（+重登保留钉）；
+  `GET /channels/instances/:name/conversations` 无认证裸露 conversationId
+  （PII）——未认证部署 503 拒绝（对齐端点读面 PII 口径）；最近会话查询失败
+  与「无数据」不再混淆（失败提示上浮，手动填写照常）；SDK 契约漂移 fail-loud
+  （缺 `data.conversations` 抛错不装空）；feishu 校验改用实例域错误文案
+  （不再误报「端点名/渠道/目标必填」）；weixin 创建提示补「重启服务后」；
+  jobs `notifyEmpty` 英文补同步；+3 组回归钉（重登保留/feishu 分支/失败态）。
+
 ## v0.148.7 (2026-12-15)
 
 ### Added
