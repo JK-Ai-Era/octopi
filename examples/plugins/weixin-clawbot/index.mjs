@@ -21,7 +21,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, chmodSync, unlinkSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, unlinkSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -167,6 +167,11 @@ export function toChannelMessage(channelName, msg, contextTokens) {
  */
 export function createWeixinChannelAdapter(ctx, deps) {
   const options = parseOptions(ctx.options, deps?.defaultStatePath);
+  // 多实例隔离：vault 里的 bot_token 按渠道实例分 key——共享 key 会让第二个
+  // 微信 bot 配对时覆盖第一个的 token（同插件共享 secrets namespace）。
+  const tokenSecretKey = `bot_token.${ctx.channelName}`;
+  // 单实例时代写过共享 key 'bot_token'：仅旧 weixin 实例可收养（读到即迁移）
+  const legacySecretKey = ctx.channelName === 'weixin' ? 'bot_token' : null;
   const secrets = deps?.secrets ?? null;
   const doFetch = deps?.fetch ?? globalThis.fetch;
   if (typeof doFetch !== 'function') {
@@ -269,7 +274,16 @@ export function createWeixinChannelAdapter(ctx, deps) {
       let vaultToken = null;
       if (secrets) {
         try {
-          vaultToken = await secrets.get('bot_token');
+          vaultToken = await secrets.get(tokenSecretKey);
+          if ((vaultToken === null || vaultToken === '') && legacySecretKey !== null) {
+            // 单实例时代共享 key 的收养：读到即迁 per-instance key 并删旧 key
+            const legacyToken = await secrets.get(legacySecretKey);
+            if (typeof legacyToken === 'string' && legacyToken !== '') {
+              await secrets.set(tokenSecretKey, legacyToken);
+              await secrets.delete(legacySecretKey).catch(() => {});
+              vaultToken = legacyToken;
+            }
+          }
         } catch (error) {
           // Vault unreadable (e.g. master key not configured): surface the real
           // cause instead of pretending "not paired", and fall back to an
@@ -298,7 +312,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
     // and the failure is logged loudly — never a silent token loss.
     if (secrets && token !== persistedToken) {
       try {
-        await secrets.set('bot_token', token);
+        await secrets.set(tokenSecretKey, token);
         persistedToken = token;
       } catch (error) {
         reportVaultDegraded('write', error);
@@ -387,7 +401,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
     for (;;) {
       qrAttempts += 1;
       if (qrAttempts > 5) {
-        const err = new Error('weixin-channel: pairing QR expired 5 times without confirmation — giving up (call the weixin_pair tool to try again)');
+        const err = new Error('weixin-channel: pairing QR expired 5 times without confirmation — giving up (pair again from the WebUI (Integrations → weixin instance → Pair))');
         err.code = 'PAIRING_EXHAUSTED';
         throw err;
       }
@@ -551,16 +565,17 @@ export function createWeixinChannelAdapter(ctx, deps) {
             log.error?.(`weixin-channel: re-pairing failed: ${reloginError instanceof Error ? reloginError.message : String(reloginError)}`);
             if (reloginError.code === 'PAIRING_EXHAUSTED') {
               // Nobody scanned — drop the dead pairing and go dormant so the
-              // weixin_pair tool is the single recovery entry (review #8).
+              // WebUI pairing (集成页 → instance → Pair) is the single recovery entry (review #8).
               // No infinite re-login churn on an unattended dead token.
-              log.error?.('[weixin] pairing not completed — channel dormant; call the weixin_pair tool to pair again');
+              log.error?.('[weixin] pairing not completed — channel dormant; pair again from the WebUI (Integrations → weixin instance → Pair)');
               session = null;
               // Vault mode: the dead token lives in the secrets namespace —
               // clear it so the next loadState() cannot re-adopt it. Steps are
               // independent: one failure must not keep the dead token alive.
               if (secrets) {
                 try {
-                  await secrets.delete('bot_token');
+                  await secrets.delete(tokenSecretKey);
+                  if (legacySecretKey !== null) await secrets.delete(legacySecretKey).catch(() => {});
                 } catch (error) {
                   log.error(`weixin: vault delete failed during parking (${String(error)}); dead token may re-adopt on restart`);
                 }
@@ -597,7 +612,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
     status() {
       if (!running) return { state: 'dormant', detail: 'not started' };
       if (pairingActive) return { state: 'dormant', detail: 'pairing in progress — scan the QR code' };
-      if (!session) return { state: 'dormant', detail: 'not paired — call the weixin_pair tool to pair' };
+      if (!session) return { state: 'dormant', detail: 'not paired — pair from the WebUI (Integrations → weixin instance → Pair)' };
       if (pollFailures > 0) {
         return { state: 'degraded', detail: `poll failing (${pollFailures} in a row): ${lastPollError ?? 'unknown error'}` };
       }
@@ -639,7 +654,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
             await notifyConnection('notifystart', pollAbort.signal);
             pollLoopPromise = pollLoop();
           } else {
-            log.error?.('[weixin] pairing QR expired before confirmation — call the weixin_pair tool again for a fresh code');
+            log.error?.('[weixin] pairing QR expired before confirmation — click Pair in the WebUI for a fresh code');
           }
         } catch (error) {
           if (pollAbort.signal.aborted) return;
@@ -651,7 +666,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
       return {
         status: 'awaiting_scan',
         qrContent,
-        message: 'Scan this QR code with WeChat to pair. If it expires, call weixin_pair again for a fresh code.',
+        message: 'Scan this QR code with WeChat to pair. If it expires, click Pair again in the WebUI.',
       };
     },
 
@@ -671,12 +686,12 @@ export function createWeixinChannelAdapter(ctx, deps) {
         }
         pollLoopPromise = pollLoop();
       }
-      // Not paired: stay dormant. User calls weixin_pair tool to generate a QR code.
+      // Not paired: stay dormant. The operator clicks Pair in the WebUI (集成页) to fetch a QR code.
     },
 
     async send(reply) {
       if (!running) throw new Error('weixin-channel: channel not started');
-      if (!session) throw new Error('weixin-channel: WeChat not paired — call the weixin_pair tool to generate a pairing QR code');
+      if (!session) throw new Error('weixin-channel: WeChat not paired — pair from the WebUI (Integrations → weixin instance → Pair)');
       const contextToken = reply.replyToId ? contextTokens.get(String(reply.replyToId)) : undefined;
       const toUserId = reply.conversationId;
       if (typeof toUserId !== 'string' || toUserId.length === 0) {
@@ -738,6 +753,140 @@ export function migrateLegacyState(targetStatePath) {
   return true;
 }
 
+/**
+ * Multi-instance migration (2026-12-15): the single-instance era kept one
+ * state file `weixin-clawbot-state.json` in the plugin stateDir. Per-instance
+ * state files are now `weixin-clawbot-state.<channelName>.json` so two WeChat
+ * bots never share a cursor/token. A still-empty per-instance target adopts
+ * the old single file (the `weixin` instance of existing deployments keeps
+ * its pairing).
+ *
+ * @param targetStatePath - Per-instance state file location
+ * @returns Whether the single-instance state file was migrated
+ */
+export function migrateSingleInstanceState(targetStatePath) {
+  if (existsSync(targetStatePath)) return false;
+  const legacyPath = join(dirname(targetStatePath), 'weixin-clawbot-state.json');
+  if (legacyPath === targetStatePath) return false;
+  if (!existsSync(legacyPath)) return false;
+  renameSync(legacyPath, targetStatePath);
+  return true;
+}
+
+/** 渠道实例名同款约束（对齐 engine CONTRIBUTION_NAME_RE；工具入参不得拼进路径的通行证） */
+const INSTANCE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_.-]*$/;
+
+/**
+ * 诚实配对态判定（`weixin_status` 用；与 adapter.loadState 判据同源）：
+ * **token（文件内联或 vault）且 baseurl 过信任域校验**才算 paired。vault 不可读
+ * 时绝不装成 not_paired——如实报 `unknown`。只读：不迁移、不 ensure 目录。
+ *
+ * @param input - instance（实例名）、stateDir（插件状态目录）、channelsDir（渠道声明目录）、
+ *   secrets（凭证库句柄，可空=不查 vault 态）
+ * @returns {{ instance: string, paired: boolean | null, state: string, detail: string, instructions: string }}
+ *   paired=仅在判定完成时为布尔；null = 判不了（unknown）
+ */
+export async function queryPairingState({ instance, stateDir, channelsDir, secrets }) {
+  if (typeof instance !== 'string' || !INSTANCE_NAME_RE.test(instance)) {
+    throw new Error(
+      `weixin_status: invalid instance name ${JSON.stringify(instance)} — expected /^[a-zA-Z][a-zA-Z0-9_.-]*$/`,
+    );
+  }
+  // 渠道声明（只读）：options.statePath / options.allowHosts 配置了就必须尊重——
+  // 只按缺省命名找文件会把自定义 statePath 的部署误报成 not_paired（review M3）
+  let declared = {};
+  try {
+    declared = JSON.parse(
+      readFileSync(join(channelsDir, `${instance}.json`), 'utf8'),
+    )?.options ?? {};
+  } catch {
+    /* 声明缺失/损坏 = 用缺省路径判定（detail 如实覆盖） */
+  }
+  const defaultStatePath = join(stateDir, `weixin-clawbot-state.${instance}.json`);
+  const statePath =
+    typeof declared.statePath === 'string' && declared.statePath !== '' ? declared.statePath : defaultStatePath;
+  const allowHosts = Array.isArray(declared.allowHosts)
+    ? declared.allowHosts.filter((h) => typeof h === 'string')
+    : [];
+
+  const base = {
+    instance,
+    instructions:
+      'Pairing is an operations action: WebUI → 集成 (Integrations) → select this weixin instance → 配对 (Pair) → scan the QR code with WeChat.',
+  };
+
+  // legacy pending（只读提示，不迁移——迁移是 gateway 启动动作，工具绝不抢跑）
+  const legacyPath = join(stateDir, 'weixin-clawbot-state.json');
+  if (!existsSync(statePath) && instance === 'weixin' && existsSync(legacyPath)) {
+    return {
+      ...base,
+      paired: null,
+      state: 'legacy_pending',
+      detail: 'legacy single-instance state exists and will be adopted on the next gateway start — restart to migrate',
+    };
+  }
+
+  let parsed = null;
+  let fileReadable = false;
+  try {
+    parsed = JSON.parse(readFileSync(statePath, 'utf8'));
+    fileReadable = parsed !== null && typeof parsed === 'object';
+  } catch {
+    /* missing/corrupt = 未配对（与 adapter.loadState 同判据：无文件不起会话） */
+  }
+  if (!fileReadable) {
+    return { ...base, paired: false, state: 'not_paired', detail: 'no state file — this instance has never been paired' };
+  }
+
+  const fileToken = typeof parsed.bot_token === 'string' && parsed.bot_token !== '' ? parsed.bot_token : null;
+  // vault 态：token 在 secrets namespace（per-instance key；旧 weixin 实例兼容共享 key）
+  let vaultToken = null;
+  let vaultUnreadable = false;
+  if (secrets) {
+    try {
+      vaultToken = await secrets.get(`bot_token.${instance}`);
+      if ((vaultToken === null || vaultToken === '') && instance === 'weixin') {
+        vaultToken = await secrets.get('bot_token');
+      }
+      if (vaultToken === '') vaultToken = null;
+    } catch {
+      vaultUnreadable = true;
+    }
+  }
+  const token = fileToken ?? vaultToken;
+  // 判据同源（adapter.loadState）：token 且 baseurl 过信任域校验
+  const baseurl = typeof parsed.baseurl === 'string' ? parsed.baseurl : '';
+  let hostOk = false;
+  try {
+    const host = new URL(baseurl).hostname;
+    hostOk = isTrustedHost(baseurl) || allowHosts.includes(host);
+  } catch {
+    /* 非法 baseurl = 不可信 */
+  }
+
+  if (token !== null && hostOk) {
+    return { ...base, paired: true, state: 'paired', detail: 'paired — bot token present and baseurl passes the trust check' };
+  }
+  if (token !== null && !hostOk) {
+    return {
+      ...base,
+      paired: false,
+      state: 'not_paired',
+      detail: 'state file has a token but its baseurl fails the trust check — treat as unpaired (the adapter refuses it too)',
+    };
+  }
+  if (vaultUnreadable) {
+    // 判不了 vault 态就如实说判不了（绝不伪装成确定结论）
+    return {
+      ...base,
+      paired: null,
+      state: 'unknown',
+      detail: 'state file has no inline token and the credential vault is unreadable — pairing state cannot be determined',
+    };
+  }
+  return { ...base, paired: false, state: 'not_paired', detail: 'state file present but no bot token (vault or inline) — not paired' };
+}
+
 export default {
   id: 'weixin',
   register(api) {
@@ -746,12 +895,18 @@ export default {
       // plugin's own 0700 stateDir; bot_token lives in the credentials vault
       // (api.secrets). Legacy single-file deployments migrate on first use.
       const stateDir = await api.ensureStateDir();
-      const defaultStatePath = join(stateDir, 'weixin-clawbot-state.json');
+      // 多实例（2026-12-15）：状态文件按渠道实例名派生——每个微信 bot 一个
+      // channels/weixin-*.json 实例，各自独立的 token/cursor，互不串味。
+      const defaultStatePath = join(stateDir, `weixin-clawbot-state.${context.channelName}.json`);
       // Adopt the pre-P6-4 default location only when the operator did not
       // explicitly configure statePath — a configured path is their choice
       // and must never be moved away from under them.
-      if (typeof context.options?.statePath !== 'string') {
+      // 迁移归属（review M1）：旧单实例态（共享文件 + 共享 vault key）的 owner 只认
+      // 名为 `weixin` 的实例——先到先得会让 weixin-2 偷走 weixin 的旧配对（字典序
+      // 反而靠前）；vault 收养（legacySecretKey）同判据，两处规则必须一致。
+      if (typeof context.options?.statePath !== 'string' && context.channelName === 'weixin') {
         migrateLegacyState(defaultStatePath);
+        migrateSingleInstanceState(defaultStatePath);
       }
       return createWeixinChannelAdapter(context, {
         secrets: api.secrets,
@@ -761,19 +916,32 @@ export default {
 
     api.registerTool(
       {
-        name: 'weixin_pair',
+        name: 'weixin_status',
         description:
-          'Generate a WeChat pairing QR code for the weixin channel. Call this when you need to pair WeChat. ' +
-          'Returns a QR code URL (qrContent) — show it to the user so they can scan it with WeChat. ' +
-          'After scanning, the weixin channel activates automatically. If the QR expires, call again.',
-        parameters: {},
-        capabilities: ['egress'],
+          'Query WeChat pairing status for a weixin channel instance. Pairing itself is an ' +
+          'operations action done in the WebUI (Integrations → instance → Pair), not an agent ' +
+          'task — this tool only reports the persisted state and the pairing instructions. ' +
+          'Optional `instance` selects the channel instance (default: "weixin").',
+        parameters: {
+          instance: {
+            type: 'string',
+            description: '渠道实例名（缺省 "weixin"）',
+            required: false,
+          },
+        },
+        capabilities: ['host-read'],
       },
-      async () => {
-        // Host instance registry (not a module closure): survives multiple
-        // factory calls and reports real lifecycle state after retirement.
-        const adapter = api.getContributionInstance('channel', 'weixin');
-        return adapter.pair();
+      async (args) => {
+        // 跨进程诚实降级：只读持久化状态（声明文件 + 状态文件 + 凭证库），不做活实例
+        // 操作——配对动作只在主进程（WebUI 经 gateway → adapter.pair()）。
+        const instance = typeof args?.instance === 'string' && args.instance ? args.instance : 'weixin';
+        const homeDir = process.env.OCTOPI_HOME ?? join(homedir(), '.octopi');
+        return queryPairingState({
+          instance,
+          stateDir: api.stateDir ?? (await api.ensureStateDir()),
+          channelsDir: join(homeDir, 'channels'),
+          secrets: api.secrets,
+        });
       },
     );
   },

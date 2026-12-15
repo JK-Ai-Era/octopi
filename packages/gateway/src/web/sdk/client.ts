@@ -11,6 +11,9 @@
  * - 事件映射交给上层 Runtime Store
  */
 
+// type-only：编译期擦除，SDK 运行时保持零依赖
+import type { ChannelPairingResult } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
+
 // ──────────────────────────────────────
 // Types
 // ──────────────────────────────────────
@@ -361,6 +364,8 @@ export interface ChannelInstanceSummaryDto {
   corsOrigins?: string[];
   state?: string;
   detail?: string;
+  /** 配对能力（SPI pair() 探测）：true = 管理面可发起扫码配对 */
+  pairable?: boolean;
 }
 
 /** 渠道实例声明（secret=明文入凭证库；apiKey=显式 ${…} 引用；互斥） */
@@ -379,6 +384,12 @@ export interface ChannelInstanceUpdateDto extends ChannelInstanceInputDto {
   port?: number;
   path?: string;
   corsOrigins?: string[];
+}
+
+/** 配对结果（type-only 引用 engine 单源 ChannelPairingResult——status 值域漂移即编译错误） */
+export interface ChannelPairingResultDto {
+  name: string;
+  result: ChannelPairingResult;
 }
 
 /** 渠道实例管理 API（arch/integrations-ux.md；写后 restartRequired=true） */
@@ -1925,6 +1936,12 @@ export class OctopiClient {
   ): Promise<ChannelInstanceWriteResultDto> {
     const data = await this.patchJson(`/channels/instances/${encodeURIComponent(name)}`, input);
     return data?.data as ChannelInstanceWriteResultDto;
+  }
+
+  /** 发起渠道实例配对（管理面；qrContent=扫码目标非密钥；无 pair 能力 → 400 channel_not_pairable） */
+  async pairChannelInstance(name: string): Promise<ChannelPairingResultDto> {
+    const data = await this.postJson(`/channels/instances/${encodeURIComponent(name)}/pair`, {});
+    return data?.data as ChannelPairingResultDto;
   }
 
   /** 删除渠道实例（引用检查：有端点引用即 409；expectedHash 乐观锁可选） */

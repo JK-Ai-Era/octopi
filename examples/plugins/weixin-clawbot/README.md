@@ -42,10 +42,12 @@ messages arrive over HTTP **long polling**.
 ## First run (pairing)
 
 The channel starts **dormant** when unpaired — it never blocks gateway
-startup and never hammers the pairing endpoint. To pair, ask the agent to
-call the **`weixin_pair`** tool (or call it from any client): it returns a QR
-payload to scan with WeChat. After you confirm on the phone, the channel
-activates automatically. If the QR expires, call `weixin_pair` again.
+startup and never hammers the pairing endpoint. To pair, open the WebUI →
+**集成 (Integrations)** → select the weixin instance → **配对 (Pair)**: it
+returns a QR payload to scan with WeChat (rendered in the dialog). After you
+confirm on the phone, the channel activates automatically. If the QR expires,
+click Pair again. The `weixin_status` tool reports the persisted pairing
+state for agents — pairing itself is an operations action, not an agent task.
 
 When a persisted pairing dies later (`errcode=-14`), the adapter re-prints a
 QR in the gateway log and waits — with capped retries and exponential backoff,
@@ -90,8 +92,8 @@ so an unattended dead token degrades to idle instead of churning.
   AES-128-ECB + CDN upload; planned behind the same SPI.
 - Group messaging is unverified against live traffic.
 - The ~24 h connection lifetime of the pairing is not yet auto-renewed; when
-  the token dies the channel **goes dormant** (state cleared) and `weixin_pair`
-  is the single re-pairing entry — no unattended re-login churn.
+  the token dies the channel **goes dormant** (state cleared) and the WebUI
+  配对 (Pair) button is the single re-pairing entry — no unattended re-login churn.
 
 ## Protocol sources
 

@@ -388,6 +388,8 @@ export class ConfigApplyService {
       corsOrigins?: string[];
       state?: string;
       detail?: string;
+      /** 配对能力（SPI pair() 探测）：true = 管理面可发起扫码配对 */
+      pairable?: boolean;
       source?: 'store' | 'legacy';
     }>;
     hash: string;
@@ -422,6 +424,8 @@ export class ConfigApplyService {
         },
         source,
         ...(status?.state ? { state: status.state, detail: status.detail } : {}),
+        // 配对能力（SPI pair() 探测，gateway 状态面单源）：前端渲染「配对」按钮用
+        ...(typeof status?.pairable === 'boolean' ? { pairable: status.pairable } : {}),
       };
     };
     const channels = [

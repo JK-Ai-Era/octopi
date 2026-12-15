@@ -668,9 +668,11 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
   it('getChannelStatuses: adapters without status() default to running after start', async () => {
     const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
     gateway.registerChannel({ name: 'plain', start: async () => {}, send: async () => {}, stop: async () => {} });
-    expect(gateway.getChannelStatuses()).toEqual([{ name: 'plain', state: 'dormant', detail: 'not started' }]);
+    expect(gateway.getChannelStatuses()).toEqual([
+      { name: 'plain', state: 'dormant', detail: 'not started', pairable: false },
+    ]);
     await gateway.start();
-    expect(gateway.getChannelStatuses()).toEqual([{ name: 'plain', state: 'running' }]);
+    expect(gateway.getChannelStatuses()).toEqual([{ name: 'plain', state: 'running', pairable: false }]);
     await gateway.stop();
   });
 
@@ -685,8 +687,29 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
     });
     await gateway.start();
     expect(gateway.getChannelStatuses()).toEqual([
-      { name: 'sick', state: 'degraded', detail: 'poll failing (3 in a row): ECONNRESET' },
+      { name: 'sick', state: 'degraded', detail: 'poll failing (3 in a row): ECONNRESET', pairable: false },
     ]);
+    await gateway.stop();
+  });
+
+  it('pairChannelInstance: 404 no live instance / 400 not pairable / pair() passthrough (review M4)', async () => {
+    const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
+    gateway.registerChannel({ name: 'plain', start: async () => {}, send: async () => {}, stop: async () => {} });
+    gateway.registerChannel({
+      name: 'bot',
+      start: async () => {},
+      send: async () => {},
+      stop: async () => {},
+      pair: async () => ({ status: 'awaiting_scan' as const, qrContent: 'QRDATA' }),
+    });
+    await gateway.start();
+    // pairable 能力探测随状态投影（WebUI 按钮依据）
+    expect(gateway.getChannelStatuses().find((c) => c.name === 'bot')?.pairable).toBe(true);
+    expect(gateway.getChannelStatuses().find((c) => c.name === 'plain')?.pairable).toBe(false);
+    await expect(gateway.pairChannelInstance('nope')).rejects.toThrow(/channel_not_found/);
+    await expect(gateway.pairChannelInstance('plain')).rejects.toThrow(/channel_not_pairable/);
+    const result = await gateway.pairChannelInstance('bot');
+    expect(result.result.qrContent).toBe('QRDATA');
     await gateway.stop();
   });
 

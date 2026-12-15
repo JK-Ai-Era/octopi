@@ -6,7 +6,37 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.148.6 (2026-12-15)
+## v0.148.7 (2026-12-15)
+
+### Added
+
+- **weixin 渠道多实例化**（拍板 2026-12-15）：每个微信 bot 一个渠道实例
+  （`channels/weixin-*.json`）——状态文件按实例名派生、轮询/配对独立；旧单实例
+  状态文件自动收养（`migrateSingleInstanceState`，幂等）。
+- **渠道实例配对面**：SPI `ChannelAdapter.pair?()`（可选）+ `POST
+  /channels/instances/:name/pair`（写类闸）——WebUI「配对」按钮直达主进程活实例
+  本地渲染 QR（扫码目标不出外）；`pairable` 能力标记随渠道状态投影透出。
+  `weixin_pair` 工具的跨进程「no live instance」病就此消解（配对=管理面操作）。
+
+### Changed
+
+- **weixin_pair 工具降级为 `weixin_status`**（状态查询，`host-read`）：读持久化
+  状态+凭证库报告配对状态与 WebUI 配对指引——工具不再驱动配对（跨进程无实例可取
+  是常态，不是错误）。
+- **修复：weixin vault token 撞 key**——多实例共享 secrets namespace 时第二个
+  bot 配对会覆盖第一个的 `bot_token`；现按 `bot_token.<channelName>` 分 key，
+  旧共享 key 由 `weixin` 实例收养迁移（+双 bot 隔离回归钉）。
+- `getChannelStatuses` / 渠道实例投影 / SDK DTO 增加 `pairable`（SPI pair() 探测）；
+  `channel_not_pairable` 映射 400。
+
+### Fixed
+
+- Review 修正（del-e4c72e0b，2 major + 缺口）：旧单实例态迁移归属只认 `weixin`
+  实例（防 weixin-2 偷走旧配对）；`weixin_status` 的 `instance` 入参按实例名约束
+  校验（封路径穿越）；配对态判定与 adapter 同源（token + baseurl 信任域）、vault
+  不可读如实报 `unknown`（不装 not_paired）、尊重自定义 statePath、legacy 待迁移
+  只读提示；+7 组回归钉（迁移归属/穿越/判据/自定义路径/legacy vault 收养/
+  factory 派生/gateway 配对 API 404-400-穿透）。
 
 ### Added
 

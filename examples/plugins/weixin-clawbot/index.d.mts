@@ -1,7 +1,7 @@
 import type { ChannelMessage, ChannelReply } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
 
 export interface WeixinOptions {
-  /** Where to persist { baseurl, cursor } (chmod 600). bot_token lives in the Host credentials vault (api.secrets) unless no vault is injected (legacy standalone mode). Default: <api.stateDir>/weixin-clawbot-state.json */
+  /** Where to persist { baseurl, cursor } (chmod 600). bot_token lives in the Host credentials vault (api.secrets) unless no vault is injected (legacy standalone mode). Default: <api.stateDir>/weixin-clawbot-state.<channelName>.json (per-instance; the `weixin` instance adopts the old single-instance files on first use). */
   statePath?: string;
   /** Numeric pairing code shown on the phone, when the flow requires one. */
   verifyCode?: string;
@@ -95,6 +95,22 @@ export function createWeixinChannelAdapter(ctx: WeixinAdapterContext, deps?: Wei
  * @returns Whether a legacy state file was adopted
  */
 export function migrateLegacyState(targetStatePath: string): boolean;
+export function migrateSingleInstanceState(targetStatePath: string): boolean;
+
+export function queryPairingState(input: {
+  instance: string;
+  stateDir: string;
+  channelsDir: string;
+  secrets?: {
+    get(key: string): Promise<string | null>;
+  } | null;
+}): Promise<{
+  instance: string;
+  paired: boolean | null;
+  state: 'paired' | 'not_paired' | 'unknown' | 'legacy_pending';
+  detail: string;
+  instructions: string;
+}>;
 
 declare const plugin: {
   id: string;
@@ -105,11 +121,13 @@ declare const plugin: {
     ): void;
     registerTool(
       definition: { name: string; description: string; parameters?: Record<string, unknown>; capabilities?: string[] },
-      handler: () => Promise<unknown>,
+      handler: (args?: { instance?: string }) => Promise<unknown>,
     ): void;
     getContributionInstance(kind: 'channel', id: string): WeixinChannelAdapter;
     /** P6-4: per-plugin 0700 state directory (created on first use). */
     ensureStateDir(): Promise<string>;
+    /** Per-plugin 0700 state directory path (read-only use; no ensure). */
+    stateDir?: string;
     /** P6-4: per-plugin secret namespace over the Host credentials vault. */
     secrets: {
       get(key: string): Promise<string | null>;

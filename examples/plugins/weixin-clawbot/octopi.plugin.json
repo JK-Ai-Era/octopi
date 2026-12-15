@@ -8,5 +8,5 @@
   "engine": { "octopi": ">=0.105.4" },
   "configSchema": { "type": "object" },
   "secretOptions": ["verifyCode"],
-  "contributes": { "channels": ["weixin"], "tools": ["weixin_pair"] }
+  "contributes": { "channels": ["weixin"], "tools": ["weixin_status"] }
 }

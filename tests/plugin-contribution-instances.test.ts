@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import weixinPlugin from '../examples/plugins/weixin-clawbot/index.mjs';
@@ -337,7 +338,7 @@ describe('contribution instance registry', () => {
     expect(apiLookup(plugin, 'provider', 'pr')).toBe(served);
   });
 
-  it('weixin example plugin: the weixin_pair tool bridges through the registry, not a closure', async () => {
+  it('weixin example plugin: weixin_status reads persisted state — never bridges to a live instance (cross-process safe)', async () => {
     const api = new PluginApi({ id: 'weixin', name: 'weixin', version: '1.0.0', source: 'test', rootDir: '/tmp', pluginConfig: {} });
     // The example's own d.mts narrows the api view to its plugin-specific
     // adapter type; the real PluginApi returns the SPI structural view.
@@ -345,27 +346,37 @@ describe('contribution instance registry', () => {
     const registry = new PluginContributionRegistry();
     registry.publish([{ manifest: manifestWith('weixin'), definition: { id: 'weixin', register: (a) => weixinPlugin.register(a as never) }, api, path: '/tmp/weixin' }]);
 
-    const tool = registry.getTools().find((record) => record.definition.name === 'weixin_pair');
+    // 拍板 2026-12-15：配对降级为管理面操作，工具只做状态查询——不再经 registry 取
+    // 活实例（run-serve-child 无实例可取 = 跨进程常态），只读持久化状态。
+    const tool = registry.getTools().find((record) => record.definition.name === 'weixin_status');
     expect(tool).toBeDefined();
-    const handler = tool!.handler as unknown as () => Promise<unknown>;
-    // Before the Host accepts the channel: a real state error, not a crash.
-    await expect(handler()).rejects.toThrow(
-      'Plugin "weixin" channel "weixin" has no live instance (the Host has not instantiated it)',
-    );
+    const handler = tool!.handler as unknown as (args?: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
+    // 无状态文件：如实报未配对 + WebUI 配对指引（不抛错）
+    const unpaired = await handler({});
+    expect(unpaired.paired).toBe(false);
+    expect(unpaired.state).toBe('not_paired');
+    expect(String(unpaired.instructions)).toContain('WebUI');
+
+    // 配对态判据 = 持久化状态文件含 bot_token（vault 态在凭证库，文件态直接判）
+    const stateDir = await api.ensureStateDir();
+    writeFileSync(
+      join(stateDir, 'weixin-clawbot-state.weixin.json'),
+      JSON.stringify({ bot_token: 'tok', baseurl: 'https://x.weixin.qq.com', ilink_bot_id: 'b', ilink_user_id: 'u', get_updates_buf: '' }),
+      'utf8',
+    );
+    const paired = await handler({});
+    expect(paired.paired).toBe(true);
+    expect(paired.state).toBe('paired');
+
+    // 配对动作的可达路径在管理面（gateway → adapter.pair()）：SPI pair 仍在实例上
     const created = await registry.getChannels()[0].factory({
       channelName: 'weixin',
       apiKey: '',
       options: { statePath: join(tmpdir(), 'octopi-p63-weixin-state.json') },
     });
     registry.getChannels()[0].acceptInstance?.(created, 'weixin');
-    // The bridge reaches the very instance the Host serves.
-    expect(api.getContributionInstance('channel', 'weixin')).toBe(created);
-    // Post-retirement the tool bridge reports the real lifecycle state.
-    await (created as { stop(): Promise<void> }).stop();
-    await expect(handler()).rejects.toThrow(
-      'Plugin "weixin" channel "weixin" has no live instance (its instance was retired)',
-    );
+    expect(typeof (created as { pair?: unknown }).pair).toBe('function');
   });
 
   it('real Host paths: a rejected provider product never becomes a tracked instance', async () => {

@@ -6,7 +6,7 @@
  * exercised separately against a real WeChat account.
  *
  * Semantics under test (pairing redesign): start() is dormant when unpaired —
- * pairing is an on-demand interaction via the `weixin_pair` tool, never a
+ * pairing is an on-demand interaction via the management surface (WebUI Pair button), never a
  * startup blocker or a request storm.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -15,14 +15,16 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { PluginManager } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manager.js';
-import {
+import weixinPlugin, {
   createWeixinChannelAdapter,
   encodeClientVersion,
   isTrustedHost,
   makeWechatUin,
   migrateLegacyState,
+  migrateSingleInstanceState,
   parseOptions,
   toChannelMessage,
+  queryPairingState,
 } from '../examples/plugins/weixin-clawbot/index.mjs';
 import { expectRestrictedToOwner } from './helpers/file-mode.js';
 
@@ -163,7 +165,7 @@ describe('weixin plugin — message mapping', () => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// 3. dormant start + on-demand pairing (weixin_pair redesign)
+// 3. dormant start + on-demand pairing (pairing redesign)
 // ─────────────────────────────────────────────────────────────
 
 describe('weixin plugin — dormant start and on-demand pairing', () => {
@@ -183,7 +185,7 @@ describe('weixin plugin — dormant start and on-demand pairing', () => {
     const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
     expect(adapter.status()).toEqual({ state: 'dormant', detail: 'not started' });
     await adapter.start(async () => {});
-    expect(adapter.status()).toEqual({ state: 'dormant', detail: 'not paired — call the weixin_pair tool to pair' });
+    expect(adapter.status()).toEqual({ state: 'dormant', detail: 'not paired — pair from the WebUI (Integrations → weixin instance → Pair)' });
     t.on((url) => {
       if (url.includes('get_bot_qrcode')) return { ret: 0, qrcode: 'qr-1', qrcode_img_content: 'QRDATA' };
       if (url.includes('get_qrcode_status')) return { ret: 0, status: 'confirmed', bot_token: 'tok-1', baseurl: BASEURL, ilink_bot_id: 'b1', ilink_user_id: 'u1' };
@@ -481,11 +483,11 @@ describe('weixin plugin — adapter behavior (paired)', () => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// 5. loader contract (manifest tools ['weixin_pair'] ↔ registerTool)
+// 5. loader contract (manifest tools ['weixin_status'] ↔ registerTool)
 // ─────────────────────────────────────────────────────────────
 
 describe('weixin example plugin — loader contract', () => {
-  it('registers the weixin channel contribution and the weixin_pair tool', async () => {
+  it('registers the weixin channel contribution and the weixin_status tool', async () => {
     const manager = new PluginManager({
       loadPaths: [EXAMPLE_PLUGINS_DIR],
       entries: { weixin: { enabled: true } },
@@ -493,9 +495,9 @@ describe('weixin example plugin — loader contract', () => {
     await manager.discover();
     expect(manager.getDiagnostics().find((d) => d.id === 'weixin')?.status).toBe('registered');
     expect(manager.resolveChannelFactory('weixin')?.id).toBe('weixin');
-    const tool = manager.getTools().find((t) => t.definition.name === 'weixin_pair');
+    const tool = manager.getTools().find((t) => t.definition.name === 'weixin_status');
     expect(tool).toBeDefined();
-    expect(tool?.definition.capabilities).toEqual(['egress']);
+    expect(tool?.definition.capabilities).toEqual(['host-read']);
   });
 });
 
@@ -541,7 +543,7 @@ describe('weixin plugin — login QR state machine via pair()', () => {
     await adapter.stop();
   });
 
-  it('expired ends the wait and tells the user to call weixin_pair again (pair path)', async () => {
+  it('expired ends the wait and tells the user to pair again from the WebUI (pair path)', async () => {
     const errLog: string[] = [];
     const logger = { log() {}, error(...a: unknown[]) { errLog.push(String(a[0])); } };
     const t = pairDrive([{ status: 'expired' }]);
@@ -550,7 +552,7 @@ describe('weixin plugin — login QR state machine via pair()', () => {
     await adapter.pair();
     await adapter.pairingPromise;
     // The pair() path does NOT auto-refetch on expiry — it reports and yields
-    // back to the weixin_pair tool (the single recovery entry, review #8).
+    // back to the WebUI pairing entry (the single recovery entry, review #8).
     expect(t.calls.filter((c) => c.url.includes('get_bot_qrcode'))).toHaveLength(1);
     expect(errLog.some((l) => l.includes('expired before confirmation'))).toBe(true);
     await adapter.stop();
@@ -648,7 +650,7 @@ describe('weixin state + vault (P6-4)', () => {
     await adapter.pair();
     await adapter.pairingPromise;
 
-    expect(store.get('bot_token')).toBe('tok-v');
+    expect(store.get('bot_token.weixin')).toBe('tok-v');
     const onDisk = JSON.parse(readFileSync(sp, 'utf8')) as Record<string, unknown>;
     expect(onDisk.bot_token).toBeUndefined();
     expect(onDisk.baseurl).toBe(BASEURL);
@@ -682,7 +684,7 @@ describe('weixin state + vault (P6-4)', () => {
     const adapter = createWeixinChannelAdapter(ctxFor(sp), { ...fastDeps(t), secrets });
 
     await adapter.start(async () => {});
-    expect(store.get('bot_token')).toBe('legacy-tok');
+    expect(store.get('bot_token.weixin')).toBe('legacy-tok');
     const onDisk = JSON.parse(readFileSync(sp, 'utf8')) as Record<string, unknown>;
     expect(onDisk.bot_token).toBeUndefined();
     await adapter.stop();
@@ -731,5 +733,132 @@ describe('weixin state + vault (P6-4)', () => {
       if (savedHome === undefined) delete process.env.OCTOPI_HOME;
       else process.env.OCTOPI_HOME = savedHome;
     }
+  });
+
+  it('migrateSingleInstanceState adopts the old single-instance state exactly once (multi-instance)', () => {
+    const dir = join(root, 'mig-single');
+    mkdirSync(dir, { recursive: true });
+    const legacy = join(dir, 'weixin-clawbot-state.json');
+    writeFileSync(legacy, JSON.stringify({ bot_token: 'old', baseurl: BASEURL }));
+    const target = join(dir, 'weixin-clawbot-state.weixin.json');
+    expect(migrateSingleInstanceState(target)).toBe(true);
+    expect(existsSync(target)).toBe(true);
+    expect(existsSync(legacy)).toBe(false);
+    // Idempotent: a present target is never overwritten.
+    expect(migrateSingleInstanceState(target)).toBe(false);
+  });
+
+  it('two bots keep separate vault keys — the second pairing never overwrites the first token', async () => {
+    const { store, secrets } = fakeSecrets();
+    const driveA = pairDrive([{ status: 'confirmed', bot_token: 'tok-a', baseurl: BASEURL }]);
+    const driveB = pairDrive([{ status: 'confirmed', bot_token: 'tok-b', baseurl: BASEURL }]);
+    const spA = join(root, 'state-a.json');
+    const spB = join(root, 'state-b.json');
+    const a = createWeixinChannelAdapter({ channelName: 'weixin-a', apiKey: '', options: { statePath: spA } }, { ...fastDeps(driveA), secrets }) as ReturnType<typeof createWeixinChannelAdapter> & { pairingPromise: Promise<void> | null };
+    const b = createWeixinChannelAdapter({ channelName: 'weixin-b', apiKey: '', options: { statePath: spB } }, { ...fastDeps(driveB), secrets }) as ReturnType<typeof createWeixinChannelAdapter> & { pairingPromise: Promise<void> | null };
+    await a.start(async () => {});
+    await a.pair();
+    await a.pairingPromise;
+    await b.start(async () => {});
+    await b.pair();
+    await b.pairingPromise;
+
+    // 共享 secrets namespace 下 per-instance key 各自独立（撞 key 防护钉）
+    expect(store.get('bot_token.weixin-a')).toBe('tok-a');
+    expect(store.get('bot_token.weixin-b')).toBe('tok-b');
+    await a.stop();
+    await b.stop();
+  });
+
+  it('legacy shared vault key is adopted and deleted by the weixin instance (review M4)', async () => {
+    const { store, secrets } = fakeSecrets();
+    store.set('bot_token', 'tok-legacy');
+    const sp = join(root, 'state-adopt.json');
+    writeFileSync(sp, JSON.stringify({ baseurl: BASEURL, get_updates_buf: '' }));
+    const t = fakeTransport();
+    const adapter = createWeixinChannelAdapter({ channelName: 'weixin', apiKey: '', options: { statePath: sp } }, { ...fastDeps(t), secrets });
+    await adapter.start(async () => {});
+    // 收养迁移：共享 key → per-instance key，旧 key 删除
+    expect(store.get('bot_token.weixin')).toBe('tok-legacy');
+    expect(store.has('bot_token')).toBe(false);
+    await adapter.stop();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 8. factory migration ownership + queryPairingState (review M1/M2/M4 pins)
+// ─────────────────────────────────────────────────────────────
+
+describe('weixin factory migration ownership + queryPairingState (review M1/M2/M3/M4)', () => {
+  it('factory migration ownership: only the `weixin` instance adopts the legacy state (M1)', async () => {
+    const dir = join(root, 'factory-mig');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'weixin-clawbot-state.json'), JSON.stringify({ bot_token: 'old', baseurl: BASEURL }));
+    const factories: Array<(ctx: unknown) => Promise<unknown>> = [];
+    weixinPlugin.register({
+      registerChannel: (_name: string, f: (ctx: unknown) => Promise<unknown>) => factories.push(f),
+      registerTool: () => undefined,
+      ensureStateDir: async () => dir,
+      secrets: null,
+      pluginConfig: {},
+    } as never);
+    // weixin-2 先构造（字典序反而靠前的场景）：不得偷走旧单实例状态
+    await factories[0]({ channelName: 'weixin-2', apiKey: '', options: {} });
+    expect(existsSync(join(dir, 'weixin-clawbot-state.json'))).toBe(true);
+    expect(existsSync(join(dir, 'weixin-clawbot-state.weixin-2.json'))).toBe(false);
+    // weixin 构造：owner 收养旧状态
+    await factories[0]({ channelName: 'weixin', apiKey: '', options: {} });
+    expect(existsSync(join(dir, 'weixin-clawbot-state.weixin.json'))).toBe(true);
+    expect(existsSync(join(dir, 'weixin-clawbot-state.json'))).toBe(false);
+  });
+
+  it('queryPairingState rejects invalid instance names — path traversal never reads files (M2)', async () => {
+    await expect(
+      queryPairingState({ instance: '../../etc/passwd', stateDir: root, channelsDir: join(root, 'channels'), secrets: null }),
+    ).rejects.toThrow(/invalid instance name/);
+  });
+
+  it('queryPairingState: unreadable vault reports unknown, never a fake not_paired (M3)', async () => {
+    const dir = join(root, 'qp-unknown');
+    mkdirSync(join(dir, 'channels'), { recursive: true });
+    writeFileSync(join(dir, 'weixin-clawbot-state.weixin.json'), JSON.stringify({ baseurl: BASEURL, get_updates_buf: '' }), 'utf8');
+    const secrets = { get: async () => { throw new Error('vault locked'); } };
+    const r = await queryPairingState({ instance: 'weixin', stateDir: dir, channelsDir: join(dir, 'channels'), secrets });
+    expect(r.state).toBe('unknown');
+    expect(r.paired).toBeNull();
+  });
+
+  it('queryPairingState judges with the adapter: token + trusted baseurl (M3)', async () => {
+    const dir = join(root, 'qp-host');
+    mkdirSync(join(dir, 'channels'), { recursive: true });
+    // 有 token 但 baseurl 不过信任域 → 不算 paired（与 adapter.loadState 同判据）
+    writeFileSync(join(dir, 'weixin-clawbot-state.weixin.json'), JSON.stringify({ bot_token: 't', baseurl: 'https://evil.example.com', get_updates_buf: '' }), 'utf8');
+    const r = await queryPairingState({ instance: 'weixin', stateDir: dir, channelsDir: join(dir, 'channels'), secrets: null });
+    expect(r.paired).toBe(false);
+  });
+
+  it('queryPairingState: legacy file pending migration → legacy_pending, read-only (M3)', async () => {
+    const dir = join(root, 'qp-legacy');
+    mkdirSync(join(dir, 'channels'), { recursive: true });
+    writeFileSync(join(dir, 'weixin-clawbot-state.json'), JSON.stringify({ bot_token: 't', baseurl: BASEURL }), 'utf8');
+    const r = await queryPairingState({ instance: 'weixin', stateDir: dir, channelsDir: join(dir, 'channels'), secrets: null });
+    expect(r.state).toBe('legacy_pending');
+    expect(r.paired).toBeNull();
+    // 只读语义：工具绝不抢跑迁移
+    expect(existsSync(join(dir, 'weixin-clawbot-state.json'))).toBe(true);
+  });
+
+  it('queryPairingState respects a declared custom statePath (M3)', async () => {
+    const dir = join(root, 'qp-custom');
+    mkdirSync(join(dir, 'channels'), { recursive: true });
+    const custom = join(dir, 'custom-state.json');
+    writeFileSync(custom, JSON.stringify({ bot_token: 't', baseurl: BASEURL }), 'utf8');
+    writeFileSync(
+      join(dir, 'channels', 'weixin.json'),
+      JSON.stringify({ name: 'weixin', plugin: 'weixin', apiKeyRef: '', options: { statePath: custom } }),
+      'utf8',
+    );
+    const r = await queryPairingState({ instance: 'weixin', stateDir: dir, channelsDir: join(dir, 'channels'), secrets: null });
+    expect(r.paired).toBe(true);
   });
 });

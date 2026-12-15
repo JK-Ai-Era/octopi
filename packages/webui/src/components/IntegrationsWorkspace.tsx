@@ -10,6 +10,7 @@
  * 投只读时间线（运行视图，不承载配置）。
  */
 
+import QRCode from 'qrcode';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   OctopiClient,
@@ -108,6 +109,13 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
   const [editing, setEditing] = useState<ChannelInstanceSummaryDto | null>(null);
   const [httpDraft, setHttpDraft] = useState({ host: '', port: '', path: '', corsOrigins: '', apiKey: '' });
   const [genericDraft, setGenericDraft] = useState({ optionsJson: '{}', password: '' });
+
+  // ── 实例配对（weixin 等 SPI pair() 渠道；拍板 2026-12-15：配对=管理面操作）──
+  const [instancePairModal, setInstancePairModal] = useState<{
+    instance: string;
+    result?: { status: string; qrContent?: string; message?: string };
+    qrDataUrl: string;
+  } | null>(null);
 
   // ── 发送记录（audit/notifications.jsonl 只读时间线）──
   const [deliveryLog, setDeliveryLog] = useState<DeliveryLogEntry[] | null>(null);
@@ -363,6 +371,19 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     }
     setEditing(inst);
   };
+
+  // ── 实例配对（管理面操作）：SPI pair() 经 gateway 主进程直达活实例——
+  // agent 工具侧跨进程取不到实例（weixin_pair 病灶），配对只走这条路径。
+  const startPairing = (inst: ChannelInstanceSummaryDto) =>
+    run(async () => {
+      const res = await client.pairChannelInstance(inst.name);
+      let qrDataUrl = instancePairModal?.instance === inst.name ? instancePairModal.qrDataUrl : '';
+      if (res.result?.qrContent) {
+        qrDataUrl = await QRCode.toDataURL(res.result.qrContent, { width: 260, margin: 1 });
+      }
+      // pairing_in_progress 时 qrContent 不回传——保留上一张 QR 供继续扫码（review m4）
+      setInstancePairModal({ instance: inst.name, result: res.result, qrDataUrl });
+    });
 
   // ── 编辑提交：三形态各自组装变更集（省略字段不动；密钥留空=不改）──
   // 编辑模态关闭即清全部草稿（#20 同源红线）：与新建表单共享 instanceDraft，
@@ -650,6 +671,16 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                     >
                       {t('integrations.actions.edit')}
                     </button>
+                    {/* 配对（SPI pair() 渠道，如 weixin）：管理面直达主进程活实例 */}
+                    {selected.pairable && (
+                      <button
+                        type="button"
+                        className="btn-secondary small"
+                        onClick={() => void startPairing(selected)}
+                      >
+                        {t('integrations.pair.button')}
+                      </button>
+                    )}
                     {/* 内置控制台渠道不可删除（删除=鉴权静默降级）——按钮不渲染，明示原因 */}
                     {selected.builtin ? (
                       <span className="integration-item-sub">{t('integrations.instance.builtinNote')}</span>
@@ -1176,6 +1207,43 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
               </button>
               <button type="button" className="btn-primary" onClick={() => void updateInstance()}>
                 {t('integrations.form.save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 模态：实例配对（weixin 等 SPI pair() 渠道）：QR 渲染留本地（扫码目标不外泄）── */}
+      {instancePairModal && (
+        <div className="dialog-backdrop" onClick={() => setInstancePairModal(null)}>
+          <div
+            className="dialog-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('integrations.pair.title')}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dialog-title">
+              {t('integrations.pair.title')} · {instancePairModal.instance}
+            </div>
+            <div className="dialog-body">
+              {instancePairModal.result?.status === 'awaiting_scan' && instancePairModal.qrDataUrl ? (
+                <>
+                  <img
+                    src={instancePairModal.qrDataUrl}
+                    alt={t('integrations.pair.qrAlt')}
+                    width={260}
+                    height={260}
+                  />
+                  <p>{instancePairModal.result.message ?? t('integrations.pair.scanHint')}</p>
+                </>
+              ) : (
+                <p>{instancePairModal.result?.message ?? t('integrations.pair.doneHint')}</p>
+              )}
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="btn-ghost" onClick={() => setInstancePairModal(null)}>
+                {t('integrations.pair.close')}
               </button>
             </div>
           </div>

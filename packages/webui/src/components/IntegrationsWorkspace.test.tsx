@@ -28,9 +28,16 @@ const mocks = vi.hoisted(() => ({
   listChannelInstances: vi.fn(),
   createChannelInstance: vi.fn(),
   updateChannelInstance: vi.fn(),
+  pairChannelInstance: vi.fn(),
   deleteChannelInstance: vi.fn(),
   checkChannelInstance: vi.fn(),
   listNotificationAuditLog: vi.fn(),
+}));
+
+// jsdom 无 canvas：qrcode 的 toDataURL 用 canvas 渲染——mock 掉渲染面（扫码目标
+// 仍由组件传入，逻辑由断言钉住；浏览器生产环境是真 canvas）
+vi.mock('qrcode', () => ({
+  default: { toDataURL: async (text: string) => `data:image/png;base64,MOCK-${text.length}` },
 }));
 
 vi.mock('@octopi-agent/gateway/web/sdk/client', () => ({
@@ -45,6 +52,7 @@ vi.mock('@octopi-agent/gateway/web/sdk/client', () => ({
     listChannelInstances = mocks.listChannelInstances;
     createChannelInstance = mocks.createChannelInstance;
     updateChannelInstance = mocks.updateChannelInstance;
+    pairChannelInstance = mocks.pairChannelInstance;
     deleteChannelInstance = mocks.deleteChannelInstance;
     checkChannelInstance = mocks.checkChannelInstance;
     listNotificationAuditLog = mocks.listNotificationAuditLog;
@@ -418,5 +426,41 @@ describe('IntegrationsWorkspace', () => {
     expect(newPw.value).toBe('');
     const nameInput = document.querySelector<HTMLInputElement>('input[placeholder="email-work"]')!;
     expect(nameInput.value).toBe('');
+  });
+
+  it('pairable 实例渲染「配对」按钮，点击经 pairChannelInstance 弹配对模态（拍板 2026-12-15）', async () => {
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [
+        instanceFixture({ name: 'weixin', plugin: 'weixin', pairable: true, state: 'dormant' }),
+      ],
+      hash: 'h1',
+    });
+    mocks.pairChannelInstance.mockResolvedValue({
+      name: 'weixin',
+      result: { status: 'awaiting_scan', qrContent: 'weixin://pair/xyz', message: 'scan me' },
+    });
+    const { getByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('weixin')).toBeTruthy());
+    const detailHead = document.querySelector('.integration-detail-head') as HTMLElement;
+    // 配对按钮只对 pairable（SPI pair()）实例渲染
+    fireEvent.click(within(detailHead).getByText('配对'));
+    await waitFor(() => expect(mocks.pairChannelInstance).toHaveBeenCalledWith('weixin'));
+    // 配对模态弹出（QR 由 qrcode 本地渲染为 data URL，扫码目标不外泄）
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    expect(getByText('渠道配对 · weixin')).toBeTruthy();
+    await waitFor(() => {
+      const img = document.querySelector<HTMLImageElement>('img[alt="配对二维码"]');
+      expect(img?.src.startsWith('data:image/png')).toBe(true);
+    });
+  });
+
+  it('非 pairable 实例不渲染「配对」按钮', async () => {
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [instanceFixture({ name: 'email-work', state: 'running' })],
+      hash: 'h1',
+    });
+    const { getByText, queryByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('email-work')).toBeTruthy());
+    expect(queryByText('配对')).toBeNull();
   });
 });

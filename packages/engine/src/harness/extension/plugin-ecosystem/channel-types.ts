@@ -75,4 +75,23 @@ export interface ChannelAdapter {
    * health polling.
    */
   check?(): Promise<ChannelAdapterStatus>;
+  /**
+   * Optional pairing entry (管理面「配对」): fetches a scan-to-pair QR payload
+   * and returns it immediately; confirmation continues in the adapter's
+   * background (status() reflects progress). This is a live-instance
+   * operation owned by the management surface — agent tools must not drive it
+   * (cross-process instances are unreachable from run-serve-child).
+   */
+  pair?(): Promise<ChannelPairingResult>;
+}
+
+/**
+ * Outcome of {@link ChannelAdapter.pair}. `qrContent` is the scan target
+ * (QR text/URL) — render it as a QR code for the user; it is not a credential.
+ */
+export interface ChannelPairingResult {
+  status: 'awaiting_scan' | 'already_paired' | 'pairing_in_progress' | 'channel_not_started';
+  /** Scan target for the pairing QR (render as QR image; never a secret). */
+  qrContent?: string;
+  message?: string;
 }

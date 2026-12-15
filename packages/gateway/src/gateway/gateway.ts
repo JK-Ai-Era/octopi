@@ -31,7 +31,12 @@ import { isContextSizeSnapshot } from '@octopi-agent/engine/harness/context/type
 import { readTitleState } from '@octopi-agent/core/types/session.js';
 import { elidedCharsMarker } from '@octopi-agent/core/elision.js';
 import type { AgentDefinition, ModelConfig } from '@octopi-agent/engine/harness/shared/types/agent-definition.js';
-import type { ChannelAdapter, ChannelMessage, ChannelReply } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
+import type {
+  ChannelAdapter,
+  ChannelMessage,
+  ChannelPairingResult,
+  ChannelReply,
+} from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
 import type { GitStatusSnapshot } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/tools/git-status-snapshot.js';
 import type { EffectPolicyConfig, ProcessIsolationProfile } from '@octopi-agent/engine';
 import { mergeEffectPolicy } from '@octopi-agent/engine';
@@ -1857,24 +1862,57 @@ export class Gateway {
    *
    * @returns Per-channel state in registration order
    */
-  getChannelStatuses(): Array<{ name: string; state: string; detail?: string }> {
+  getChannelStatuses(): Array<{ name: string; state: string; detail?: string; pairable?: boolean }> {
     return [...this.channels.entries()].map(([name, adapter]) => {
+      // pairable：SPI 可选 pair() 存在 = 管理面可发起扫码配对（如 weixin）
+      const pairable = typeof adapter.pair === 'function';
       if (typeof adapter.status !== 'function') {
         return this.activeChannels.has(adapter)
-          ? { name, state: 'running' }
-          : { name, state: 'dormant', detail: 'not started' };
+          ? { name, state: 'running', pairable }
+          : { name, state: 'dormant', detail: 'not started', pairable };
       }
       try {
         const status = adapter.status();
-        return { name, state: status.state, ...(status.detail === undefined ? {} : { detail: status.detail }) };
+        return {
+          name,
+          state: status.state,
+          ...(status.detail === undefined ? {} : { detail: status.detail }),
+          pairable,
+        };
       } catch (error) {
         return {
           name,
           state: 'degraded',
           detail: `status() failed: ${error instanceof Error ? error.message : String(error)}`,
+          pairable,
         };
       }
     });
+  }
+
+  /**
+   * 渠道实例配对（管理面操作，拍板 2026-12-15）：调活 adapter 的 SPI 可选 pair()
+   * 取扫码目标。WebUI → 本方法直达主进程活实例——weixin_pair 工具的跨进程
+   * 「no live instance」病就此消解；agent 工具侧只留状态查询（weixin_status）。
+   *
+   * @param name - 渠道实例名
+   * @returns 配对结果（qrContent = 扫码目标，非密钥）
+   * @throws `channel_not_found`（无活实例）/ `channel_not_pairable`（该渠道无配对语义）
+   */
+  async pairChannelInstance(name: string): Promise<{ name: string; result: ChannelPairingResult }> {
+    const adapter = this.channels.get(name);
+    if (!adapter) {
+      throw new Error(
+        `channel_not_found: channel instance "${name}" has no live instance (the Host has not instantiated it)`,
+      );
+    }
+    if (typeof adapter.pair !== 'function') {
+      throw new Error(
+        `channel_not_pairable: channel instance "${name}" does not support pairing (no pair() on its adapter)`,
+      );
+    }
+    const result = await adapter.pair();
+    return { name, result };
   }
 
   /**

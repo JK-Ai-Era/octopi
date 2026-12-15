@@ -1604,6 +1604,21 @@ export class WebApiRouter {
         }
       }
 
+      // 配对（拍板 2026-12-15）：活实例操作直达主进程（WebUI → adapter.pair()）——
+      // agent 工具侧跨进程取不到实例，配对只走这条管理面路径。写类闸同 A2 口径。
+      const channelPairMatch = relativePath.match(/^\/channels\/instances\/([^/]+)\/pair$/);
+      if (channelPairMatch && method === 'POST') {
+        if (this.endpointWriteGate(res)) return true;
+        try {
+          const paired = await this.gateway.pairChannelInstance(
+            decodeURIComponent(channelPairMatch[1]),
+          );
+          return this.json(res, 200, { ok: true, data: paired });
+        } catch (err) {
+          return this.channelAdminErrorResponse(res, err);
+        }
+      }
+
       const channelInstanceMatch = relativePath.match(/^\/channels\/instances\/([^/]+)$/);
       if (channelInstanceMatch && method === 'PATCH') {
         if (this.endpointWriteGate(res)) return true;
@@ -3403,7 +3418,7 @@ export class WebApiRouter {
     if (/^channel_not_found:/.test(message)) {
       return this.json(res, 404, { ok: false, error: message });
     }
-    if (/^channel_invalid:/.test(message)) {
+    if (/^channel_invalid:|^channel_not_pairable:/.test(message)) {
       return this.json(res, 400, { ok: false, error: message });
     }
     return this.json(res, 500, { ok: false, error: message });
