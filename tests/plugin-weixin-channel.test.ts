@@ -27,10 +27,10 @@ import weixinPlugin, {
   queryPairingState,
   normalizeRecentConversations,
   rememberConversationIn,
-} from '../examples/plugins/weixin-clawbot/index.mjs';
+} from '../plugins/weixin/index.mjs';
 import { expectRestrictedToOwner } from './helpers/file-mode.js';
 
-const EXAMPLE_PLUGINS_DIR = fileURLToPath(new URL('../examples/plugins', import.meta.url));
+const PLUGINS_SRC_DIR = fileURLToPath(new URL('../plugins', import.meta.url));
 
 let root: string;
 
@@ -491,7 +491,7 @@ describe('weixin plugin — adapter behavior (paired)', () => {
 describe('weixin example plugin — loader contract', () => {
   it('registers the weixin channel contribution and the weixin_status tool', async () => {
     const manager = new PluginManager({
-      loadPaths: [EXAMPLE_PLUGINS_DIR],
+      loadPaths: [PLUGINS_SRC_DIR],
       entries: { weixin: { enabled: true } },
     });
     await manager.discover();

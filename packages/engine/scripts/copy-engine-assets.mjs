@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,9 +11,11 @@ async function walk(dir) {
   if (!existsSync(dir)) return [];
   const out = [];
   for (const e of await readdir(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) out.push(...await walk(p));
-    else out.push(p);
+    if (e.isDirectory()) {
+      // node_modules 不随包分发（factory 插件的依赖走构建期 bundle，见下）
+      if (e.name === 'node_modules') continue;
+      out.push(...await walk(join(dir, e.name)));
+    } else out.push(join(dir, e.name));
   }
   return out;
 }
@@ -48,6 +50,8 @@ if (existsSync(subSrc)) {
 }
 
 // factory plugins（仓库根 plugins/ → dist/plugins/，随包只读分发；loader 经 factoryPluginsRoot() 定位）
+// 有 runtime dependencies 的插件：esbuild 把 entry bundle 成单文件（依赖随包内联，
+// node_modules 不进 dist——arch/plugins-distribution.md §2A「依赖零或构建期打包」）。
 const factorySrc = join(root, '..', '..', 'plugins');
 const factoryDist = join(root, 'dist', 'plugins');
 if (existsSync(factorySrc)) {
@@ -57,6 +61,29 @@ if (existsSync(factorySrc)) {
     await mkdir(dirname(dest), { recursive: true });
     await cp(file, dest);
     copied += 1;
+  }
+  // 依赖打包：manifest 由 walk 拷入后，对声明了 dependencies 的插件重新产出 bundle 版 entry
+  for (const dir of await readdir(factorySrc, { withFileTypes: true })) {
+    if (!dir.isDirectory()) continue;
+    const pluginDir = join(factorySrc, dir.name);
+    const manifestPath = join(pluginDir, 'octopi.plugin.json');
+    if (!existsSync(manifestPath)) continue;
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    const pkgPath = join(pluginDir, 'package.json');
+    const deps = existsSync(pkgPath) ? (JSON.parse(await readFile(pkgPath, 'utf8')).dependencies ?? {}) : {};
+    if (Object.keys(deps).length === 0) continue;
+    const entry = manifest.entry ?? 'index.mjs';
+    const { build } = await import('esbuild');
+    await build({
+      entryPoints: [join(pluginDir, entry)],
+      outfile: join(factoryDist, dir.name, entry),
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node18',
+      logLevel: 'warning',
+    });
+    console.log(`[copy-engine-assets] factory plugin ${dir.name}: bundled ${entry} (${Object.keys(deps).length} dep(s) inlined)`);
   }
   console.log(`[copy-engine-assets] factory plugins: ${copied} file(s) → ${factoryDist}`);
 }

@@ -3,7 +3,7 @@
  *
  * Covers: manifest↔register contract, createChannelAdapterFromConfig routing
  * (type | plugin), Gateway factory resolution + registerChannel hardening, and
- * the real example plugin (examples/plugins/feishu-channel) normalization over
+ * the real example plugin (plugins/feishu) normalization over
  * an injected SDK fake (the real long connection is exercised in live testing;
  * the committed suite must not depend on the example's node_modules).
  */
@@ -23,9 +23,9 @@ import {
   createFeishuChannelAdapter,
   parseOptions,
   toChannelMessage,
-} from '../examples/plugins/feishu-channel/index.mjs';
+} from '../plugins/feishu/index.mjs';
 
-const EXAMPLE_PLUGINS_DIR = fileURLToPath(new URL('../examples/plugins', import.meta.url));
+const PLUGINS_SRC_DIR = fileURLToPath(new URL('../plugins', import.meta.url));
 
 let root: string;
 
@@ -199,7 +199,7 @@ describe('plugin channel contributions — loader contract', () => {
   });
 
   it('real example manifest registers the feishu channel contribution', async () => {
-    const manager = makeManager([EXAMPLE_PLUGINS_DIR], { feishu: { enabled: true } });
+    const manager = makeManager([PLUGINS_SRC_DIR], { feishu: { enabled: true } });
     await manager.discover();
     expect(manager.getDiagnostics().find((d) => d.id === 'feishu')?.status).toBe('registered');
     expect(manager.resolveChannelFactory('feishu')?.id).toBe('feishu');
@@ -362,7 +362,7 @@ describe('Gateway discover + channel factory resolution', () => {
         agents: [agent],
         knowledge: { service: { manageLocal: false } },
         plugins: {
-          loadPaths: [EXAMPLE_PLUGINS_DIR],
+          loadPaths: [PLUGINS_SRC_DIR],
           entries: { feishu: { enabled: true } },
         },
       },

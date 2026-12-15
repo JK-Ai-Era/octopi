@@ -63,6 +63,11 @@ export interface PluginLoaderConfig {
    * 出厂插件随包只读分发；用户插件目录在 loadPaths 里后置扫入。
    */
   includeFactoryPlugins?: boolean;
+  /**
+   * 出厂插件目录判定单源（缺省 = factoryPluginsRoot()；测试可注入）。
+   * 同 id 裁决用它区分「出厂 vs 部署副本」（arch/plugins-distribution.md §4）。
+   */
+  factoryRoot?: string | null;
 }
 
 /**
@@ -76,7 +81,7 @@ export function factoryPluginsRoot(): string | null {
 
 function withFactoryPlugins(config: PluginLoaderConfig): string[] {
   if (config.includeFactoryPlugins === false) return config.loadPaths;
-  const factory = factoryPluginsRoot();
+  const factory = config.factoryRoot === undefined ? factoryPluginsRoot() : config.factoryRoot;
   if (!factory) return config.loadPaths;
   // 归一比较（尾斜杠/相对路径变体）：同一目录只扫一次，否则 duplicate id 双杀
   const seen = new Set(config.loadPaths.map((p) => resolve(p)));
@@ -177,9 +182,19 @@ export class PluginLoader {
   private config: PluginLoaderConfig;
   private plugins = new Map<string, LoadedPlugin>();
   private diagnostics: PluginDiagnostic[] = [];
+  private factoryRoot: string | null;
 
   constructor(config: PluginLoaderConfig) {
     this.config = { ...config, loadPaths: withFactoryPlugins(config) };
+    this.factoryRoot = config.factoryRoot === undefined ? factoryPluginsRoot() : config.factoryRoot;
+  }
+
+  /** rootDir 是否位于出厂插件目录下（同 id 裁决判据，§4） */
+  private isUnderFactory(rootDir: string): boolean {
+    if (!this.factoryRoot) return false;
+    const base = resolve(this.factoryRoot);
+    const target = resolve(rootDir);
+    return target === base || target.startsWith(base.endsWith(sep) ? base : base + sep);
   }
 
   /** Resolve a loaded plugin's configured hook policy, including legacy aliases. */
@@ -306,6 +321,24 @@ export class PluginLoader {
   ): void {
     const previous = candidates.get(candidate.id);
     if (previous) {
+      // 同 id 裁决（arch/plugins-distribution.md §4）：factory 与部署副本冲突时
+      // factory 胜出——被遮蔽的部署副本拒绝注册并告警可退役（转正迁移不被旧副本
+      // 双杀毒死）；部署副本之间同 id 仍双双拒绝（防冒名顶替）。
+      const prevFactory = this.isUnderFactory(previous.rootDir);
+      const candFactory = this.isUnderFactory(candidate.rootDir);
+      if (prevFactory !== candFactory) {
+        const winner = prevFactory ? previous : candidate;
+        const loser = prevFactory ? candidate : previous;
+        if (!prevFactory) candidates.set(candidate.id, candidate); // factory 后到：上位替换
+        this.diagnostics.push({
+          id: loser.id,
+          status: 'disabled',
+          stage: 'manifest',
+          reason: `deployed copy at ${loser.rootDir} is shadowed by the factory plugin at ${winner.rootDir} — remove the deployed copy`,
+          path: loser.rootDir,
+        });
+        return;
+      }
       this.fail(candidate.id, 'manifest', new Error(`Duplicate plugin id at ${candidate.rootDir} and ${previous.rootDir}`), candidate.rootDir);
       rejectedIds.add(candidate.id);
       return;

@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import weixinPlugin from '../examples/plugins/weixin-clawbot/index.mjs';
+import weixinPlugin from '../plugins/weixin/index.mjs';
 import { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
 import { InMemorySessionStore } from '@octopi-agent/engine/integration/storage/memory.js';
 import { PluginContributionRegistry } from '../packages/engine/src/harness/extension/plugin-ecosystem/plugins/contribution-registry.js';

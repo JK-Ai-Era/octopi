@@ -6,6 +6,27 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.149.0 (2026-12-15)
+
+### Added
+
+- **插件两轨道制**（拍板 2026-12-15，权威规格 `arch/plugins-distribution.md`）：
+  factory（`plugins/<id>/` 随引擎分发，判据=产品承诺+SPI 锁步）与 deployed
+  （examples/ 或安装进 `OCTOPI_HOME/plugins`，install/sync 更新 + doctor 体检）；
+  部署插件标准配置面 = manifest `configSchema` 驱动通用表单（后续分期）。
+- **同 id 裁决**（§4）：factory 与部署副本同 id 时 factory 胜出，部署副本拒绝
+  注册并告警可退役（原「双双杀」只保留给部署副本互相撞 id，防冒名顶替）；
+  `PluginLoaderConfig.factoryRoot` 为判定单源（可注入）。
+
+### Changed
+
+- **weixin / feishu 转正出厂**：源迁 `plugins/weixin`、`plugins/feishu`，
+  随引擎构建分发、与引擎锁步更新（原 examples/plugins 手动部署副本无声漂移
+  三周的事故根治）。weixin 零依赖直拷；feishu 的 `@larksuiteoapi/node-sdk`
+  构建期 esbuild bundle 内联（41MB node_modules 不进 dist）。
+- `copy-engine-assets`：factory 插件拷贝跳过 `node_modules/`；声明了
+  runtime dependencies 的插件自动 bundle entry（「依赖零或构建期打包」门槛）。
+
 ## v0.148.8 (2026-12-15)
 
 ### Added
