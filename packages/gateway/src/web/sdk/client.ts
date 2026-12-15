@@ -357,6 +357,10 @@ export interface ChannelInstanceSummaryDto {
   name: string;
   plugin: string;
   options: Record<string, unknown>;
+  /** 贡献 configSchema（schema 表单数据源；缺省 = JSON 表单降级） */
+  configSchema?: unknown;
+  /** 贡献声明的敏感 options 键（表单渲染密码框） */
+  secretOptions?: string[];
   secret: { set: boolean; ref: 'cred' | 'env' | 'other' | 'none' };
   /** 内置（type 形）实例：控制台接入面——不可删、不可挂通知端点（可编辑） */
   builtin: boolean;

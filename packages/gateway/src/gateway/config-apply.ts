@@ -39,7 +39,7 @@ import { ChannelStore, type ChannelFileRecord } from '@octopi-agent/engine/harne
 import { contentHash, assertNoSecretShapedOptionKeys, isBuiltinChannel } from '@octopi-agent/engine/harness/activation/channels/types.js';
 import { channelInstanceNameError } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import { expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
-import { redactProvider, redactEmbedding, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
+import { redactProvider, redactEmbedding, redactSecret, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
 import type { RedactedEmbedding } from '@octopi-agent/engine/config-admin/redact.js';
 import {
   discoverProviderModels,
@@ -47,7 +47,10 @@ import {
 } from '@octopi-agent/engine/config-admin/discover.js';
 import { factoryPluginsRoot, type PluginDiagnostic } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/loader.js';
 import { doctorPlugin } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/doctor.js';
-import { validatePluginConfig } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
+import {
+  validatePluginConfig,
+  configSchemaDescribesChannelOptions,
+} from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import {
   buildPluginAdminRows,
   buildPluginAdminDetail,
@@ -378,6 +381,10 @@ export class ConfigApplyService {
       name: string;
       plugin: string;
       options: Record<string, unknown>;
+      /** 贡献 configSchema（schema 表单数据源；缺省 = 前端降级 JSON 表单） */
+      configSchema?: unknown;
+      /** 贡献声明的敏感 options 键（渲染密码框用） */
+      secretOptions?: string[];
       secret: { set: boolean; ref: 'cred' | 'env' | 'other' | 'none' };
       /** 内置（type 形）实例标记：不可删、不可挂通知端点 */
       builtin: boolean;
@@ -406,12 +413,35 @@ export class ConfigApplyService {
       options: Record<string, unknown>,
       apiKey: string,
       source: 'store' | 'legacy',
+      /** options 键级脱敏依据：undefined=内置（无 manifest，原样）；null=贡献未知 fail-closed 全量打码；数组=声明键打码 */
+      secretOptionKeys: readonly string[] | null | undefined,
     ) => {
       const status = statuses.get(effectiveName);
       return {
         name: effectiveName,
         plugin,
-        options,
+        // options 键级脱敏（redact.ts 同源约定，review H1）：secretOptions 声明键
+        // 以 RedactedSecret 视图打码回显；提交带回占位由 resolveEchoPlaceholders
+        // 恢复现值——明文永不进浏览器
+        options:
+          secretOptionKeys === undefined
+            ? options
+            : Object.fromEntries(
+                Object.entries(options).map(([key, value]) => [
+                  key,
+                  secretOptionKeys === null || secretOptionKeys.includes(key)
+                    ? redactSecret(value)
+                    : value,
+                ]),
+              ),
+        // schema 表单数据源（三消费①）：渲染通用配置表单；null/缺省 = 前端降级 JSON 表单
+        ...((): Record<string, unknown> => {
+          const schema = this.deps.gateway.getPluginConfigSchema('channel', plugin);
+          return {
+            ...(schema ? { configSchema: schema } : {}),
+            ...(secretOptionKeys ? { secretOptions: [...secretOptionKeys] } : {}),
+          };
+        })(),
         secret: {
           set: apiKey !== '',
           ref: (/^\$\{cred:[\w.-]+\}$/.test(apiKey)
@@ -437,6 +467,13 @@ export class ConfigApplyService {
           r.channel.options,
           r.channel.apiKeyRef,
           'store',
+          // 内置渠道无 manifest（原样）；插件贡献按 secretOptions 打码（未知=fail-closed）
+          isBuiltinChannel(r.channel)
+            ? undefined
+            : (this.deps.gateway.getPluginSecretOptions(
+                'channel',
+                r.channel.plugin ?? r.channel.type ?? '',
+              ) ?? null),
         ),
         builtin: isBuiltinChannel(r.channel),
         // 内置渠道网络面（判据同源 isBuiltinChannel；前端 http 编辑表单回显用）
@@ -488,7 +525,19 @@ export class ConfigApplyService {
       if (typeof input.plugin !== 'string' || input.plugin.trim() === '') {
         throw new Error('channel_invalid: plugin is required');
       }
-      assertNoSecretShapedOptionKeys(input.options ?? {});
+      // 回显占位恢复（review H1）：RedactedSecret 占位=「保持现值」——create 无现值可保，
+      // 占位键丢弃；绝不把占位落盘成真配置
+      const incomingOptions = input.options ?? {};
+      const resolvedOptions = resolveEchoPlaceholders(
+        { options: incomingOptions },
+        undefined,
+        this.deps.gateway.getPluginSecretOptions('channel', input.plugin.trim()) ??
+          Object.keys(incomingOptions),
+      ).options ?? {};
+      assertNoSecretShapedOptionKeys(resolvedOptions);
+      // 写路径 schema 校验（arch/plugins-distribution.md §3 三消费②）：贡献
+      // manifest configSchema fail-loud；未知贡献/空壳 schema 放行
+      this.deps.gateway.validateChannelOptions(input.plugin.trim(), resolvedOptions);
       const store = this.openChannelStore();
       const { hash: configHash } = this.deps.configAdmin.read();
       // 重名检查（channels/ 唯一真源；octopi.json channels[] 已退役，不占名不参与）
@@ -504,7 +553,7 @@ export class ConfigApplyService {
             name,
             plugin: input.plugin.trim(),
             apiKeyRef: planned.ref,
-            options: input.options ?? {},
+            options: resolvedOptions,
           }),
         planned,
       );
@@ -550,7 +599,26 @@ export class ConfigApplyService {
       if (current === null) {
         throw new Error(`channel_not_found: channel instance "${name}" not found`);
       }
-      if (input.options !== undefined) assertNoSecretShapedOptionKeys(input.options);
+      // 回显占位恢复结果（review H1）：落盘用恢复后全量；undefined = 本次未动 options
+      let resolvedOptions: Record<string, unknown> | undefined;
+      if (input.options !== undefined) {
+        // RedactedSecret 占位=「未改动此键」——对照现值恢复；无现值则丢键。
+        // 整体替换语义下 secret 键留空不丢（密码框「留空保持」）
+        resolvedOptions = resolveEchoPlaceholders(
+          { options: input.options },
+          { options: current.channel.options },
+          this.deps.gateway.getPluginSecretOptions(
+            'channel',
+            current.channel.plugin ?? current.channel.type ?? '',
+          ) ?? Object.keys(input.options),
+        ).options ?? {};
+        assertNoSecretShapedOptionKeys(resolvedOptions);
+        // 写路径 schema 校验（三消费②）：与 create 同口径
+        this.deps.gateway.validateChannelOptions(
+          current.channel.plugin ?? current.channel.type ?? '',
+          resolvedOptions,
+        );
+      }
       // 更新输入白名单（fail-loud，对齐 EndpointService.update 口径）：未知键显式拒绝，
       // 不静默丢弃（调用方以为改名/改类型成功而实际无效 = 隐性坑）
       const updatable = new Set([
@@ -616,7 +684,7 @@ export class ConfigApplyService {
         () =>
           store.update(name, (rawMut) => {
             const next = { ...rawMut };
-            if (input.options !== undefined) next.options = input.options;
+            if (resolvedOptions !== undefined) next.options = resolvedOptions;
             if (input.host !== undefined) next.host = input.host.trim();
             if (input.port !== undefined) next.port = input.port;
             if (input.path !== undefined) next.path = input.path;
@@ -983,8 +1051,12 @@ export class ConfigApplyService {
     const currentConfig = (entry.config ?? {}) as Record<string, unknown>;
     const merged: Record<string, unknown> = { ...currentConfig, ...patch };
     for (const key of unset) delete merged[key];
-    // schema 校验（失败抛错；返回值含 schema 默认值展开）
-    const validated = validatePluginConfig(pluginManifest, merged);
+    // schema 校验（失败抛错；返回值含 schema 默认值展开）。校验面按贡献裁决（arch §3）：
+    // channel 贡献的 schema 住实例级 options——插件级=默认值层（partial）；
+    // provider/tool 贡献的 schema 就是这份 config 本身——full（required 生效）
+    const validated = validatePluginConfig(pluginManifest, merged, {
+      partial: configSchemaDescribesChannelOptions(pluginManifest),
+    });
     const written = await this.deps.configAdmin.write((raw) => {
       const freshEntry = (getJsonPath(raw, ['plugins', 'entries', id]) ?? {}) as Record<string, unknown>;
       setJsonPath(raw, ['plugins', 'entries', id], { ...freshEntry, config: validated });

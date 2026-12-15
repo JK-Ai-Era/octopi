@@ -8,6 +8,7 @@ import { CONTRIBUTION_KINDS, assertManifestCoverage, declaredClaims } from './co
 import {
   parseManifest,
   validatePluginConfig,
+  configSchemaDescribesChannelOptions,
   type PluginManifest,
 } from './manifest.js';
 import type { OctopiPluginDefinition } from './entry.js';
@@ -384,7 +385,12 @@ export class PluginLoader {
   private prepareCandidate(candidate: Candidate): void {
     try {
       candidate.entryPoint = resolvePluginEntry(candidate.rootDir, candidate.manifest.entry);
-      candidate.pluginConfig = validatePluginConfig(candidate.manifest, candidate.config?.config);
+      // 插件级 config 校验面按贡献裁决（arch §3）：channel 贡献的 schema 住实例级
+      // options——插件级只是默认值层（partial，免顶层 required）；provider/tool 贡献
+      // 的 schema 就是这份 config 本身——full（required 缺失在加载时 settle）
+      candidate.pluginConfig = validatePluginConfig(candidate.manifest, candidate.config?.config, {
+        partial: configSchemaDescribesChannelOptions(candidate.manifest),
+      });
       const engineVersion = this.config.engineVersion ?? getEngineVersion();
       if (!satisfiesEngineRange(engineVersion, candidate.manifest.engine.octopi)) {
         throw new Error(`Requires Octopi ${candidate.manifest.engine.octopi}; host is ${engineVersion}`);

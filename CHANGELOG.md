@@ -6,7 +6,41 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.149.0 (2026-12-15)
+## v0.149.1 (2026-12-16)
+
+### Added
+
+- **schema 驱动通用配置表单**（`arch/plugins-distribution.md` §3 schema 三消费①）：
+  `SchemaForm` 渲染器按 manifest `configSchema` 渲染平铺标量/enum/多行列表/嵌套
+  JSON 子编辑框；「高级（JSON）」双向定格切换（解析失败阻止切换并报错，不丢
+  用户编辑）；集成页 generic 编辑分支接入，无 schema 贡献恒 JSON 降级。
+- **写路径 schema 校验**（三消费②）：渠道实例 create/update 挂
+  `validateChannelOptions`（Ajv fail-loud），投影下发 `configSchema`/`secretOptions`
+  作表单数据源。
+- **两层校验语义**：`validatePluginConfig` 增加 partial 面（`configSchemaDescribesChannelOptions`
+  按贡献面裁决）——channel 贡献的 schema 住实例级 `channels[].options`（required
+  生效），插件级 `plugins.entries.<id>.config` 可部分提供；provider/tool 贡献 full。
+
+### Fixed
+
+- **feishu 加载失败事故**：configSchema 的 `required:['appId']`（实例级语义）曾
+  在插件级空配置上炸加载——required 归实例级校验，插件级走 partial。
+- **secretOptions 明文泄漏**（review H1）：投影对声明键打码（RedactedSecret 视图，
+  明文不进浏览器）；密码框永不回显现值（「留空保持」）；提交占位经
+  `resolveEchoPlaceholders` 恢复现值，占位绝不落盘成真配置。
+- **SchemaForm 多行/JSON 字段不可增量输入**（review H2/H3）：textarea 改草稿态，
+  末尾换行/JSON 中间态不再被规范化回弹吞字。
+- 编辑模态关闭即清 schema 表单草稿（review M4，#20 同源红线）；
+  `additionalProperties:false` 空 properties schema 不再被空壳早退绕过（review M5）；
+  混合贡献（channels+providers）校验保守取 full（review M6）；
+  `__proto__` 等危险键过滤防原型污染（review L2）。
+
+### Changed
+
+- **schema.default 语义**：仅作表单提示（placeholder），不填充不提交——显示与
+  提交一致，运行时缺省以插件实现为准。
+- 两层配置语义措辞收准：引擎不做插件级/实例级隐式合并，优先级由插件自决
+  （review M1）。
 
 ### Added
 

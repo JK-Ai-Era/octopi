@@ -23,6 +23,7 @@ import {
 import { resolveDefaultBase } from '../gateway-base';
 import { getConsoleKey, getRegistryToken } from '../console-key';
 import { useT } from '../i18n/react';
+import { SchemaForm, schemaFormFields } from './SchemaForm';
 
 /** 发送记录条目（audit/notifications.jsonl 投影；read-only）——别名 SDK DTO 防漂移 */
 type DeliveryLogEntry = NotificationAuditRecordDto;
@@ -142,6 +143,11 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
   const [editing, setEditing] = useState<ChannelInstanceSummaryDto | null>(null);
   const [httpDraft, setHttpDraft] = useState({ host: '', port: '', path: '', corsOrigins: '', apiKey: '' });
   const [genericDraft, setGenericDraft] = useState({ optionsJson: '{}', password: '' });
+  // ── schema 驱动表单（arch/plugins-distribution.md §3）：有 configSchema 的
+  // 贡献默认渲染字段表单（useSchemaForm），「高级」可切回 JSON；无 schema 恒 JSON ──
+  const [schemaValues, setSchemaValues] = useState<Record<string, unknown>>({});
+  const [useSchemaForm, setUseSchemaForm] = useState(true);
+  const [schemaSwitchError, setSchemaSwitchError] = useState<string | null>(null);
 
   // ── 实例配对（weixin 等 SPI pair() 渠道；拍板 2026-12-15：配对=管理面操作）──
   const [instancePairModal, setInstancePairModal] = useState<{
@@ -432,6 +438,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
         optionsJson: JSON.stringify(inst.options ?? {}, null, 2),
         password: '',
       });
+      setSchemaValues({ ...(inst.options ?? {}) });
+      setUseSchemaForm(true);
     }
     setEditing(inst);
   };
@@ -456,6 +464,10 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     resetInstanceDraft();
     setHttpDraft({ host: '', port: '', path: '', corsOrigins: '', apiKey: '' });
     setGenericDraft({ optionsJson: '{}', password: '' });
+    // schema 表单态同属草稿（review M4）：secret 字段可能带占位/新值，绝不清不掉
+    setSchemaValues({});
+    setUseSchemaForm(true);
+    setSchemaSwitchError(null);
     setEditing(null);
   };
 
@@ -525,10 +537,21 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
         });
       } else {
         let options: Record<string, unknown>;
-        try {
-          options = JSON.parse(genericDraft.optionsJson) as Record<string, unknown>;
-        } catch {
-          throw new Error(t('integrations.instance.form.optionsJsonInvalid'));
+        // schema 表单态 = 真源：合成 options（undefined 键剔除=显式「未设」语义）；
+        // 「高级」JSON 模式走手写解析（逃生舱，用户对自己负责）
+        if (useSchemaForm && schemaFormFields(editing.configSchema, editing.secretOptions).length > 0) {
+          options = {};
+          for (const [key, value] of Object.entries(schemaValues)) {
+            // 危险键跳过（review L2）：manifest 不可信，__proto__ 等键会经赋值触发原型污染
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+            if (value !== undefined) options[key] = value;
+          }
+        } else {
+          try {
+            options = JSON.parse(genericDraft.optionsJson) as Record<string, unknown>;
+          } catch {
+            throw new Error(t('integrations.instance.form.optionsJsonInvalid'));
+          }
         }
         if (typeof options !== 'object' || options === null || Array.isArray(options)) {
           throw new Error(t('integrations.instance.form.optionsJsonInvalid'));
@@ -1268,15 +1291,75 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                 </>
               ) : (
                 <>
-                  <label>
-                    {t('integrations.instance.form.optionsJson')}
-                    <textarea
-                      value={genericDraft.optionsJson}
-                      rows={10}
-                      spellCheck={false}
-                      onChange={(e) => setGenericDraft({ ...genericDraft, optionsJson: e.target.value })}
+                  {schemaFormFields(editing.configSchema, editing.secretOptions).length > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => {
+                          // 双向定格（不丢用户已填值）：表单→JSON 定格合成；JSON→表单 解析回填
+                          if (useSchemaForm) {
+                            const merged: Record<string, unknown> = {};
+                            for (const [key, value] of Object.entries(schemaValues)) {
+                              if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+                              if (value !== undefined) merged[key] = value;
+                            }
+                            setGenericDraft({
+                              ...genericDraft,
+                              optionsJson: JSON.stringify(merged, null, 2),
+                            });
+                            setSchemaSwitchError(null);
+                          } else {
+                            try {
+                              const parsed = JSON.parse(genericDraft.optionsJson) as unknown;
+                              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                                throw new Error('not an object');
+                              }
+                              setSchemaValues({ ...(parsed as Record<string, unknown>) });
+                              setSchemaSwitchError(null);
+                            } catch {
+                              // 解析失败阻止切换（review M3）：留在 JSON 态保留用户编辑，
+                              // 绝不静默回退成旧表单值再让人保存出错误结果
+                              setSchemaSwitchError(
+                                t('integrations.instance.form.optionsJsonInvalid'),
+                              );
+                              return;
+                            }
+                          }
+                          setUseSchemaForm(!useSchemaForm);
+                        }}
+                      >
+                        {useSchemaForm
+                          ? t('integrations.instance.form.schemaAdvanced')
+                          : t('integrations.instance.form.schemaBackToForm')}
+                      </button>
+                    </div>
+                  )}
+                  {schemaSwitchError !== null ? (
+                    <div className="integration-item-sub" role="alert">
+                      {schemaSwitchError}
+                    </div>
+                  ) : null}
+                  {useSchemaForm &&
+                  schemaFormFields(editing.configSchema, editing.secretOptions).length > 0 ? (
+                    <SchemaForm
+                      fields={schemaFormFields(editing.configSchema, editing.secretOptions)}
+                      values={schemaValues}
+                      onChange={(key, value) =>
+                        setSchemaValues((prev) => ({ ...prev, [key]: value }))
+                      }
                     />
-                  </label>
+                  ) : (
+                    <label>
+                      {t('integrations.instance.form.optionsJson')}
+                      <textarea
+                        value={genericDraft.optionsJson}
+                        rows={10}
+                        spellCheck={false}
+                        onChange={(e) => setGenericDraft({ ...genericDraft, optionsJson: e.target.value })}
+                      />
+                    </label>
+                  )}
                   <label>
                     {t('integrations.instance.form.passwordKeep')}
                     <input

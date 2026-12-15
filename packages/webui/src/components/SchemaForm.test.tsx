@@ -1,0 +1,192 @@
+// @vitest-environment jsdom
+/**
+ * SchemaForm — manifest configSchema 驱动的通用配置表单
+ * （arch/plugins-distribution.md §3 schema 三消费①）。
+ *
+ * 覆盖：字段抽取（类型→控件、enum、secretOptions→密码框）、行列表编解码、
+ * 渲染控件与取值、嵌套对象 JSON 兜底、无 schema 降级（空字段=调用方走 JSON）。
+ */
+import { fireEvent, render } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { SchemaForm, schemaFormFields, linesToList, listToLines } from './SchemaForm';
+
+vi.mock('../i18n/react', () => ({
+  useT: () => (key: string) => key,
+}));
+
+describe('schemaFormFields', () => {
+  it('平铺标量→控件映射；enum 优先；secretOptions→password', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        host: { type: 'string', description: 'SMTP host' },
+        port: { type: 'integer', default: 587 },
+        secure: { type: 'boolean' },
+        mode: { type: 'string', enum: ['plain', 'login'] },
+        password: { type: 'string' },
+        topics: { type: 'array', items: { type: 'string' } },
+        nested: { type: 'object' },
+      },
+    };
+    const fields = schemaFormFields(schema, ['password']);
+    const byKey = Object.fromEntries(fields.map((f) => [f.key, f]));
+    expect(byKey.host.kind).toBe('string');
+    expect(byKey.host.description).toBe('SMTP host');
+    expect(byKey.port.kind).toBe('number');
+    expect(byKey.port.defaultValue).toBe(587);
+    expect(byKey.secure.kind).toBe('boolean');
+    expect(byKey.mode.kind).toBe('enum');
+    expect(byKey.mode.enumValues).toEqual(['plain', 'login']);
+    expect(byKey.password.kind).toBe('password');
+    expect(byKey.topics.kind).toBe('stringArray');
+    expect(byKey.nested.kind).toBe('json');
+  });
+
+  it('无 schema / 非 object / 无 properties → 空字段（调用方降级 JSON 表单）', () => {
+    expect(schemaFormFields(undefined, [])).toEqual([]);
+    expect(schemaFormFields({ type: 'object' }, [])).toEqual([]);
+    expect(schemaFormFields({ type: 'string' }, [])).toEqual([]);
+    expect(schemaFormFields({ properties: { a: { type: 'string' } } }, [])).toEqual([]);
+  });
+});
+
+describe('linesToList / listToLines', () => {
+  it('行列表 ⇄ 数组：容空行与首尾空白；非数组→空串', () => {
+    expect(linesToList('a\n  b  \n\nc\n')).toEqual(['a', 'b', 'c']);
+    expect(listToLines(['a', 'b'])).toBe('a\nb');
+    expect(listToLines(undefined)).toBe('');
+    expect(listToLines('not-a-list')).toBe('');
+  });
+});
+
+describe('SchemaForm 渲染', () => {
+  const fields = schemaFormFields(
+    {
+      type: 'object',
+      properties: {
+        host: { type: 'string' },
+        port: { type: 'integer', default: 587 },
+        secure: { type: 'boolean' },
+        mode: { type: 'string', enum: ['plain', 'login'] },
+        password: { type: 'string' },
+        topics: { type: 'array', items: { type: 'string' } },
+      },
+    },
+    ['password'],
+  );
+
+  it('渲染控件取值并 onChange 回传（含 enum/boolean/行列表）', () => {
+    const onChange = vi.fn();
+    const { container, getByDisplayValue } = render(
+      <SchemaForm
+        fields={fields}
+        values={{ host: 'smtp.ex.com', topics: ['t1', 't2'] }}
+        onChange={onChange}
+      />,
+    );
+    // string 显示现值
+    fireEvent.change(getByDisplayValue('smtp.ex.com'), { target: { value: 'smtp2.ex.com' } });
+    expect(onChange).toHaveBeenCalledWith('host', 'smtp2.ex.com');
+    // number 未设：显示空值 + 默认值 placeholder（review M2：显示≠提交，不伪装已设值）
+    const portInput = container.querySelector('input[type="number"]') as HTMLInputElement;
+    expect(portInput.value).toBe('');
+    expect(portInput.placeholder).toBe('587');
+    fireEvent.change(portInput, { target: { value: '465' } });
+    expect(onChange).toHaveBeenCalledWith('port', 465);
+    // secretOptions 键渲染密码框
+    const pwd = container.querySelector('input[type="password"]');
+    expect(pwd).toBeTruthy();
+    // stringArray 渲染行列表（getByDisplayValue 对 textarea 多行值按行拆分，走 DOM 查询）
+    const topicsArea = Array.from(container.querySelectorAll('textarea')).find(
+      (el) => el.value === 't1\nt2',
+    );
+    expect(topicsArea).toBeTruthy();
+    fireEvent.change(topicsArea!, { target: { value: 't3' } });
+    expect(onChange).toHaveBeenCalledWith('topics', ['t3']);
+    // enum 渲染 select
+    const select = container.querySelector('select');
+    expect(select).toBeTruthy();
+    fireEvent.change(select!, { target: { value: 'login' } });
+    expect(onChange).toHaveBeenCalledWith('mode', 'login');
+    // boolean 渲染 checkbox
+    const checkbox = container.querySelector('input[type="checkbox"]');
+    expect(checkbox).toBeTruthy();
+    fireEvent.click(checkbox!);
+    expect(onChange).toHaveBeenCalledWith('secure', true);
+  });
+
+  it('嵌套对象→JSON 子编辑框：合法 JSON 回传对象，非法不落值（不做假成功）', () => {
+    const onChange = vi.fn();
+    const { container } = render(
+      <SchemaForm
+        fields={schemaFormFields(
+          { type: 'object', properties: { nested: { type: 'object' } } },
+          [],
+        )}
+        values={{}}
+        onChange={onChange}
+      />,
+    );
+    const textarea = container.querySelector('textarea')!;
+    fireEvent.change(textarea, { target: { value: '{"a":1}' } });
+    expect(onChange).toHaveBeenCalledWith('nested', { a: 1 });
+    onChange.mockClear();
+    fireEvent.change(textarea, { target: { value: '{bad json' } });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('H1：密码框永不回显现值（含占位/明文）；输入新值才回传，清空=保持现值', () => {
+    const onChange = vi.fn();
+    const { container } = render(
+      <SchemaForm
+        fields={fields}
+        values={{ password: 'super-secret', host: 'h' }}
+        onChange={onChange}
+      />,
+    );
+    const pwd = container.querySelector('input[type="password"]') as HTMLInputElement;
+    // 明文现值绝不进 DOM（review H1：密码框只是 UI 遮挡，明文不离开服务端）
+    expect(pwd.value).toBe('');
+    expect(container.innerHTML).not.toContain('super-secret');
+    // 输入新值才替换
+    fireEvent.change(pwd, { target: { value: 'new-pass' } });
+    expect(onChange).toHaveBeenCalledWith('password', 'new-pass');
+    // 清空输入 = 保持现值（不回传 undefined，不丢键）
+    onChange.mockClear();
+    fireEvent.change(pwd, { target: { value: '' } });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('H2：行列表可增量输入换行（草稿态不回弹，末尾换行不被吞）', () => {
+    const onChange = vi.fn();
+    const { container } = render(
+      <SchemaForm fields={fields} values={{ topics: ['t1'] }} onChange={onChange} />,
+    );
+    const area = container.querySelector('textarea') as HTMLTextAreaElement;
+    // 输入「t1\n」——末尾换行保留（旧实现过滤空行后回弹，无法输入第二行）
+    fireEvent.change(area, { target: { value: 't1\n' } });
+    expect(area.value).toBe('t1\n');
+    expect(onChange).toHaveBeenCalledWith('topics', ['t1']);
+    onChange.mockClear();
+    fireEvent.change(area, { target: { value: 't1\nt2' } });
+    expect(area.value).toBe('t1\nt2');
+    expect(onChange).toHaveBeenCalledWith('topics', ['t1', 't2']);
+  });
+
+  it('H3：JSON 子编辑框增量输入中间态保留在草稿（不回弹旧值丢字）', () => {
+    const onChange = vi.fn();
+    const { container } = render(
+      <SchemaForm
+        fields={schemaFormFields({ type: 'object', properties: { nested: { type: 'object' } } }, [])}
+        values={{ nested: { a: 1 } }}
+        onChange={onChange}
+      />,
+    );
+    const textarea = container.querySelector('textarea')!;
+    expect(textarea.value).toBe(JSON.stringify({ a: 1 }, null, 2));
+    // 逐字输入中间态（不完整 JSON）：显示保留用户输入，不回弹旧值
+    fireEvent.change(textarea, { target: { value: '{"a":1,"b"' } });
+    expect(textarea.value).toBe('{"a":1,"b"');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});

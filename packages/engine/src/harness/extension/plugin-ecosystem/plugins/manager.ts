@@ -1,6 +1,7 @@
 import { getOctopiHome } from '../../../../paths.js';
 import type { PluginLoaderConfig, LoadedPlugin, PluginDiagnostic, PluginEntryConfig } from './loader.js';
 import { PluginLoader } from './loader.js';
+import { validatePluginConfig, type JsonSchema } from './manifest.js';
 import type { PluginCommandRecord, PluginToolRecord, PluginServiceRecord, PluginProviderRecord, PluginChannelRecord } from './contribution-registry.js';
 import { PluginHookAdapter, type HookExecutionHost } from '../hooks/adapter.js';
 import { HookAuditJournal } from '../hooks/journal.js';
@@ -86,6 +87,44 @@ export class PluginManager {
     // instead of echoing options whose secret keys cannot be determined.
     if (!record) return null;
     return this.loader.contributions.getPlugin(record.pluginId)?.manifest.secretOptions ?? [];
+  }
+
+  /**
+   * Contribution config schema（arch/plugins-distribution.md §3「schema 三消费」）：
+   * 表单渲染与写路径校验共用的形状声明。channel 贡献描述 channels[].options；
+   * provider/tool 贡献描述插件业务配置。
+   *
+   * @param kind - 'provider' or 'channel'
+   * @param ref - Contribution id
+   * @returns manifest configSchema（未知贡献返回 null = 调用方跳过校验/降级 JSON 表单）
+   */
+  getContributionConfigSchema(kind: 'provider' | 'channel', ref: string): JsonSchema | null {
+    const record =
+      kind === 'provider'
+        ? this.resolveProviderFactory(ref)
+        : this.resolveChannelFactory(ref);
+    if (!record) return null;
+    return this.loader.contributions.getPlugin(record.pluginId)?.manifest.configSchema ?? null;
+  }
+
+  /**
+   * 渠道 options 写路径校验（schema 三消费②）：按贡献 manifest `configSchema`
+   * fail-loud。未知贡献放行（配置可先于插件就位）；schema 存在即过 Ajv——
+   * 「空壳」（无约束的 `{type:'object'}`）天然全过，但 `additionalProperties:false`
+   * / `required` 等显式约束必须生效（review M5：勿以空壳早退绕过拒绝语义）。
+   *
+   * @param ref - Channel contribution id
+   * @param options - 待写入的 options
+   * @throws schema 违例（Ajv details）
+   */
+  validateContributionOptions(ref: string, options: Record<string, unknown>): void {
+    const record = this.resolveChannelFactory(ref);
+    if (!record) return;
+    const manifest = this.loader.contributions.getPlugin(record.pluginId)?.manifest;
+    if (!manifest) return;
+    const schema = manifest.configSchema;
+    if (!schema || schema.type !== 'object') return;
+    validatePluginConfig(manifest, options);
   }
 
   /**

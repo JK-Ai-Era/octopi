@@ -81,6 +81,13 @@ if (existsSync(factorySrc)) {
       platform: 'node',
       format: 'esm',
       target: 'node18',
+      // 内联的 CJS 依赖里惰性 require() 会被收进 esbuild 的 __require，而 ESM 输出
+      // 没有 require/__dirname/__filename，运行时抛 "Dynamic require of … is not
+      // supported" / "__dirname is not defined"；注入 createRequire + 路径 shim，
+      // 让这些调用走真实 CJS require（node builtins、ws 可选包）。
+      banner: {
+        js: "import { createRequire } from 'node:module';import { fileURLToPath } from 'node:url';import { dirname } from 'node:path';const require = createRequire(import.meta.url);const __filename = fileURLToPath(import.meta.url);const __dirname = dirname(__filename);",
+      },
       logLevel: 'warning',
     });
     console.log(`[copy-engine-assets] factory plugin ${dir.name}: bundled ${entry} (${Object.keys(deps).length} dep(s) inlined)`);

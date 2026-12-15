@@ -205,8 +205,9 @@ export default {
       try {
         lark = await import('@larksuiteoapi/node-sdk');
       } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
         throw new Error(
-          `feishu-channel: "@larksuiteoapi/node-sdk" is not installed — run \`npm install\` in the plugin directory (${error instanceof Error ? error.message : String(error)})`,
+          `feishu-channel: failed to load "@larksuiteoapi/node-sdk" (${detail}) — if the package is missing, run \`npm install\` in the plugin directory`,
         );
       }
       return createFeishuChannelAdapter(context, lark);

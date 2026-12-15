@@ -58,6 +58,10 @@ function fakeGateway(over: Record<string, unknown> = {}) {
     getChannelStatuses: () => [{ name: 'feishu', state: 'running' }],
     listNotificationEndpoints: () => ({ endpoints: [], errors: [] }),
     checkChannelInstance: async (name: string) => ({ name, state: 'not_active' }),
+    // schema 三消费接线（arch/plugins-distribution.md §3）：写校验/表单数据源
+    validateChannelOptions: over.validateChannelOptions ?? (() => undefined),
+    getPluginConfigSchema: over.getPluginConfigSchema ?? (() => null),
+    getPluginSecretOptions: over.getPluginSecretOptions ?? (() => null),
     ...over,
   };
 }
@@ -472,5 +476,105 @@ describe('渠道实例管理', () => {
     expect(() => resolveCredentialRefSync(home, 'channel-QQ2')).toThrow(
       /credential_ref_unresolved/,
     );
+  });
+});
+
+describe('schema 三消费接线（arch/plugins-distribution.md §3）', () => {
+  it('create/update 写路径挂 validateChannelOptions；schema 违例 fail-loud 不落盘', async () => {
+    const configAdmin = fakeConfigAdmin(baseConfig);
+    const calls: Array<{ ref: string; options: Record<string, unknown> }> = [];
+    const service = makeService(
+      configAdmin,
+      fakeGateway({
+        validateChannelOptions: (ref: string, options: Record<string, unknown>) => {
+          calls.push({ ref, options });
+          if (options.mode === 'bogus') throw new Error('channel_options_invalid: mode');
+        },
+      }),
+    );
+    // 违例：拒绝且不落 channels/ 文件
+    await expect(
+      service.createChannelInstance({
+        plugin: 'weixin',
+        name: 'weixin-bad',
+        options: { mode: 'bogus' },
+      }),
+    ).rejects.toThrow(/channel_options_invalid/);
+    expect(existsSync(join(home, 'channels', 'weixin-bad.json'))).toBe(false);
+    // 合法 create：校验被带插件 id 调用后放行
+    await service.createChannelInstance({
+      plugin: 'weixin',
+      name: 'weixin-ok',
+      options: { mode: 'good' },
+    });
+    // update 同口径：违例拒绝
+    await expect(
+      service.updateChannelInstance('weixin-ok', { options: { mode: 'bogus' } }),
+    ).rejects.toThrow(/channel_options_invalid/);
+    expect(calls.map((c) => c.ref)).toEqual(['weixin', 'weixin', 'weixin']);
+  });
+
+  it('投影挂 configSchema/secretOptions（表单数据源）；未知贡献缺省=前端降级 JSON', async () => {
+    const configAdmin = fakeConfigAdmin(baseConfig);
+    const schema = {
+      type: 'object',
+      properties: { token: { type: 'string' }, retries: { type: 'integer', default: 3 } },
+    };
+    const service = makeService(
+      configAdmin,
+      fakeGateway({
+        getPluginConfigSchema: (kind: string, ref: string) =>
+          kind === 'channel' && ref === 'weixin' ? schema : null,
+        getPluginSecretOptions: (kind: string, ref: string) =>
+          kind === 'channel' && ref === 'weixin' ? ['token'] : null,
+      }),
+    );
+    await service.createChannelInstance({ plugin: 'weixin', name: 'w1', options: {} });
+    await service.createChannelInstance({ plugin: 'email', name: 'e1', options: {} });
+    const view = service.getChannelsView();
+    const w1 = view.channels.find((c) => c.name === 'w1');
+    const e1 = view.channels.find((c) => c.name === 'e1');
+    expect(w1?.configSchema).toEqual(schema);
+    expect(w1?.secretOptions).toEqual(['token']);
+    // 未知贡献（email 无 schema）：不带字段 = 前端恒 JSON 表单
+    expect(e1 && 'configSchema' in e1).toBe(false);
+    expect(e1 && 'secretOptions' in e1).toBe(false);
+  });
+
+  it('H1 脱敏链（review）：投影 secretOptions 键打码；占位提交恢复现值，绝不落占位/明文出服务端', async () => {
+    const configAdmin = fakeConfigAdmin(baseConfig);
+    const service = makeService(
+      configAdmin,
+      fakeGateway({
+        getPluginSecretOptions: (kind: string, ref: string) =>
+          kind === 'channel' && ref === 'weixin' ? ['verifyCode'] : null,
+      }),
+    );
+    await service.createChannelInstance({
+      plugin: 'weixin',
+      name: 'w-sec',
+      options: { verifyCode: 'plain-12345', mode: 'good' },
+    });
+    // 投影：secretOptions 键打码（RedactedSecret 视图），非声明键原样
+    const view = service.getChannelsView();
+    const w = view.channels.find((c) => c.name === 'w-sec');
+    expect(w?.options.verifyCode).toEqual({ configured: true, ref: 'literal' });
+    expect(w?.options.mode).toBe('good');
+    expect(JSON.stringify(view)).not.toContain('plain-12345');
+    // update 带占位 → 恢复现值落盘（占位绝不写进 channels/ 文件）
+    await service.updateChannelInstance('w-sec', {
+      options: { verifyCode: { configured: true, ref: 'literal' }, mode: 'better' },
+    });
+    const onDisk = () =>
+      JSON.parse(readFileSync(join(home, 'channels', 'w-sec.json'), 'utf8')) as {
+        options: Record<string, unknown>;
+      };
+    expect(onDisk().options.verifyCode).toBe('plain-12345');
+    expect(onDisk().options.mode).toBe('better');
+    // 带新值 → 替换（用户显式输入的新 secret 正常落盘）
+    await service.updateChannelInstance('w-sec', {
+      options: { verifyCode: 'plain-67890', mode: 'best' },
+    });
+    expect(onDisk().options.verifyCode).toBe('plain-67890');
   });
 });

@@ -163,6 +163,47 @@ describe('setPluginConfig（合并语义写盘，P2b）', () => {
     ).rejects.toThrow(/config validation failed/);
   });
 
+  it('两层校验语义（arch §3）：插件级=默认值层 partial——免顶层 required 但 provided 键仍全量校验', async () => {
+    // required 住实例级：插件级空配置不再炸（feishu appId 事故回归钉）
+    const layered = manifest({
+      id: 'feishu',
+      // channel 贡献 → configSchema 描述实例级 options，插件级=默认值层（partial 裁决依据）
+      contributes: { channels: ['feishu'] },
+      configSchema: {
+        type: 'object',
+        properties: {
+          appId: { type: 'string', minLength: 1 },
+          policy: {
+            type: 'object',
+            properties: { dmMode: { type: 'string', enum: ['open', 'allowlist', 'disabled'] } },
+            required: ['dmMode'],
+            additionalProperties: false,
+          },
+        },
+        required: ['appId'],
+        additionalProperties: false,
+      },
+    });
+    const service = makeService({}, [], { manifest: layered });
+    // partial：顶层 required 不施——不带 appId 也能写默认值层
+    await expect(
+      service.setPluginConfig('feishu', { policy: { dmMode: 'open' } }, [], 'h1'),
+    ).resolves.toMatchObject({ applied: 'restart-required' });
+    // provided 键不放水：类型/enum/嵌套 required/未知键仍拒
+    await expect(service.setPluginConfig('feishu', { appId: 42 }, [], 'h1')).rejects.toThrow(
+      /config validation failed/,
+    );
+    await expect(
+      service.setPluginConfig('feishu', { policy: { dmMode: 'yolo' } }, [], 'h1'),
+    ).rejects.toThrow(/config validation failed/);
+    await expect(
+      service.setPluginConfig('feishu', { policy: {} }, [], 'h1'),
+    ).rejects.toThrow(/config validation failed/);
+    await expect(service.setPluginConfig('feishu', { bogus: 1 }, [], 'h1')).rejects.toThrow(
+      /config validation failed/,
+    );
+  });
+
   it('manifest 不可读（禁用行 + 盘上无 manifest）拒绝写（fail-closed，不盲写）', async () => {
     const broken: PluginDiagnostic = {
       id: 'broken',

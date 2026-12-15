@@ -6,7 +6,33 @@
   "description": "Channel contribution `weixin`: WeChat personal-account bot via Tencent's official iLink Bot API (ClawBot, ilinkai.weixin.qq.com), dependency-free. Long-polling receive, scan-to-pair login, text messages in v1. Per-instance config lives in channels[].options; sensitive keys are declared via secretOptions.",
   "entry": "index.mjs",
   "engine": { "octopi": ">=0.105.4" },
-  "configSchema": { "type": "object" },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "statePath": {
+        "type": "string",
+        "minLength": 1,
+        "description": "配对状态文件路径（默认 plugin-state/weixin/，按实例名派生）"
+      },
+      "verifyCode": {
+        "type": "string",
+        "pattern": "^\\d+$",
+        "description": "手机扫码确认后的配对码（数字串；敏感键）"
+      },
+      "loginTimeoutMs": {
+        "type": "integer",
+        "default": 300000,
+        "description": "扫码登录等待超时（毫秒，缺省 5 分钟）"
+      },
+      "allowHosts": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 },
+        "default": [],
+        "description": "额外允许的服务端主机名（缺省仅 *.weixin.qq.com）"
+      }
+    },
+    "additionalProperties": false
+  },
   "secretOptions": ["verifyCode"],
   "contributes": { "channels": ["weixin"], "tools": ["weixin_status"] }
 }

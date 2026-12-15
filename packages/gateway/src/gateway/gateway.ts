@@ -38,6 +38,7 @@ import type {
   ChannelPairingResult,
   ChannelReply,
 } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
+import type { JsonSchema } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import type { GitStatusSnapshot } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/tools/git-status-snapshot.js';
 import type { EffectPolicyConfig, ProcessIsolationProfile } from '@octopi-agent/engine';
 import { mergeEffectPolicy } from '@octopi-agent/engine';
@@ -3414,6 +3415,23 @@ export class Gateway {
    */
   getPluginSecretOptions(kind: 'provider' | 'channel', ref: string): string[] | null {
     return this.pluginManager.getContributionSecretOptions(kind, ref);
+  }
+
+  /**
+   * 渠道 options 写路径校验（schema 三消费②）：贡献 manifest configSchema
+   * fail-loud；未知贡献/空壳 schema 放行。
+   *
+   * @param plugin - 渠道贡献 id
+   * @param options - 待写入 options
+   * @throws schema 违例
+   */
+  validateChannelOptions(plugin: string, options: Record<string, unknown>): void {
+    this.pluginManager.validateContributionOptions(plugin, options);
+  }
+
+  /** 贡献 configSchema（表单渲染数据源；未知贡献 = null → 前端降级 JSON 表单） */
+  getPluginConfigSchema(kind: 'provider' | 'channel', ref: string): JsonSchema | null {
+    return this.pluginManager.getContributionConfigSchema(kind, ref);
   }
 
   registerProvider(provider: ModelProvider): void {

@@ -6,6 +6,47 @@
   "description": "Channel contribution `feishu`: Feishu (Lark) bot via the official Node SDK long connection (WebSocket). Receives im.message.receive_v1 events and replies as the bot. Per-instance config lives in channels[].options (non-secret); the App Secret arrives via the credential channel (apiKey).",
   "entry": "index.mjs",
   "engine": { "octopi": ">=0.104.0" },
-  "configSchema": { "type": "object" },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "appId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "飞书应用 App ID（cli_ 开头）"
+      },
+      "policy": {
+        "type": "object",
+        "description": "消息准入策略闸（DM/群白名单、@ 要求）",
+        "properties": {
+          "dmMode": {
+            "type": "string",
+            "enum": ["open", "allowlist", "disabled"],
+            "description": "DM 准入模式（pair 未实装，会被拒收）"
+          },
+          "dmAllowlist": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "DM 白名单（open 用户 id）"
+          },
+          "groupAllowlist": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "群准入白名单（群 chat id）"
+          },
+          "requireMention": {
+            "type": "boolean",
+            "description": "群内需 @ 才响应"
+          },
+          "respondToMentionAll": {
+            "type": "boolean",
+            "description": "@所有人 也视为提及"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "required": ["appId"],
+    "additionalProperties": false
+  },
   "contributes": { "channels": ["feishu"] }
 }

@@ -204,6 +204,21 @@ describe('plugin channel contributions — loader contract', () => {
     expect(manager.getDiagnostics().find((d) => d.id === 'feishu')?.status).toBe('registered');
     expect(manager.resolveChannelFactory('feishu')?.id).toBe('feishu');
   });
+
+  it('两层校验语义：插件级免顶层 required（feishu 加载回归钉）；实例级 options 仍拦 required', async () => {
+    // feishu configSchema required=['appId']——appId 住实例级 channels[].options；
+    // 插件级 plugins.entries.<id>.config 是默认值层，空配置不得炸加载（2026-12-16 事故钉）
+    const manager = makeManager([PLUGINS_SRC_DIR], { feishu: { enabled: true } });
+    await manager.discover();
+    expect(manager.getDiagnostics().find((d) => d.id === 'feishu')?.status).toBe('registered');
+    // 实例级 = 完整值：缺 appId 仍 fail-loud（required 只在实例写路径生效）
+    expect(() => manager.validateContributionOptions('feishu', { policy: { dmMode: 'open' } })).toThrow(
+      /config validation failed/,
+    );
+    expect(() =>
+      manager.validateContributionOptions('feishu', { appId: 'cli_ok', policy: { dmMode: 'open' } }),
+    ).not.toThrow();
+  });
 });
 
 // ─────────────────────────────────────────────────────────────

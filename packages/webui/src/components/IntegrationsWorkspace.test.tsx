@@ -574,4 +574,117 @@ describe('集成页补强（2026-12-15 三项）', () => {
     fireEvent.change(targetInput, { target: { value: 'me@corp.com' } });
     expect(targetInput.value).toBe('me@corp.com');
   });
+
+  // ── schema 驱动通用配置表单（arch/plugins-distribution.md §3 三消费①）──
+  // 服务端投影对 secretOptions 键下发 RedactedSecret 占位（review H1：明文不进浏览器）
+  const secretPlaceholder = { configured: true, ref: 'literal' };
+  const schemaInstance = () =>
+    instanceFixture({
+      name: 'weixin-s',
+      plugin: 'weixin',
+      options: { corpid: 'corp1', token: secretPlaceholder },
+      configSchema: {
+        type: 'object',
+        properties: {
+          corpid: { type: 'string', description: 'Corp ID' },
+          token: { type: 'string' },
+          retries: { type: 'integer', default: 3 },
+        },
+      },
+      secretOptions: ['token'],
+    });
+
+  it('有 configSchema：编辑渲染 SchemaForm（secretOptions=密码框），保存合成 options 提交', async () => {
+    mocks.updateChannelInstance.mockResolvedValue({ hash: 'h2', restartRequired: true });
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [schemaInstance()],
+      hash: 'h1',
+    });
+    const { getByText, getByDisplayValue } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('weixin-s')).toBeTruthy());
+    const detailHead = document.querySelector('.integration-detail-head') as HTMLElement;
+    fireEvent.click(within(detailHead).getByText('编辑'));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    // schema 表单渲染现值（非 JSON textarea 主面）
+    expect(getByDisplayValue('corp1')).toBeTruthy();
+    // secretOptions 键渲染密码框，且不回显占位/明文（review H1；
+    // 明文负向钉见 SchemaForm.test「密码框永不回显现值」）
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    const pwd = dialog.querySelector('input[type="password"]') as HTMLInputElement;
+    expect(pwd).toBeTruthy();
+    expect(pwd.value).toBe('');
+    // 改字段后保存 → 合成 options（undefined 键剔除；schema 默认值不强塞）
+    fireEvent.change(getByDisplayValue('corp1'), { target: { value: 'corp2' } });
+    fireEvent.click(within(dialog).getByText(translate(getLang(), 'integrations.form.save')));
+    await waitFor(() =>
+      expect(mocks.updateChannelInstance).toHaveBeenCalledWith(
+        'weixin-s',
+        expect.objectContaining({
+          // secret 键占位原样往返（服务端 resolveEchoPlaceholders 恢复现值）；
+          // 用户输入新值才替换——绝无明文落 options
+          options: { corpid: 'corp2', token: secretPlaceholder },
+        }),
+      ),
+    );
+  });
+
+  it('「高级（JSON）」切换：双向定格不丢值；JSON 态保存走解析路径', async () => {
+    mocks.updateChannelInstance.mockResolvedValue({ hash: 'h2', restartRequired: true });
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [schemaInstance()],
+      hash: 'h1',
+    });
+    const { getByText, getByDisplayValue } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('weixin-s')).toBeTruthy());
+    const detailHead = document.querySelector('.integration-detail-head') as HTMLElement;
+    fireEvent.click(within(detailHead).getByText('编辑'));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    // 表单→JSON：表单态定格进文本
+    fireEvent.change(getByDisplayValue('corp1'), { target: { value: 'corp3' } });
+    fireEvent.click(
+      within(dialog).getByText(translate(getLang(), 'integrations.instance.form.schemaAdvanced')),
+    );
+    const textarea = dialog.querySelector('textarea') as HTMLTextAreaElement;
+    // 定格值=表单态（secret 键是占位对象，不是明文——review H1）
+    expect(JSON.parse(textarea.value)).toEqual({ corpid: 'corp3', token: secretPlaceholder });
+    // JSON→表单：解析回填（不丢用户编辑）
+    fireEvent.change(textarea, { target: { value: '{"corpid":"corp4","token":"tok"}' } });
+    fireEvent.click(
+      within(dialog).getByText(translate(getLang(), 'integrations.instance.form.schemaBackToForm')),
+    );
+    expect(getByDisplayValue('corp4')).toBeTruthy();
+    // JSON 态保存走解析路径
+    fireEvent.click(
+      within(dialog).getByText(translate(getLang(), 'integrations.instance.form.schemaAdvanced')),
+    );
+    fireEvent.click(within(dialog).getByText(translate(getLang(), 'integrations.form.save')));
+    await waitFor(() =>
+      expect(mocks.updateChannelInstance).toHaveBeenCalledWith(
+        'weixin-s',
+        expect.objectContaining({ options: { corpid: 'corp4', token: 'tok' } }),
+      ),
+    );
+  });
+
+  it('无 configSchema：恒 JSON 表单（无「高级」切换），提交走解析路径', async () => {
+    mocks.updateChannelInstance.mockResolvedValue({ hash: 'h2', restartRequired: true });
+    mocks.listChannelInstances.mockResolvedValue({
+      // 非 email（email 走向导分支）非 builtin → generic 形态
+      channels: [instanceFixture({ name: 'plug-s', plugin: 'someplug', options: { address: 'a@b.c' } })],
+      hash: 'h1',
+    });
+    const { getByText } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('plug-s')).toBeTruthy());
+    const detailHead = document.querySelector('.integration-detail-head') as HTMLElement;
+    fireEvent.click(within(detailHead).getByText('编辑'));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    // 无 schema：切换按钮不渲染
+    expect(
+      within(dialog).queryByText(translate(getLang(), 'integrations.instance.form.schemaAdvanced')),
+    ).toBeNull();
+    const textarea = dialog.querySelector('textarea') as HTMLTextAreaElement;
+    expect(JSON.parse(textarea.value)).toEqual({ address: 'a@b.c' });
+  });
 });

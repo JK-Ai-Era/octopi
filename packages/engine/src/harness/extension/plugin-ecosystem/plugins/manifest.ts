@@ -233,15 +233,27 @@ function createConfigValidator(schema: JsonSchema): ValidateFunction {
 /**
  * Validate plugin business config before importing the plugin module.
  *
+ * 两层配置语义（arch/plugins-distribution.md §3）：manifest `configSchema` 描述
+ * 同一形状的两层——**实例级** `channels[].options` 是完整值（required 生效，
+ * 写路径 fail-loud）；**插件级** `plugins.entries.<id>.config` 是插件自用的
+ * 全局配置（可部分提供，如 email 只写全局 `sendConfirm`）——注意引擎**不做**
+ * 两层隐式合并，是否与实例 options 合并由插件自决（review M1：勿把插件自决
+ * 的优先级约定说成引擎契约），partial 只免顶层 required，provided 键仍全量
+ * 校验（类型/枚举/嵌套 required 不放水）。
+ *
  * @param manifest - Validated manifest
  * @param config - Plugin-local business config
+ * @param options - `partial: true` = 默认值层校验（免顶层 required）；缺省 = 完整值校验
  * @returns A cloned config, including schema defaults applied by Ajv
  */
 export function validatePluginConfig(
   manifest: PluginManifest,
   config: Record<string, unknown> | undefined,
+  options?: { partial?: boolean },
 ): Record<string, unknown> {
-  const validate = createConfigValidator(manifest.configSchema);
+  const schema =
+    options?.partial === true ? stripTopLevelRequired(manifest.configSchema) : manifest.configSchema;
+  const validate = createConfigValidator(schema);
   const value = config === undefined ? {} : structuredClone(config);
   if (!validate(value)) {
     const details = (validate.errors ?? []).map(formatConfigError).join('; ');
@@ -251,6 +263,34 @@ export function validatePluginConfig(
     throw new Error(`Plugin "${manifest.id}" config must be an object`);
   }
   return value as Record<string, unknown>;
+}
+
+/** 默认值层视图：去掉顶层 required（嵌套对象的 required 保留——provided 值仍须完整合法） */
+function stripTopLevelRequired(schema: JsonSchema): JsonSchema {
+  const clone = structuredClone(schema) as Record<string, unknown>;
+  delete clone.required;
+  return clone as JsonSchema;
+}
+
+/**
+ * configSchema 的描述面由贡献面决定（arch/plugins-distribution.md §3）：
+ * **channel 贡献** → schema 描述实例级 `channels[].options`，插件级
+ * `plugins.entries.<id>.config` 只是同形状的可选提供层（可部分提供）→
+ * 插件级校验走 partial；**provider/tool 贡献** → schema 描述插件业务配置本身
+ * （`plugins.entries.<id>.config` 即完整值）→ full。
+ *
+ * 混合贡献（channels + providers 同 manifest）的 schema 归属未定义——保守取
+ * full（宁可多拦不放水，review M6）；channels + tools（email/weixin 现状）不受
+ * 影响，tools 不消费 config。
+ *
+ * @param manifest - Validated manifest
+ * @returns true = 插件级校验应 partial（channel 贡献且无 provider 贡献）
+ */
+export function configSchemaDescribesChannelOptions(manifest: PluginManifest): boolean {
+  return (
+    (manifest.contributes?.channels?.length ?? 0) > 0 &&
+    (manifest.contributes?.providers?.length ?? 0) === 0
+  );
 }
 
 function formatConfigError(error: ErrorObject): string {
