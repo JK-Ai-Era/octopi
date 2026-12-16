@@ -6,6 +6,44 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.150.1 (2026-12-16)
+
+### Added
+
+- **批 B-1 回复关联**（`arch/outbound-messaging.md` §2）：回复锚点两族 SPI
+  （`ChannelMessage.replyTo { messageId?, quotedText? }` + 出站对偶回执
+  `ChannelSendReceipt.providerMessageId`）+ **两级匹配关联器**
+  `reply-correlator.ts`（message-id 直连 > quoted-text 包含匹配 > 会话时间窗
+  兜底 > unlinked；显式锚点失配/歧义**绝不**落兜底——宁可 unlinked 可见，不
+  启发式错路由）。
+- 三渠道锚点提取：feishu（reply message_id 一等 `replyTo` + `SendResult.messageId`
+  回执）；weixin（`ref_msg.svr_id`/`message_item.msg_id` → messageId——协议原文
+  证实收发均可锚、优于原「无原生 id」假设，quotedText 降为兜底；`sendmessage`
+  响应 `message_id` 回执；uint64 id（>2^53）引号化保真解析 `parseJsonPreservingIds`，
+  字符串边界感知、畸形 JSON 如实 fail）；email（sendMail 回执 messageId + 解析
+  提取 `In-Reply-To`）。
+- gateway 出站记录填充 `providerMessageId`（sendViaEndpoint 回执捕获；trim 后
+  落盘，纯空白视为无回执）。
+- Message-ID 尖括号归一收敛关联器比较点单源（mailparser/nodemailer 括号形态
+  与裸 id 同域）。
+
+### Fixed
+
+- 关联器时间窗契约：`ctx.at` 须与 `sentAt` 同时钟（gateway 本地时刻）；id 直连
+  不受时间窗限制（id 唯一性即确定性）。
+- SPI 契约声明同步（review M2）：`PluginChannelAdapterLike.send`、feishu
+  `.d.mts`、plugin-ecosystem 导出面；`docs/plugin-system.md` + `.zh.md` 补
+  回复锚点契约（中英同 commit）。
+- weixin `ref_msg` id 提取对空串/0 缺省占位正确回落 `message_item.msg_id`
+  （review M3）。
+
+### Give-ups (arch/outbound-messaging.md §8)
+
+- 普通会话回复不进出站记录（引用对话回复 L1 无锚、如实 unlinked；L2 主权会话覆盖）。
+- weixin 引用片段（`partial_text`）不重建；平铺 text 形状为社区来源仅进兜底。
+
+---
+
 ## v0.150.0 (2026-12-16)
 
 ### Added

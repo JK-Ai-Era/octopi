@@ -5351,8 +5351,11 @@ export class Gateway {
     // 对外错误脱敏（review L7）：SMTP/IM 错误常回显收件地址/正文片段——错误文本进
     // 出站记录与模型上下文前，一律把 target 换成占位
     const redact = (text: string): string => text.split(ep.target).join('[target]');
+    // 回执（可选）：provider 出站消息 id 是回复关联 L1 的回锚面（arch/outbound-messaging.md §2）；
+    // adapter 未实现/provider 无 id 时为空——如实缺省，不编造
+    let receipt: import('@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js').ChannelSendReceipt | void;
     try {
-      await adapter.send({
+      receipt = await adapter.send({
         channel: ep.channel,
         conversationId: ep.target,
         content,
@@ -5378,7 +5381,14 @@ export class Gateway {
     // status:'failed' 掩盖送达、绝不让重试造成用户重复收信（review M1）
     let entry: import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLogEntry;
     try {
-      entry = this.requireOutboundLog().append({ ...base, status: 'sent' });
+      entry = this.requireOutboundLog().append({
+        ...base,
+        status: 'sent',
+        // 纯空白回执视为无回执（存 trim 后值；脏空白不落盘，review L6）
+        ...(receipt && typeof receipt.providerMessageId === 'string' && receipt.providerMessageId.trim() !== ''
+          ? { providerMessageId: receipt.providerMessageId.trim() }
+          : {}),
+      });
     } catch (err) {
       throw new Error(
         `outbound_log_append_failed (message WAS delivered): ${err instanceof Error ? err.message : String(err)}`,

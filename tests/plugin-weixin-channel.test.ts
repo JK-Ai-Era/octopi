@@ -27,6 +27,7 @@ import weixinPlugin, {
   queryPairingState,
   normalizeRecentConversations,
   rememberConversationIn,
+  parseJsonPreservingIds,
 } from '../plugins/weixin/index.mjs';
 import { expectRestrictedToOwner } from './helpers/file-mode.js';
 
@@ -45,7 +46,7 @@ afterEach(() => {
 /** Fake transport: records calls; responses come from a scripted handler. */
 function fakeTransport() {
   const calls: Array<{ url: string; method: string; body?: Record<string, unknown>; headers: Record<string, string> }> = [];
-  let handler: (url: string, init: { method?: string; body?: string; headers?: Record<string, string> }) => Record<string, unknown> | Promise<Record<string, unknown>> =
+  let handler: (url: string, init: { method?: string; body?: string; headers?: Record<string, string> }) => Record<string, unknown> | string | Promise<Record<string, unknown> | string> =
     () => ({ ret: 0 });
   const fetchImpl = async (url: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}) => {
     calls.push({
@@ -55,7 +56,12 @@ function fakeTransport() {
       headers: init.headers ?? {},
     });
     const out = await handler(url, init);
-    return { ok: true, json: async () => out };
+    return {
+      ok: true,
+      json: async () => (typeof out === 'string' ? JSON.parse(out) : out),
+      // 原文返回：uint64 id 测试用（对象中转会先把大数失真——保真解析测的就是原文）
+      text: async () => (typeof out === 'string' ? out : JSON.stringify(out)),
+    };
   };
   return {
     fetch: fetchImpl as unknown as typeof globalThis.fetch,
@@ -136,6 +142,43 @@ describe('weixin plugin — helpers and options', () => {
 // 2. message mapping (context_token never exposed)
 // ─────────────────────────────────────────────────────────────
 
+describe('weixin plugin — uint64 id 保真解析', () => {
+  it('message_id/msg_id/svr_id 裸数值引号化为字符串（>2^53 不失真）', () => {
+    const parsed = parseJsonPreservingIds('{"ret":0,"message_id":18446744073709551615,"msg_id":9007199254740993,"other":123}');
+    expect(parsed).toEqual({
+      ret: 0,
+      message_id: '18446744073709551615',
+      msg_id: '9007199254740993',
+      other: 123, // 非 id 键不改（数值语义保持）
+    });
+  });
+
+  it('字符串边界感知：正文里的伪键不被误改，已引号化的 id 原样', () => {
+    const parsed = parseJsonPreservingIds(
+      '{"text_item":{"text":"say \\"message_id\\":123"},"svr_id":"v1:abc","nested":{"svr_id":42}}',
+    );
+    expect(parsed).toEqual({
+      text_item: { text: 'say "message_id":123' },
+      svr_id: 'v1:abc', // 字符串形态（v1:…）不触碰
+      nested: { svr_id: '42' }, // 嵌套同名键同样保真
+    });
+  });
+
+  it('转义引号不扰乱扫描', () => {
+    const parsed = parseJsonPreservingIds('{"a":"he said \\"svr_id\\":7 ok","svr_id":7}');
+    expect(parsed).toEqual({ a: 'he said "svr_id":7 ok', svr_id: '7' });
+  });
+
+  it('浮点/指数形态值不截断（fail-safe 保留数值，绝不产出坏 JSON）', () => {
+    const parsed = parseJsonPreservingIds('{"svr_id":42.5,"msg_id":4e3}');
+    expect(parsed).toEqual({ svr_id: 42.5, msg_id: 4000 });
+  });
+
+  it('前导零非法 JSON 形态不静默修复——留给 JSON.parse 如实失败（review L1）', () => {
+    expect(() => parseJsonPreservingIds('{"svr_id":0123}')).toThrow();
+  });
+});
+
 describe('weixin plugin — message mapping', () => {
   it('maps text messages and keeps context_token inside the adapter store', () => {
     const store = new Map<string, string>();
@@ -163,6 +206,51 @@ describe('weixin plugin — message mapping', () => {
   it('skips group messages explicitly (reply target unverified, review #23)', () => {
     const store = new Map<string, string>();
     expect(toChannelMessage('weixin', inboundMessage({ group_id: 'g@im.group' }), store)).toBeNull();
+  });
+
+  it('extracts the reply anchor from item ref_msg (svr_id wins; text fallback; give-up on fragment-only)', () => {
+    const store = new Map<string, string>();
+    // id 直连锚点：svr_id = 被引消息 message_id（收发均可）
+    const byId = toChannelMessage('weixin', inboundMessage({
+      item_list: [{ type: 1, text_item: { text: '好的' }, ref_msg: { svr_id: '18446744073709551615' } }],
+    }), store);
+    expect(byId?.replyTo).toEqual({ messageId: '18446744073709551615' });
+    // message_item.msg_id 兜底 + 被引全文 → quotedText（两个社区形状都收）
+    const both = toChannelMessage('weixin', inboundMessage({
+      item_list: [{
+        type: 1,
+        text_item: { text: '收到' },
+        ref_msg: { message_item: { type: 1, msg_id: '1001', text_item: { text: '今晚 8 点开会' } } },
+      }],
+    }), store);
+    expect(both?.replyTo).toEqual({ messageId: '1001', quotedText: '今晚 8 点开会' });
+    // svr_id 优先于 message_item.msg_id（协议：wins when both are present）
+    const win = toChannelMessage('weixin', inboundMessage({
+      item_list: [{ type: 1, text_item: { text: 'x' }, ref_msg: { svr_id: 2002, message_item: { msg_id: 1001 } } }],
+    }), store);
+    expect(win?.replyTo?.messageId).toBe('2002');
+    // 平铺 text 形状（weilink RefMessage）
+    const flat = toChannelMessage('weixin', inboundMessage({
+      item_list: [{ type: 1, text_item: { text: 'x' }, ref_msg: { text: '旧形状文本' } }],
+    }), store);
+    expect(flat?.replyTo).toEqual({ quotedText: '旧形状文本' });
+    // 仅片段（partial_text）不重建——无 id 无全文时如实无锚点，关联器走 unlinked 不猜
+    const frag = toChannelMessage('weixin', inboundMessage({
+      item_list: [{ type: 1, text_item: { text: 'x' }, ref_msg: { partial_text: { start: '今', end: '会' } } }],
+    }), store);
+    expect(frag?.replyTo).toBeUndefined();
+    // svr_id 为空串/0 = 缺省占位，回落 message_item.msg_id（review M3：`??` 不挡空串）
+    const fallback = toChannelMessage('weixin', inboundMessage({
+      item_list: [{ type: 1, text_item: { text: 'x' }, ref_msg: { svr_id: '', message_item: { msg_id: '1001' } } }],
+    }), store);
+    expect(fallback?.replyTo?.messageId).toBe('1001');
+    const zeroFallback = toChannelMessage('weixin', inboundMessage({
+      item_list: [{ type: 1, text_item: { text: 'x' }, ref_msg: { svr_id: 0, message_item: { msg_id: 42 } } }],
+    }), store);
+    expect(zeroFallback?.replyTo?.messageId).toBe('42');
+    // 无引用 = 无 replyTo（绝不猜测性填充）
+    const plain = toChannelMessage('weixin', inboundMessage({}), store);
+    expect(plain?.replyTo).toBeUndefined();
   });
 });
 
@@ -397,6 +485,24 @@ describe('weixin plugin — adapter behavior (paired)', () => {
       item_list: [{ type: 1, text_item: { text: 'reply **md**' } }],
     });
     expect(sent?.headers?.Authorization).toBe('Bearer tok-1');
+    await adapter.stop();
+  });
+
+  it('send() 回执：sendmessage 响应 message_id 保真为 providerMessageId（uint64 不失真）', async () => {
+    writeFileSync(statePath(), pairedState());
+    const t = fakeTransport();
+    t.on((url) => {
+      if (url.includes('sendmessage')) {
+        // 原文响应：>2^53 的 uint64 id 经 float64 会失真——保真解析必须逐位保留
+        return '{"ret":0,"message_id":18446744073709551615}';
+      }
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    await adapter.start(async () => {});
+    await expect(
+      adapter.send({ channel: 'weixin', conversationId: 'user@im.wechat', content: 'hi' }),
+    ).resolves.toEqual({ providerMessageId: '18446744073709551615' });
     await adapter.stop();
   });
 

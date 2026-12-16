@@ -34,3 +34,6 @@ SMTP 出站渠道适配器（邮件内置化 P1，设计见仓库 `arch/email.md
 - **密钥红线**：`options` 任意深度禁止密钥形态键（`pass/password/auth/token/secret/…`）
   ——含 nodemailer 的 `auth: { pass }` 嵌套形态；未知顶层键 fail-loud 拒收。
 - 入站（IMAP IDLE → 会话）随连接中心落地（`arch/connections.md`）。
+- 回复关联锚点（`arch/outbound-messaging.md` §2）：`send()` 回传服务器 messageId 作
+  `ChannelSendReceipt.providerMessageId` 回执（与回复邮件 `In-Reply-To` 同值，L1 直连）；
+  读信解析提取 `inReplyTo` 字段（入站 ChannelMessage 接线随连接中心，解析面已就绪）。

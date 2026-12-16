@@ -67,6 +67,14 @@ so an unattended dead token degrades to idle instead of churning.
 - Sessions: `conversationId` is the sender's iLink user id, so
   `dmScope: "per-peer"` behaves naturally. Group support (`group_id`) is
   preserved in `metadata.groupId` but not verified live yet.
+- **Reply anchors** (host reply correlation, `arch/outbound-messaging.md` §2):
+  a quote-reply carries `ref_msg` — the quoted message id (`svr_id`, falling
+  back to `message_item.msg_id`) and quoted text. Both are exposed on the SPI
+  as `replyTo { messageId, quotedText }`; uint64 ids are preserved verbatim
+  (`parseJsonPreservingIds`, float64 would corrupt them). `send()` returns the
+  provider `message_id` receipt so outbound messages can be re-anchored. The
+  `partial_text` quote fragment is not reconstructed (no id + no full text ⇒
+  no anchor, honestly).
 - The polling loop has a client watchdog (90 s) and exponential backoff on
   network errors; instant empty responses are rate-padded so a misbehaving
   server cannot busy-loop the process.

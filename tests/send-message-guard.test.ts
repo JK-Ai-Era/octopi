@@ -39,9 +39,14 @@ function makeAgent(id: string): AgentDefinition {
   } as unknown as AgentDefinition;
 }
 
-type FakeChannels = Map<string, { send: (msg: Record<string, unknown>) => Promise<void> }>;
+type FakeChannels = Map<
+  string,
+  { send: (msg: Record<string, unknown>) => Promise<void | { providerMessageId?: string }> }
+>;
 
-function setup(adapterSend?: (msg: Record<string, unknown>) => Promise<void>) {
+function setup(
+  adapterSend?: (msg: Record<string, unknown>) => Promise<void | { providerMessageId?: string }>,
+) {
   const gateway = new Gateway(
     { agents: [makeAgent('assistant')], knowledge: { service: { manageLocal: false } } } as never,
     new InMemorySessionStore(),
@@ -60,7 +65,7 @@ function setup(adapterSend?: (msg: Record<string, unknown>) => Promise<void>) {
       endpointId: string,
       content: string,
       opts: Record<string, unknown>,
-    ) => Promise<{ ref: string }>;
+    ) => Promise<{ ref: string; providerMessageId?: string }>;
   };
   g.endpointRegistry = registry;
   g.endpointService = endpointService;
@@ -96,6 +101,20 @@ function addEndpoint(
 }
 
 describe('sendViaEndpoint 三闸（review M2a）', () => {
+  it('回执 providerMessageId 填进出站记录（回复关联 L1 锚点）；无回执如实缺省', async () => {
+    const { g, registry, outboundLog } = setup(async () => ({ providerMessageId: 'om-x' }));
+    addEndpoint(registry, 'endpoint-receipt');
+    const entry = await g.sendViaEndpoint('endpoint-receipt', 'hi', { kind: 'tool' });
+    expect(entry.providerMessageId).toBe('om-x');
+    expect(outboundLog.list({ ref: entry.ref }).entries[0]?.providerMessageId).toBe('om-x');
+    // 无回执（void）不编造
+    const bare = setup();
+    addEndpoint(bare.registry, 'endpoint-bare');
+    const bareEntry = await bare.g.sendViaEndpoint('endpoint-bare', 'hi', { kind: 'tool' });
+    expect(bareEntry.providerMessageId).toBeUndefined();
+    expect(bare.outboundLog.list({ ref: bareEntry.ref }).entries[0]?.providerMessageId).toBeUndefined();
+  });
+
   it('停用/未配对/超限各自拒发且不留出站记录；allowUnpaired 仅测试发送放行', async () => {
     const { g, registry, outboundLog, send } = setup();
     // 停用

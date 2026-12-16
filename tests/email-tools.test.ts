@@ -306,6 +306,25 @@ describe('email_read（只读、GBK、附件清单、截断）', () => {
     expect(calls.some((c) => c.startsWith('flagsAdd'))).toBe(false); // 只读语义
   });
 
+  it('回复关联锚点：Message-ID / In-Reply-To / References 如实提取', async () => {
+    const { tools, setWorkState } = setupAccounts();
+    const raw = Buffer.from(
+      'From: a@b.c\r\nTo: work@corp.com\r\nSubject: re\r\n' +
+        'Message-ID: <reply-1@corp.com>\r\nIn-Reply-To: <orig-1@corp.com>\r\n' +
+        'References: <thread-0@corp.com> <orig-1@corp.com>\r\n' +
+        'Content-Type: text/plain; charset=utf-8\r\n\r\n回复正文\r\n',
+      'utf8',
+    );
+    setWorkState({ messages: [{ uid: 9, flags: new Set<string>(), source: raw }] });
+    const read = (await tools.get('email_read')!.handler(
+      { account: 'email-work', uid: 9 },
+      {},
+    )) as Record<string, any>;
+    expect(read.messageId).toBe('<reply-1@corp.com>'); // mailparser 原样（含尖括号）
+    expect(read.inReplyTo).toBe('<orig-1@corp.com>'); // 比较归一在关联器（剥括号单源）
+    expect(read.references).toEqual(['<thread-0@corp.com>', '<orig-1@corp.com>']);
+  });
+
   it('maxChars 截断如实标记；uid 不存在 fail-loud', async () => {
     const { tools, setWorkState } = setupAccounts();
     const longText = `${'x'.repeat(500)}TAIL`;

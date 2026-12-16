@@ -170,6 +170,55 @@ export function rememberConversationIn(list, conversationId, lastSeenMs, max = R
   return list;
 }
 
+/**
+ * iLink 消息 id（message_id/msg_id/svr_id）是 uint64，float64 解析在 >2^53 失真
+ * （协议文档明示；实例 18446744073709551615 就是反例）——而这些 id 正是回复关联
+ * L1 的锚点，必须逐位精确。解析前把这些键的裸数值引号化为字符串。
+ * 扫描感知字符串边界：text_item 正文里出现 `"message_id":123` 字样不会被误改。
+ *
+ * @param {string} raw - 响应原文
+ * @returns {Record<string, unknown>} 解析结果（id 键已保真为字符串）
+ */
+export function parseJsonPreservingIds(raw) {
+  // 负向前瞻：值必须是纯整数（浮点/指数形态不匹配——原样保留数值语义，绝不截断出坏 JSON）；
+  // `(0|[1-9]\d*)` 拒前导零（JSON 非法形态）——畸形 body 留给 JSON.parse 如实 fail，
+  // 不静默修复（review L1：坏输入变好输入也是掩盖）
+  const KEY_RE = /"(message_id|msg_id|svr_id)"\s*:\s*(0|[1-9]\d*)(?![.\deE])/y;
+  let out = '';
+  let i = 0;
+  let inStr = false;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (inStr) {
+      if (ch === '\\') {
+        out += ch + (raw[i + 1] ?? '');
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inStr = false;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      KEY_RE.lastIndex = i;
+      const m = KEY_RE.exec(raw);
+      if (m) {
+        out += `"${m[1]}":"${m[2]}"`;
+        i += m[0].length;
+        continue;
+      }
+      inStr = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return JSON.parse(out);
+}
+
 export function toChannelMessage(channelName, msg, contextTokens) {
   if (msg.message_type !== 1) return null; // 2 = the bot's own message (loop guard)
   // Group messaging is unverified against live traffic — the reply target for
@@ -183,6 +232,35 @@ export function toChannelMessage(channelName, msg, contextTokens) {
   if (typeof msg.context_token === 'string' && msg.context_token.length > 0 && msg.message_id !== undefined) {
     contextTokens.set(String(msg.message_id), msg.context_token);
   }
+  // 回复关联锚点（arch/outbound-messaging.md §2）：引用回复的 ref_msg 是 item 的
+  // 可选字段（协议原文：corespeed-io/wechatbot docs/protocol.md，2026-12 核实）。
+  // svr_id / message_item.msg_id = 被引消息 id（收发均可，svr_id 优先）——与出站
+  // 回执 message_id 同域，L1 直连；message_item.text_item.text = 被引全文（老客户端
+  // 兜底）。新客户端常只发 id 不带文本。**社区形状**（协议原文无载，仅兜底进
+  // quotedText 不作 id 源，review L7）：`ref.text_item.text`（SiverKing 裸调示例）、
+  // 平铺 `ref.text`（weilink RefMessage）。partial_text 仅片段语义不重建（give-up）
+  // ——id 缺失且无全文时不给 replyTo，关联器如实走 unlinked，不猜。
+  const ref = items.map((it) => (it && typeof it === 'object' ? it.ref_msg : undefined)).find((r) => r && typeof r === 'object');
+  let replyTo;
+  if (ref) {
+    // svr_id 优先（协议：wins when both are present）；逐个判**有效**再回退——
+    // 空串/0/非标量是缺省占位不是 id（review M3：`??` 不挡空串，会吞掉 msg_id 回落）
+    const rawId = [ref.svr_id, ref.message_item?.msg_id].find(
+      (v) =>
+        (typeof v === 'string' && v.trim() !== '') ||
+        (typeof v === 'number' && Number.isFinite(v) && v !== 0),
+    );
+    const quoted = [ref.message_item?.text_item?.text, ref.text_item?.text, ref.text].find(
+      (t) => typeof t === 'string' && t.trim() !== '',
+    );
+    const messageId = rawId !== undefined ? String(rawId).trim() : undefined;
+    if (messageId !== undefined || quoted !== undefined) {
+      replyTo = {
+        ...(messageId !== undefined ? { messageId } : {}),
+        ...(quoted !== undefined ? { quotedText: quoted.trim() } : {}),
+      };
+    }
+  }
   return {
     id: String(msg.message_id ?? msg.client_id ?? ''),
     channel: channelName,
@@ -193,6 +271,7 @@ export function toChannelMessage(channelName, msg, contextTokens) {
     // session id is preserved in metadata for conversation-scoped tooling.
     conversationId: String(msg.from_user_id ?? ''),
     timestamp: typeof msg.create_time_ms === 'number' ? msg.create_time_ms : Date.now(),
+    ...(replyTo ? { replyTo } : {}),
     metadata: {
       ...(msg.session_id ? { sessionId: msg.session_id } : {}),
       ...(msg.group_id ? { groupId: msg.group_id } : {}),
@@ -410,7 +489,8 @@ export function createWeixinChannelAdapter(ctx, deps) {
       signal: combined,
     });
     if (!res.ok) throw new Error(`weixin-channel: HTTP ${res.status} from ${new URL(url).pathname}`);
-    return res.json();
+    // text() + 保真解析：id 锚点逐位精确（见 parseJsonPreservingIds）
+    return parseJsonPreservingIds(await res.text());
   }
   function checkBusiness(url, data) {
     // Real iLink responses often omit `ret` entirely on success — the
@@ -760,7 +840,13 @@ export function createWeixinChannelAdapter(ctx, deps) {
         item_list: [{ type: 1, text_item: { text: reply.content } }],
       };
       const sendUrl = apiUrl(session.baseurl, 'ilink/bot/sendmessage');
-      checkBusiness(sendUrl, await requestJson('POST', sendUrl, { msg, ...baseInfo() }, { token: session.bot_token }));
+      const data = await requestJson('POST', sendUrl, { msg, ...baseInfo() }, { token: session.bot_token });
+      checkBusiness(sendUrl, data);
+      // 回执 = provider 出站消息 id（sendmessage 响应 message_id，uint64 已保真
+      // 为字符串）——回复关联 L1 回锚面（与入站 ref_msg.svr_id 同域）
+      return data.message_id !== undefined && String(data.message_id) !== ''
+        ? { providerMessageId: String(data.message_id) }
+        : {};
     },
 
     async stop() {

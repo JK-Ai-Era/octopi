@@ -14,6 +14,29 @@
 export type ChannelMessageDelivery = 'continued' | 'followup' | 'run';
 
 /**
+ * 回复关联锚点（arch/outbound-messaging.md §2）：入站消息若是对某条既有消息的
+ * 回复/引用，adapter 在此归一化两族锚点（确定性递减）：
+ * - `messageId`：被引消息的 provider 原生 id（feishu reply message_id /
+ *   email In-Reply-To / weixin ref_msg.svr_id）——出站侧 `ChannelSendReceipt.providerMessageId`
+ *   的回锚面（OutboundLog 两级匹配 L1）；
+ * - `quotedText`：被引文本（provider 不暴露被引 id 时的兜底，如 weixin 老客户端
+ *   全文引用）。
+ * 两者皆无的回复 = 无 L1 锚点，关联器走会话时间窗或 `unlinked`——不猜。
+ */
+export interface ChannelReplyTo {
+  messageId?: string;
+  quotedText?: string;
+}
+
+/**
+ * adapter.send 的可选回执：provider 发放的出站消息 id（回复关联锚点）。
+ * provider 无 id 时 adapter 如实返回空/void——绝不编造。
+ */
+export interface ChannelSendReceipt {
+  providerMessageId?: string;
+}
+
+/**
  * Channel labels owned by built-in adapters. Plugin contributions must not
  * claim them. Reply routing looks up `channels.get(msg.channel)` — i.e. by the
  * **message label**, not by adapter name: the built-in HttpChannelAdapter
@@ -32,6 +55,11 @@ export interface ChannelMessage {
   conversationId: string;
   timestamp: number;
   metadata?: Record<string, unknown>;
+  /**
+   * 回复关联锚点（可选）：本消息是对某条既有消息的回复/引用时由 adapter 提取
+   * （详见 {@link ChannelReplyTo}）。无关回复不带此字段——绝不猜测性填充。
+   */
+  replyTo?: ChannelReplyTo;
   /** Runtime 受理后的真实去向；宿主回执用，不进入模型。 */
   delivery?: ChannelMessageDelivery;
   /** 宿主传入；Runtime 实际受理后由 Gateway 调用。 */
@@ -60,7 +88,12 @@ export interface ChannelAdapterStatus {
 export interface ChannelAdapter {
   name: string;
   start(handler: (msg: ChannelMessage) => Promise<void>): Promise<void>;
-  send(reply: ChannelReply): Promise<void>;
+  /**
+   * 发送出站消息。返回 {@link ChannelSendReceipt}（provider 消息 id）供出站
+   * 记录回锚（回复关联 L1）；provider 无 id 或 adapter 未实现时返回空回执
+   * 或 void——回执是可选增强，不是义务。
+   */
+  send(reply: ChannelReply): Promise<void | ChannelSendReceipt>;
   stop(): Promise<void>;
   /**
    * Optional health probe. Adapters that do not implement it are reported as

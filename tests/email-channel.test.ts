@@ -203,6 +203,32 @@ describe('email 出厂插件 — channel factory', () => {
     ).rejects.toThrow(/no recipients/);
   });
 
+  it('send() 回执：服务器 messageId → providerMessageId（回复关联 L1 锚点）；无回执如实空', async () => {
+    const sent: CapturedMail[] = [];
+    const adapter = buildViaFactory({
+      channelName: 'email-work',
+      options: smtpWith(
+        fakeTransport((mail, cb) => {
+          sent.push(mail);
+          cb(null, { messageId: '<om-1@corp.com>' });
+        }),
+      ),
+    });
+    await adapter.start(async () => undefined);
+    await expect(
+      adapter.send({ channel: 'email-work', conversationId: 'a@x.com', content: '主题\n正文' }),
+    ).resolves.toEqual({ providerMessageId: '<om-1@corp.com>' });
+    // 无回执（info 无 messageId）时如实缺省，不编造
+    const bare = buildViaFactory({
+      channelName: 'email-work2',
+      options: smtpWith(fakeTransport((_mail, cb) => cb(null, {}))),
+    });
+    await bare.start(async () => undefined);
+    await expect(
+      bare.send({ channel: 'email-work2', conversationId: 'a@x.com', content: 'x' }),
+    ).resolves.toEqual({});
+  });
+
   it('send() failure degrades status with detail and rethrows', async () => {
     const adapter = buildViaFactory({
       channelName: 'email-work',

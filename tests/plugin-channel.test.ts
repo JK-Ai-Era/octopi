@@ -463,7 +463,7 @@ describe('feishu example plugin — adapter behavior', () => {
     }]);
   });
 
-  it('keeps thread/reply metadata when present', async () => {
+  it('promotes replyToMessageId to the first-class replyTo anchor and keeps thread metadata', async () => {
     const { lark, handlers } = fakeLark();
     const adapter = createFeishuChannelAdapter(ctx, lark);
     const got: ChannelMessage[] = [];
@@ -472,7 +472,23 @@ describe('feishu example plugin — adapter behavior', () => {
       threadId: 'omt_1', rootId: 'om_root', replyToMessageId: 'om_parent',
     }));
     await new Promise((r) => setTimeout(r, 0));
-    expect(got[0]?.metadata).toEqual({ chatType: 'p2p', threadId: 'omt_1', rootId: 'om_root', replyToMessageId: 'om_parent' });
+    expect(got[0]?.metadata).toEqual({ chatType: 'p2p', threadId: 'omt_1', rootId: 'om_root' });
+    // 回复关联锚点（arch/outbound-messaging.md §2）：feishu 原生 reply message_id 一族
+    expect(got[0]?.replyTo).toEqual({ messageId: 'om_parent' });
+  });
+
+  it('send() 回执：SendResult.messageId → providerMessageId（回复关联 L1 锚点）', async () => {
+    // 证据：SDK typings（plugins/feishu/node_modules/@larksuiteoapi/node-sdk/types，
+    // `interface SendResult { messageId: string }` + `send(...): Promise<SendResult>`）；
+    // fake 的返回形状按该类型钉，实现侧无 messageId 时如实空回执
+    const { lark, calls } = fakeLark();
+    const adapter = createFeishuChannelAdapter(ctx, lark);
+    await adapter.start(async () => {});
+    await expect(
+      adapter.send({ channel: 'feishu', conversationId: 'oc_chat', content: 'hi' }),
+    ).resolves.toEqual({ providerMessageId: 'om-out' });
+    expect(calls.send).toHaveLength(1);
+    await adapter.stop();
   });
 
   it('skips media/card messages — SDK placeholder text is never fabricated as user input', async () => {

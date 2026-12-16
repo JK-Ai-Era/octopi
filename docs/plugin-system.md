@@ -348,7 +348,14 @@ api.registerChannel('feishu', async (context) => {
   its own lifecycle and health entry.
 - The adapter contract is the Channel SPI (`start(handler)` receives normalized
   `ChannelMessage`s, `send(reply)` delivers a `ChannelReply`, `stop()` releases
-  the transport). The Host drives `start`/`stop` with the Gateway lifecycle:
+  the transport). Two optional reply-correlation anchors ride the SPI
+  (`arch/outbound-messaging.md` §2): an inbound `ChannelMessage` may carry
+  `replyTo { messageId?, quotedText? }` when it is a reply/quote of a known
+  message, and `send(reply)` may return a `ChannelSendReceipt`
+  (`{ providerMessageId }`) naming the provider-side id of the outbound
+  message — the host records it as the re-anchoring point for those replies.
+  Adapters without either anchor simply omit them (never fabricate ids). The
+  Host drives `start`/`stop` with the Gateway lifecycle:
   services start before channels, channels stop in reverse registration order.
   A channel whose `start()` fails is logged, reported as an issue, best-effort
   `stop()`-ed (so `stop()` **must tolerate being called after a failed

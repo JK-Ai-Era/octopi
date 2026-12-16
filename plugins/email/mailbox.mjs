@@ -150,6 +150,10 @@ export async function fetchMessage(client, request) {
     text: truncated ? fullText.slice(0, maxChars) : fullText,
     truncated,
     messageId: parsed.messageId ?? '',
+    // 回复关联锚点（arch/outbound-messaging.md §2）：In-Reply-To 头 = 直接被回
+    // 消息的 Message-ID（与出站回执 providerMessageId 同值）。inbound
+    // ChannelMessage 接线随连接中心（arch/connections.md），解析面先就绪
+    inReplyTo: parsed.inReplyTo ?? '',
     // mailparser 对 references 已按空白拆分归一化为 string[]（mail-parser.js case 'references'）；
     // string 防御分支按同一语义拆，绝不把整串当单个引用
     references: Array.isArray(parsed.references)

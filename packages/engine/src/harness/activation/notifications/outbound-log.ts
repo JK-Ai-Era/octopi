@@ -46,7 +46,8 @@ export interface OutboundLogEntry {
   sentBySessionId?: string;
   /** 发起定时任务（job-notify 时） */
   sentByTaskId?: string;
-  /** provider 消息 id（adapter.send 回传后填充；SPI 增强前缺省） */
+  /** provider 消息 id（adapter.send 回执 ChannelSendReceipt.providerMessageId 填充；
+   *  provider 无 id 时缺省——回复关联 L1 的回锚面） */
   providerMessageId?: string;
   /** 发送时间（epoch ms） */
   sentAt: number;

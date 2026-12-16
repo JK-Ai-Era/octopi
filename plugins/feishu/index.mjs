@@ -88,11 +88,14 @@ export function toChannelMessage(channelName, msg) {
     content,
     conversationId: msg.chatId,
     timestamp: msg.createTime,
+    // 回复关联锚点（arch/outbound-messaging.md §2）：feishu 原生 reply
+    // message_id 一族（NormalizedMessage.replyToMessageId）；出站回执
+    // SendResult.messageId 与之同域，L1 直连
+    ...(msg.replyToMessageId ? { replyTo: { messageId: msg.replyToMessageId } } : {}),
     metadata: {
       chatType: msg.chatType,
       ...(msg.threadId ? { threadId: msg.threadId } : {}),
       ...(msg.rootId ? { rootId: msg.rootId } : {}),
-      ...(msg.replyToMessageId ? { replyToMessageId: msg.replyToMessageId } : {}),
     },
   };
 }
@@ -175,11 +178,15 @@ export function createFeishuChannelAdapter(ctx, lark) {
       if (!channel) throw new Error('feishu-channel: channel not started');
       // markdown → post 消息（tag:'md' 原生渲染）；SDK 的 sendOneWithFallback
       // 在格式被拒时自动降级纯文本。
-      await channel.send(
+      const sent = await channel.send(
         reply.conversationId,
         { markdown: reply.content },
         reply.replyToId ? { replyTo: reply.replyToId } : undefined,
       );
+      // 回执 = provider 出站消息 id（SendResult.messageId），回复关联 L1 回锚面
+      //（与入站 replyTo.messageId 同域）；无回执时如实缺省
+      const messageId = sent?.messageId;
+      return typeof messageId === 'string' && messageId !== '' ? { providerMessageId: messageId } : {};
     },
 
     async stop() {

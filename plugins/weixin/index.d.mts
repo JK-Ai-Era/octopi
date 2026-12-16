@@ -1,4 +1,4 @@
-import type { ChannelMessage, ChannelReply } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
+import type { ChannelMessage, ChannelReply, ChannelSendReceipt } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
 
 export interface WeixinOptions {
   /** Where to persist { baseurl, cursor } (chmod 600). bot_token lives in the Host credentials vault (api.secrets) unless no vault is injected (legacy standalone mode). Default: <api.stateDir>/weixin-clawbot-state.<channelName>.json (per-instance; the `weixin` instance adopts the old single-instance files on first use). */
@@ -65,7 +65,8 @@ export interface WeixinChannelAdapter {
   /** On-demand pairing: fetch a QR code and return immediately. */
   pair(): Promise<WeixinPairResult>;
   start(handler: (msg: ChannelMessage) => Promise<void>): Promise<void>;
-  send(reply: ChannelReply): Promise<void>;
+  /** Sends; returns the provider message id receipt when the server issues one. */
+  send(reply: ChannelReply): Promise<void | ChannelSendReceipt>;
   stop(): Promise<void>;
 }
 
@@ -80,6 +81,16 @@ export function isTrustedHost(urlString: string): boolean;
 
 /** Parse and validate `options` from one channels entry. Fails loud. */
 export function parseOptions(raw: unknown): Required<Pick<WeixinOptions, 'statePath' | 'loginTimeoutMs' | 'allowHosts'>> & Pick<WeixinOptions, 'verifyCode'>;
+
+/**
+ * Parse an iLink response body preserving uint64 message ids (message_id /
+ * msg_id / svr_id) as strings — float64 JSON.parse loses precision above 2^53
+ * and these ids are the reply-correlation anchors.
+ *
+ * @param raw - raw response text
+ * @returns parsed payload with id keys preserved as strings
+ */
+export function parseJsonPreservingIds(raw: string): Record<string, unknown>;
 
 /**
  * Map one iLink inbound message to the Host ChannelMessage SPI.

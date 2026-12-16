@@ -175,6 +175,8 @@ function buildEmailChannelAdapter(context) {
 
     /**
      * @param {{ channel: string, conversationId: string, content: string, metadata?: Record<string, unknown> }} reply - 出站内容
+     * @returns {Promise<import('@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js').ChannelSendReceipt | void>}
+     *   服务器回执 messageId（回复关联 L1 回锚面，与 In-Reply-To 同值）；无回执如实缺省
      */
     async send(reply) {
       const content = String(reply?.content ?? '');
@@ -194,7 +196,7 @@ function buildEmailChannelAdapter(context) {
         throw new Error(`email channel "${channelName}": no recipients in conversationId`);
       }
       try {
-        await transport.sendMail({
+        const info = await transport.sendMail({
           from: address,
           to: recipients,
           subject,
@@ -204,6 +206,10 @@ function buildEmailChannelAdapter(context) {
         // 发送成功恢复生命周期态（不越权把未 start 的适配器报成 running）
         state = started ? 'running' : 'dormant';
         detail = undefined;
+        // 回执 = 服务器回执 messageId（与回复邮件的 In-Reply-To 同值，L1 直连）；
+        // 无回执如实缺省
+        const messageId = info?.messageId;
+        return typeof messageId === 'string' && messageId !== '' ? { providerMessageId: messageId } : {};
       } catch (err) {
         // 发送失败如实降级并上抛（不吞错；gateway 走重试/notifyError 语义）
         state = 'degraded';

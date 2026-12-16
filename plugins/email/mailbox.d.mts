@@ -46,6 +46,8 @@ export interface MessageSummary {
   truncated: boolean;
   /** Message-ID 头（无头 = 空串；email_reply 线程归并用） */
   messageId: string;
+  /** In-Reply-To 头（回复关联锚点 arch/outbound-messaging.md §2；无头 = 空串） */
+  inReplyTo: string;
   /** References 头归一化数组（mailparser 语义：空白分隔拆分 + message-id 规整） */
   references: string[];
   attachments: Array<{ index: number; filename: string; contentType: string; size: number }>;

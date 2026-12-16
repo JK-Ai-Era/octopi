@@ -263,7 +263,9 @@ export type PluginChannelFactory = (
 export interface PluginChannelAdapterLike {
   name: string;
   start(handler: (msg: import('../channel-types.js').ChannelMessage) => Promise<void>): Promise<void>;
-  send(reply: import('../channel-types.js').ChannelReply): Promise<void>;
+  send(reply: import('../channel-types.js').ChannelReply): Promise<
+    void | import('../channel-types.js').ChannelSendReceipt
+  >;
   stop(): Promise<void>;
 }
 

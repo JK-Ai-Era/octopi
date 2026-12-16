@@ -1,4 +1,4 @@
-import type { ChannelMessage, ChannelReply } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
+import type { ChannelMessage, ChannelReply, ChannelSendReceipt } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
 import type { PluginApi } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/api.js';
 
 export interface FeishuPolicyOptions {
@@ -28,7 +28,8 @@ export interface FeishuSdkLike {
 export interface FeishuChannelAdapter {
   name: string;
   start(handler: (msg: ChannelMessage) => Promise<void>): Promise<void>;
-  send(reply: ChannelReply): Promise<void>;
+  /** Sends; returns the provider message id receipt (SendResult.messageId) when available. */
+  send(reply: ChannelReply): Promise<void | ChannelSendReceipt>;
   stop(): Promise<void>;
 }
 
