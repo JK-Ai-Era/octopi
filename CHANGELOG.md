@@ -6,6 +6,38 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.150.0 (2026-12-16)
+
+### Added
+
+- **`send_message` 通用发送工具**（`arch/outbound-messaging.md` 批 A 发送面）：
+  agent 指定通知端点向人发消息（配对 = 发送授权，只发已配对端点）；返回不透明
+  `messageRef`（`msg-*`，不回 target 等 PII）。run 侧工具定义 + `message_tool_call` /
+  `messageToolResult` 跨通道配对（与 `job_*` 同构）+ gateway 执行器接线。
+- **单源发送链 `sendViaEndpoint`**：端点护栏（enabled/配对/限速）→ adapter 发送 →
+  限速记账 → 出站记录。jobs 通知 / `send_message` / 测试发送共用一条链，无第二真相源。
+- **OutboundLog 出站记录**（`~/.octopi/notifications/outbound.jsonl`，0600）：
+  messageRef 锚点（回复关联批 B 用）+ 发送历史（时间/端点/结果/错误，target 脱敏）。
+  **配对码消息绝不进记录**（明文码不落盘红线）。
+- **端点 `replyPolicy`/`acceptReplyFrom` 字段**（批 A 落存储/校验/投影/表单，批 B 消费）：
+  `inbox|trigger`（`resume-origin` 显式拒——v2 后置 not_implemented，不静默回落）/
+  `target-only|anyone`；WebUI 端点编辑表单两下拉 + 「批 B 生效」提示。
+
+### Fixed
+
+- jobs 通知 legacy `{channel,target}` 路径语义收准：直发 adapter（过渡只读兼容），
+  缺口已显式登记 `arch/outbound-messaging.md` §8 give-ups（不静默）。
+- 护栏类错误（端点不可发/限速/渠道缺失）不再进重试环（重试不改变结果）。
+
+### Changed
+
+- 测试发送改走单源发送链（同护栏同记账同出站记录；allowUnpaired 保持配对前后均可用）。
+- 发送/记账失败语义分明：已送达后的记账失败报 `outbound_log_append_failed` /
+  `rate_record_failed`（明示 message WAS delivered），绝不回写 failed 掩盖送达、
+  不因记账失败重发造成用户重复收信。
+
+---
+
 ## v0.149.1 (2026-12-16)
 
 ### Added

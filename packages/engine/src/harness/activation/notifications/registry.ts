@@ -29,6 +29,8 @@ import {
   contentHash,
   validateEndpointDefinition,
   type EndpointRateLimit,
+  type EndpointReplyFrom,
+  type EndpointReplyPolicy,
   type NotificationEndpoint,
 } from './types.js';
 
@@ -153,6 +155,8 @@ export class EndpointRegistry {
     channel: string;
     target: string;
     rateLimit?: EndpointRateLimit;
+    replyPolicy?: EndpointReplyPolicy;
+    acceptReplyFrom?: EndpointReplyFrom;
     enabled?: boolean;
   }): EndpointFileRecord {
     if (!ENDPOINT_ID_RE.test(input.id)) {
@@ -169,6 +173,10 @@ export class EndpointRegistry {
       createdAt: now,
       updatedAt: now,
       ...(input.rateLimit === undefined ? {} : { rateLimit: input.rateLimit }),
+      // 回复策略字段必须随 raw 进 validate——这里丢字段会让 create 静默回落默认值、
+      // 并绕过 resume-origin 的 not_implemented 拒绝（review H2）
+      ...(input.replyPolicy === undefined ? {} : { replyPolicy: input.replyPolicy }),
+      ...(input.acceptReplyFrom === undefined ? {} : { acceptReplyFrom: input.acceptReplyFrom }),
     };
     const endpoint = validateEndpointDefinition(raw, input.id, now);
     const path = this.pathOf(input.id);

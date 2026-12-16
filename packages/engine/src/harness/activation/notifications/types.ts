@@ -18,6 +18,21 @@ export interface EndpointRateLimit {
 }
 
 /**
+ * 回复路由策略（arch/outbound-messaging.md §5，人配安全姿态）：
+ * - `inbox`（缺省）：回复只进收件箱，不进任何 session
+ * - `trigger`：回复作为入站激活事件驱动新一轮 run（新 session）
+ * - `resume-origin`：**v2 后置**——校验显式拒（not_implemented），不装懂
+ */
+export type EndpointReplyPolicy = 'inbox' | 'trigger';
+
+/**
+ * 回复者身份口径（arch/outbound-messaging.md §5）：
+ * - `target-only`（缺省）：只认目标本人的回复（群聊他人回复 → inbox 标非本人）
+ * - `anyone`：对话内任何人可答
+ */
+export type EndpointReplyFrom = 'target-only' | 'anyone';
+
+/**
  * 配对授权状态（arch/notification-endpoints.md §4）：
  * - `unpaired`：未发码（新建或改目标后的初始态）
  * - `pending`：已发码待回填（10 分钟过期；连错 5 次锁 15 分钟；重发即换码）
@@ -69,6 +84,13 @@ export interface NotificationEndpoint {
   rateLimit?: EndpointRateLimit;
   /** 发送限速窗口记账（EndpointService.recordSend 推进；按 epoch 小时/天 key 归零） */
   rateWindow?: EndpointRateWindow;
+  /**
+   * 回复路由策略（arch/outbound-messaging.md §5；缺省 inbox）。
+   * 字段先行（批 A 落存储+校验+投影），回复面消费随批 B（OP-MSG-1）。
+   */
+  replyPolicy: EndpointReplyPolicy;
+  /** 回复者身份口径（缺省 target-only；消费随批 B） */
+  acceptReplyFrom: EndpointReplyFrom;
   /** 启停开关（停用不进选择器） */
   enabled: boolean;
   /** 配对授权状态 */
@@ -215,6 +237,27 @@ export function validateEndpointDefinition(
     };
   }
   const pairing = validatePairing(raw.pairing ?? { state: 'unpaired' });
+  // 回复策略（arch/outbound-messaging.md §5）：缺省归一为显式值；
+  // 'resume-origin' v2 后置——显式拒（not_implemented），不装懂不静默回落
+  const rawReplyPolicy = raw.replyPolicy ?? 'inbox';
+  if (rawReplyPolicy === 'resume-origin') {
+    throw new EndpointValidationError(
+      'replyPolicy "resume-origin" is not_implemented: deferred to v2 (arch/outbound-messaging.md §5) — use inbox | trigger',
+    );
+  }
+  if (rawReplyPolicy !== 'inbox' && rawReplyPolicy !== 'trigger') {
+    throw new EndpointValidationError(
+      `replyPolicy must be inbox | trigger, got "${String(rawReplyPolicy)}"`,
+    );
+  }
+  const replyPolicy = rawReplyPolicy;
+  const rawAcceptReplyFrom = raw.acceptReplyFrom ?? 'target-only';
+  if (rawAcceptReplyFrom !== 'target-only' && rawAcceptReplyFrom !== 'anyone') {
+    throw new EndpointValidationError(
+      `acceptReplyFrom must be target-only | anyone, got "${String(rawAcceptReplyFrom)}"`,
+    );
+  }
+  const acceptReplyFrom = rawAcceptReplyFrom;
   // id 真源 = 文件名；文件里的 id 只作自描述，不一致即 fail-loud（绝不静默改写）
   if (raw.id !== undefined && raw.id !== id) {
     throw new EndpointValidationError(`id "${String(raw.id)}" does not match filename-derived id "${id}"`);
@@ -235,6 +278,8 @@ export function validateEndpointDefinition(
     channel,
     target,
     ...(rateLimit === undefined ? {} : { rateLimit }),
+    replyPolicy,
+    acceptReplyFrom,
     enabled,
     pairing,
     tenantId,

@@ -71,6 +71,8 @@ function endpointFixture(over: Partial<EndpointSummaryDto> = {}): EndpointSummar
     target: 'me@corp.com',
     enabled: true,
     rateLimit: null,
+    replyPolicy: 'inbox',
+    acceptReplyFrom: 'target-only',
     pairing: { state: 'paired', pairedAt: 1 },
     usage: { hourCount: 0, dayCount: 0 },
     hash: 'h1',

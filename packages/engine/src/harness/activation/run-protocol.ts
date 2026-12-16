@@ -112,6 +112,12 @@ export type RunControlOp =
       callId: string;
       outcome: { ok: true; result: unknown } | { ok: false; error: RunWireError };
     }
+  /** send_message 工具结果回传（答复 RunHostNotify.message_tool_call；执行器在 gateway 发送链） */
+  | {
+      type: 'messageToolResult';
+      callId: string;
+      outcome: { ok: true; result: unknown } | { ok: false; error: RunWireError };
+    }
   /** ask_user 作答回传（答复 RunHostNotify.ask_user_request；失败拒接让工具 fail-loud） */
   | {
       type: 'askUserReply';
@@ -286,6 +292,19 @@ export type RunHostNotify =
       sessionId: string;
       agentId: string;
       action: 'list' | 'get' | 'create' | 'update' | 'run_now' | 'list_runs';
+      args: Record<string, unknown>;
+    }
+  /**
+   * `send_message` 工具调用（arch/outbound-messaging.md §1）：gateway 侧
+   * sendViaEndpoint 单源发送链执行（端点护栏+出站记录），结果走 control
+   * 'messageToolResult'。与 job_tool_call 同构（执行方是宿主服务）。
+   */
+  | {
+      type: 'message_tool_call';
+      callId: string;
+      sessionId: string;
+      agentId: string;
+      action: 'send';
       args: Record<string, unknown>;
     }
   /** out-of-run 会话事件（compact 进度、ClientToolHost 会话事件等；gateway 转 WS/store） */

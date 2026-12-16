@@ -104,6 +104,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     channel: '',
     target: '',
     rateLimit: undefined,
+    replyPolicy: 'inbox',
+    acceptReplyFrom: 'target-only',
   });
   // ── 端点 target 选择器数据源：渠道最近入站会话（无 SPI/无数据 → 回落手动填写；
   // 查询失败与「无数据」必须可区分——显示失败提示，不冒充空列表）（review F3）──
@@ -802,6 +804,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                             channel: selected.name,
                             target: '',
                             rateLimit: undefined,
+                            replyPolicy: 'inbox',
+                            acceptReplyFrom: 'target-only',
                           });
                           setEndpointModal({ mode: 'create', channel: selected.name });
                         }}
@@ -879,6 +883,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                                 channel: ep.channel,
                                 target: ep.target,
                                 rateLimit: ep.rateLimit ?? undefined,
+                                replyPolicy: ep.replyPolicy,
+                                acceptReplyFrom: ep.acceptReplyFrom,
                               });
                               setEndpointModal({ mode: 'edit', endpoint: ep });
                             }}
@@ -1504,6 +1510,37 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                       }
                     />
                   </label>
+                  <label>
+                    {t('integrations.form.replyPolicy')}
+                    <select
+                      value={draft.replyPolicy ?? 'inbox'}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          replyPolicy: e.target.value === 'trigger' ? 'trigger' : 'inbox',
+                        })
+                      }
+                    >
+                      <option value="inbox">{t('integrations.form.replyPolicyInbox')}</option>
+                      <option value="trigger">{t('integrations.form.replyPolicyTrigger')}</option>
+                    </select>
+                  </label>
+                  <label>
+                    {t('integrations.form.acceptReplyFrom')}
+                    <select
+                      value={draft.acceptReplyFrom ?? 'target-only'}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          acceptReplyFrom: e.target.value === 'anyone' ? 'anyone' : 'target-only',
+                        })
+                      }
+                    >
+                      <option value="target-only">{t('integrations.form.acceptReplyFromTarget')}</option>
+                      <option value="anyone">{t('integrations.form.acceptReplyFromAnyone')}</option>
+                    </select>
+                  </label>
+                  <p className="integration-item-sub">{t('integrations.form.replyPolicyHint')}</p>
                 </>
               )}
               {endpointModal.mode === 'edit' &&

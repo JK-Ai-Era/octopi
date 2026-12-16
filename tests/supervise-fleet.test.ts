@@ -238,6 +238,24 @@ describe('FleetRunBackend routing', () => {
     } as unknown as RunControlOp);
     expect(jobDelivered.ok).toBe(true);
     expect(b.controls.at(-1)).toMatchObject({ type: 'jobToolResult', callId: 'jc1' });
+
+    // messageToolResult 同类（send_message 跨通道配对，review H1）：与 2026-12-11 事故
+    // 同形态——replyKey 分支漏配即 unrouteable，run 侧 send_message 工具永久 pending
+    const msgOrphan = await fleet.control({
+      type: 'messageToolResult',
+      callId: 'mc9',
+      outcome: { ok: true, result: 1 },
+    } as unknown as RunControlOp);
+    expect(msgOrphan.ok).toBe(false);
+
+    fleet.setReplyRoute('messageTool:mc1', 'run-a');
+    const msgDelivered = await fleet.control({
+      type: 'messageToolResult',
+      callId: 'mc1',
+      outcome: { ok: true, result: 1 },
+    } as unknown as RunControlOp);
+    expect(msgDelivered.ok).toBe(true);
+    expect(a.controls.at(-1)).toMatchObject({ type: 'messageToolResult', callId: 'mc1' });
   });
 
   it('aggregates health (sum inFlight, max mounted, dedupe pulses, list unreachable)', async () => {

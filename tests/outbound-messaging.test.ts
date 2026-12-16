@@ -1,0 +1,244 @@
+/**
+ * 出站消息面（arch/outbound-messaging.md，批 A 发送面）：
+ * ① 端点 replyPolicy/acceptReplyFrom 校验归一（resume-origin 显式拒）；
+ * ② OutboundLog 出站记录（messageRef 锚点 + 发送历史，损坏行 fail-loud）；
+ * ③ send_message 执行器（executeMessageToolAction 入参闸 + 结果形状）。
+ */
+
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EndpointRegistry } from '@octopi-agent/engine/harness/activation/notifications/registry.js';
+import { EndpointService } from '@octopi-agent/engine/harness/activation/notifications/service.js';
+import {
+  EndpointValidationError,
+  validateEndpointDefinition,
+} from '@octopi-agent/engine/harness/activation/notifications/types.js';
+import { OutboundLog } from '@octopi-agent/engine/harness/activation/notifications/outbound-log.js';
+import {
+  createMessageToolDefinitions,
+  executeMessageToolAction,
+} from '@octopi-agent/engine/harness/activation/notifications/tools.js';
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'octopi-outbound-msg-'));
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const BASE_RAW = { name: '日报→我', channel: 'email-work', target: 'me@corp.com' };
+
+describe('端点 replyPolicy/acceptReplyFrom 校验归一', () => {
+  it('缺省归一为显式 inbox / target-only（手改文件读回不漂移）', () => {
+    const ep = validateEndpointDefinition({ ...BASE_RAW }, 'endpoint-a', 1);
+    expect(ep.replyPolicy).toBe('inbox');
+    expect(ep.acceptReplyFrom).toBe('target-only');
+  });
+
+  it('显式 trigger / anyone 保留', () => {
+    const ep = validateEndpointDefinition(
+      { ...BASE_RAW, replyPolicy: 'trigger', acceptReplyFrom: 'anyone' },
+      'endpoint-a',
+      1,
+    );
+    expect(ep.replyPolicy).toBe('trigger');
+    expect(ep.acceptReplyFrom).toBe('anyone');
+  });
+
+  it('resume-origin 显式拒（not_implemented v2 后置，不静默回落）', () => {
+    expect(() =>
+      validateEndpointDefinition({ ...BASE_RAW, replyPolicy: 'resume-origin' }, 'endpoint-a', 1),
+    ).toThrow(EndpointValidationError);
+    expect(() =>
+      validateEndpointDefinition({ ...BASE_RAW, replyPolicy: 'resume-origin' }, 'endpoint-a', 1),
+    ).toThrow(/not_implemented/);
+  });
+
+  it('非法值拒（fail-loud）', () => {
+    expect(() =>
+      validateEndpointDefinition({ ...BASE_RAW, replyPolicy: 'fax' }, 'endpoint-a', 1),
+    ).toThrow(/replyPolicy must be/);
+    expect(() =>
+      validateEndpointDefinition({ ...BASE_RAW, acceptReplyFrom: 'friends' }, 'endpoint-a', 1),
+    ).toThrow(/acceptReplyFrom must be/);
+  });
+});
+
+describe('EndpointService.update 白名单含 replyPolicy/acceptReplyFrom', () => {
+  it('可经更新面改写并落盘回环；未知键仍 fail-loud 拒', () => {
+    const registry = new EndpointRegistry(join(dir, 'notifications'));
+    const created = registry.create({ id: 'endpoint-a', name: 'A', channel: 'feishu', target: 'oc_1' });
+    registry.update('endpoint-a', (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }), created.hash);
+    const service = new EndpointService(registry, async () => undefined);
+    const updated = service.update('endpoint-a', { replyPolicy: 'trigger', acceptReplyFrom: 'anyone' });
+    expect(updated.endpoint.replyPolicy).toBe('trigger');
+    expect(updated.endpoint.acceptReplyFrom).toBe('anyone');
+    expect(() => service.update('endpoint-a', { pairing: { state: 'paired' } } as never)).toThrow(
+      /not updatable/,
+    );
+  });
+});
+
+describe('OutboundLog 出站记录', () => {
+  it('append 生成 ref/sentAt，list 新→旧读回', () => {
+    const log = new OutboundLog(join(dir, 'outbound.jsonl'));
+    const a = log.append({
+      endpointId: 'endpoint-a',
+      kind: 'tool',
+      channel: 'feishu',
+      conversationId: 'oc_1',
+      content: '第一条',
+      status: 'sent',
+    });
+    const b = log.append({
+      endpointId: 'endpoint-b',
+      kind: 'job-notify',
+      channel: 'email',
+      conversationId: 'me@corp.com',
+      content: '第二条',
+      status: 'failed',
+      error: 'boom',
+    });
+    expect(a.ref).toMatch(/^msg-/);
+    expect(a.sentAt).toBeGreaterThan(0);
+    const { entries, errors } = log.list();
+    expect(errors).toEqual([]);
+    expect(entries.map((e) => e.ref)).toEqual([b.ref, a.ref]);
+    expect(entries[0]?.error).toBe('boom');
+  });
+
+  it('list 过滤（endpointId/ref/kind）；损坏行进 errors 不静默吞', () => {
+    const log = new OutboundLog(join(dir, 'outbound.jsonl'));
+    log.append({
+      endpointId: 'endpoint-a',
+      kind: 'tool',
+      channel: 'feishu',
+      conversationId: 'oc_1',
+      content: 'x',
+      status: 'sent',
+    });
+    const kept = log.append({
+      endpointId: 'endpoint-b',
+      kind: 'test',
+      channel: 'email',
+      conversationId: 'me@corp.com',
+      content: 'y',
+      status: 'sent',
+    });
+    expect(log.list({ endpointId: 'endpoint-b' }).entries).toHaveLength(1);
+    expect(log.list({ ref: kept.ref }).entries).toHaveLength(1);
+    expect(log.list({ kind: 'tool' }).entries).toHaveLength(1);
+    appendFileSync(join(dir, 'outbound.jsonl'), '{broken json\n');
+    const after = log.list();
+    expect(after.entries).toHaveLength(2);
+    expect(after.errors).toHaveLength(1);
+  });
+});
+
+describe('executeMessageToolAction（send_message 执行器）', () => {
+  const actor = { agentId: 'default', sessionId: 'sess-1' };
+
+  it('成功：返回 { messageRef, delivered }，deps 收到 trim 后入参+归属', async () => {
+    const send = vi.fn(async (endpointId: string, content: string, opts: { sentBySessionId?: string }) => {
+      expect(endpointId).toBe('endpoint-a');
+      expect(content).toBe('你好');
+      expect(opts.sentBySessionId).toBe('sess-1');
+      return { ref: 'msg-123' };
+    });
+    const result = (await executeMessageToolAction(
+      'send',
+      { endpoint: '  endpoint-a  ', content: '你好' },
+      actor,
+      { send },
+    )) as { messageRef: string; delivered: boolean };
+    expect(result).toEqual({ messageRef: 'msg-123', delivered: true });
+  });
+
+  it('入参闸：缺 endpoint/content 或空串 fail-loud', async () => {
+    const send = vi.fn(async () => ({ ref: 'x' }));
+    await expect(executeMessageToolAction('send', { content: 'hi' }, actor, { send })).rejects.toThrow(
+      /endpoint is required/,
+    );
+    await expect(
+      executeMessageToolAction('send', { endpoint: ' ', content: 'hi' }, actor, { send }),
+    ).rejects.toThrow(/endpoint is required/);
+    await expect(
+      executeMessageToolAction('send', { endpoint: 'endpoint-a', content: '' }, actor, { send }),
+    ).rejects.toThrow(/content is required/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('空 sessionId fail-loud（messageRef 归属不可静默丢，review L4）', async () => {
+    const send = vi.fn(async () => ({ ref: 'x' }));
+    await expect(
+      executeMessageToolAction(
+        'send',
+        { endpoint: 'endpoint-a', content: 'hi' },
+        { agentId: 'a', sessionId: '' },
+        { send },
+      ),
+    ).rejects.toThrow(/missing sessionId/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('非法 action 拒；发送链错误原样上抛（不吞不假成功）', async () => {
+    await expect(
+      executeMessageToolAction('delete' as never, {}, actor, { send: async () => ({ ref: 'x' }) }),
+    ).rejects.toThrow(/message_tool_invalid_action/);
+    await expect(
+      executeMessageToolAction('send', { endpoint: 'endpoint-a', content: 'hi' }, actor, {
+        send: async () => {
+          throw new Error('endpoint_unpaired: x');
+        },
+      }),
+    ).rejects.toThrow(/endpoint_unpaired/);
+  });
+
+  it('createMessageToolDefinitions：send_message 单工具，handler 经 bridge', async () => {
+    const call = vi.fn(async () => ({ messageRef: 'm1', delivered: true }));
+    const tools = createMessageToolDefinitions({ call });
+    expect(tools).toHaveLength(1);
+    const tool = tools[0]!;
+    expect(tool.definition.name).toBe('send_message');
+    expect(tool.definition.parameters.endpoint?.required).toBe(true);
+    expect(tool.definition.parameters.content?.required).toBe(true);
+    const result = await tool.handler({ endpoint: 'endpoint-a', content: 'hi' }, {} as never);
+    expect(result).toEqual({ messageRef: 'm1', delivered: true });
+    expect(call).toHaveBeenCalledWith('send', { endpoint: 'endpoint-a', content: 'hi' }, expect.anything());
+  });
+});
+
+describe('registry.create 穿透新字段（review H2 钉）', () => {
+  it('create 带 replyPolicy/acceptReplyFrom 落盘读回保留；resume-origin 在 create 面同样被拒', () => {
+    const registry = new EndpointRegistry(join(dir, 'notifications-create'));
+    const created = registry.create({
+      id: 'endpoint-a',
+      name: 'A',
+      channel: 'feishu',
+      target: 'oc_1',
+      replyPolicy: 'trigger',
+      acceptReplyFrom: 'anyone',
+    });
+    expect(created.endpoint.replyPolicy).toBe('trigger');
+    expect(created.endpoint.acceptReplyFrom).toBe('anyone');
+    // 落盘面读回同样保留——create raw 未丢字段（曾静默回落默认值，review H2）
+    expect(registry.read('endpoint-a')?.endpoint.replyPolicy).toBe('trigger');
+    expect(registry.read('endpoint-a')?.endpoint.acceptReplyFrom).toBe('anyone');
+    // resume-origin：create 面必须走 not_implemented 拒绝，绝不静默回落 inbox
+    expect(() =>
+      registry.create({
+        id: 'endpoint-b',
+        name: 'B',
+        channel: 'feishu',
+        target: 'oc_2',
+        replyPolicy: 'resume-origin' as never,
+      }),
+    ).toThrow(/not_implemented/);
+    expect(registry.read('endpoint-b')).toBeNull();
+  });
+});

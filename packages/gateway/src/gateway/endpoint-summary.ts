@@ -26,6 +26,10 @@ interface EndpointRecordInput {
   enabled: boolean;
   rateLimit?: { perHour?: number; perDay?: number };
   rateWindow?: { hourKey: number; hourCount: number; dayKey: number; dayCount: number };
+  /** 回复路由策略（arch/outbound-messaging.md §5；registry 校验归一后必带） */
+  replyPolicy: 'inbox' | 'trigger';
+  /** 回复者身份口径（同上归一必带） */
+  acceptReplyFrom: 'target-only' | 'anyone';
   pairing:
     | { state: 'unpaired' }
     | { state: 'pending'; expiresAt: number; lockedUntil?: number }
@@ -44,6 +48,10 @@ export interface EndpointSummary {
   target: string;
   enabled: boolean;
   rateLimit: { perHour?: number; perDay?: number } | null;
+  /** 回复路由策略（arch/outbound-messaging.md §5；缺省 inbox 由 registry 归一） */
+  replyPolicy: 'inbox' | 'trigger';
+  /** 回复者身份口径（缺省 target-only） */
+  acceptReplyFrom: 'target-only' | 'anyone';
   pairing: {
     state: 'unpaired' | 'pending' | 'paired';
     /** pending 码过期时间 */
@@ -83,6 +91,8 @@ export function projectEndpointSummary(
     target: opts?.redactTarget ? '' : e.target,
     enabled: e.enabled,
     rateLimit: e.rateLimit ?? null,
+    replyPolicy: e.replyPolicy,
+    acceptReplyFrom: e.acceptReplyFrom,
     pairing: {
       state: e.pairing.state,
       ...(e.pairing.state === 'pending' ? { expiresAt: e.pairing.expiresAt } : {}),

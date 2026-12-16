@@ -29,6 +29,8 @@ export interface GlobalToolSetContext {
   askUser: AskUserCallback | undefined;
   /** `job_*` 工具桥（arch/jobs.md §3.6；daemon: 进程内 JobService；run 节点: 跨通道配对；缺省不注册） */
   jobs?: import('../../harness/activation/jobs/tools.js').JobToolBridge | undefined;
+  /** `send_message` 工具桥（arch/outbound-messaging.md；daemon: 进程内发送链；run 节点: 跨通道配对；缺省不注册） */
+  messaging?: import('../../harness/activation/notifications/tools.js').MessageToolBridge | undefined;
   /** OCTOPI_HOME（凭证库位置） */
   octopiHome: string;
   /** octopi.json summary 块（形状透传；内部按原装配收窄） */
@@ -227,6 +229,13 @@ export async function assembleGlobalTools(ctx: GlobalToolSetContext): Promise<Re
   if (ctx.jobs) {
     const { createJobToolDefinitions } = await import('../../harness/activation/jobs/tools.js');
     all.push(...createJobToolDefinitions(ctx.jobs));
+  }
+  // send_message 工具面（arch/outbound-messaging.md §1）：有桥才注册（宿主未挂发送链时不注册）
+  if (ctx.messaging) {
+    const { createMessageToolDefinitions } = await import(
+      '../../harness/activation/notifications/tools.js'
+    );
+    all.push(...createMessageToolDefinitions(ctx.messaging));
   }
   return all;
 }

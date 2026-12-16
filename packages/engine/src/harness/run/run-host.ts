@@ -235,6 +235,11 @@ export class RunHost implements RunBackend {
     string,
     (outcome: { ok: true; result: unknown } | { ok: false; error: { message: string; name?: string } }) => void
   >();
+  /** `send_message` 工具跨通道配对（arch/outbound-messaging.md）：notify 'message_tool_call' → control 'messageToolResult' */
+  private readonly pendingMessageCalls = new Map<
+    string,
+    (outcome: { ok: true; result: unknown } | { ok: false; error: { message: string; name?: string } }) => void
+  >();
   private visibilitySnapshot: ClientToolVisibilitySnapshot = {
     installed: [],
     live: [],
@@ -494,6 +499,15 @@ export class RunHost implements RunBackend {
             return { ok: false, error: { message: `run_host: unknown jobTool callId "${op.callId}"` } };
           }
           this.pendingJobCalls.delete(op.callId);
+          resolve(op.outcome);
+          return { ok: true };
+        }
+        case 'messageToolResult': {
+          const resolve = this.pendingMessageCalls.get(op.callId);
+          if (!resolve) {
+            return { ok: false, error: { message: `run_host: unknown messageTool callId "${op.callId}"` } };
+          }
+          this.pendingMessageCalls.delete(op.callId);
           resolve(op.outcome);
           return { ok: true };
         }
@@ -1131,6 +1145,62 @@ export class RunHost implements RunBackend {
       try {
         this.notify({
           type: 'job_tool_call',
+          callId,
+          sessionId: context.sessionId,
+          agentId: context.agentId,
+          action,
+          args,
+        });
+      } catch (err) {
+        if (settled) return;
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  /**
+   * `send_message` 工具桥（arch/outbound-messaging.md §1）：请求经
+   * notify('message_tool_call') 出港，gateway 侧 sendViaEndpoint 发送链执行，
+   * 结果由 control 'messageToolResult' 解配对。与 callJobTool 同构。
+   *
+   * @param action - 动作词位
+   * @param args - 工具入参
+   * @param context - 发起调用的会话身份（sessionId 进 messageRef 归属）
+   * @returns 执行结果
+   */
+  callMessageTool(
+    action: 'send',
+    args: Record<string, unknown>,
+    context: { sessionId: string; agentId: string; abortSignal?: AbortSignal },
+  ): Promise<unknown> {
+    const callId = `msgcall_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = (): void => {
+        settled = true;
+        this.pendingMessageCalls.delete(callId);
+        context.abortSignal?.removeEventListener('abort', onAbort);
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        cleanup();
+        reject(new Error('message tool call aborted'));
+      };
+      if (context.abortSignal?.aborted) {
+        onAbort();
+        return;
+      }
+      context.abortSignal?.addEventListener('abort', onAbort, { once: true });
+      this.pendingMessageCalls.set(callId, (outcome) => {
+        if (settled) return;
+        cleanup();
+        if (outcome.ok) resolve(outcome.result);
+        else reject(new Error(outcome.error.message));
+      });
+      try {
+        this.notify({
+          type: 'message_tool_call',
           callId,
           sessionId: context.sessionId,
           agentId: context.agentId,

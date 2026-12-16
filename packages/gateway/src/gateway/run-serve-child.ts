@@ -445,6 +445,10 @@ async function main(): Promise<void> {
     jobs: {
       call: (action, args, context) => host.callJobTool(action, args, context),
     },
+    // send_message 工具面（arch/outbound-messaging.md §1）：跨通道配对回 gateway 发送链
+    messaging: {
+      call: (action, args, context) => host.callMessageTool(action, args, context),
+    },
   });
 
   const assembly: RunAssembly = new RunAssembly({

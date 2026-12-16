@@ -289,9 +289,11 @@ export class FleetRunBackend {
           ? `clientTool:${op.callId}`
           : op.type === 'jobToolResult'
             ? `jobTool:${op.callId}`
-            : op.type === 'askUserReply'
-              ? `askUser:${op.askId}`
-              : undefined;
+            : op.type === 'messageToolResult'
+              ? `messageTool:${op.callId}`
+              : op.type === 'askUserReply'
+                ? `askUser:${op.askId}`
+                : undefined;
     if (replyKey) {
       const owner = this.replyRoute.get(replyKey);
       if (!owner) {

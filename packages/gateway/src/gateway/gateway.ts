@@ -643,6 +643,7 @@ export class Gateway {
   private endpointRegistry?: import('@octopi-agent/engine/harness/activation/notifications/registry.js').EndpointRegistry;
   /** 通知端点服务（配对码发信 + 发送限速；arch/notification-endpoints.md §3.1/§3） */
   private endpointService?: import('@octopi-agent/engine/harness/activation/notifications/service.js').EndpointService;
+  private outboundLog?: import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLog;
   /** 租户与定义面（arch/multi-tenancy.md，Q12）：registry.db 进程内单例 */
   private registry?: import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService;
   /** registry 托管 agent 运行时桥（T2）：家当物化 + 定义换装；宿主注入（daemon，start 前） */
@@ -1392,6 +1393,12 @@ export class Gateway {
         './notification-audit.js'
       );
       const notificationAuditPathResolved = notificationAuditPath(getOctopiHome());
+      // 出站消息记录（arch/outbound-messaging.md §1）：messageRef 锚点 + 发送历史。
+      // 与端点注册表同址（notifications/），配对码消息绝不进本记录（红线见 outbound-log.ts）。
+      const { OutboundLog } = await import(
+        '@octopi-agent/engine/harness/activation/notifications/outbound-log.js'
+      );
+      this.outboundLog = new OutboundLog(join(getOctopiHome(), 'notifications', 'outbound.jsonl'));
       // 渠道实例分类器（端点指向护栏）：单源工厂 createChannelKindResolver（store 读取
       // + isBuiltinChannel 判据）——builtin 控制台渠道（http 接入面）不是外发渠道，
       // 不挂通知端点；声明不可读 fail-closed 转域错误。
@@ -5052,6 +5059,10 @@ export class Gateway {
     channel: string;
     target: string;
     rateLimit?: { perHour?: number; perDay?: number };
+    /** 回复路由策略（arch/outbound-messaging.md §5；缺省 inbox） */
+    replyPolicy?: 'inbox' | 'trigger';
+    /** 回复者身份口径（缺省 target-only） */
+    acceptReplyFrom?: 'target-only' | 'anyone';
     enabled?: boolean;
   }): EndpointSummary {
     // 必填校验 fail-loud（review #8）：不把 TypeError 当 400 文案
@@ -5149,19 +5160,17 @@ export class Gateway {
     if (!record) {
       throw new Error(`Endpoint not found: ${id}`);
     }
-    // 测试发送同受限速闸约束并记账（review #13）：护栏不因"人工按下"漏账
-    this.requireEndpointService().checkSendAllowed(id);
-    const adapter = this.channels.get(record.endpoint.channel);
-    if (!adapter) {
-      throw new Error(`channel_not_found: ${record.endpoint.channel}`);
-    }
-    await adapter.send({
-      channel: record.endpoint.channel,
-      conversationId: record.endpoint.target,
-      content: `[octopi] 测试消息：端点「${record.endpoint.name}」发送链路正常`,
-      metadata: { subject: '[octopi] 通知端点测试' },
-    });
-    this.requireEndpointService().recordSend(id);
+    // 测试发送同走单源发送链（限速闸+记账+出站记录）；allowUnpaired：配对前后均可用
+    // ——配对码本身就是一次送达证明（arch/notification-endpoints.md §3.2）
+    await this.sendViaEndpoint(
+      id,
+      `[octopi] 测试消息：端点「${record.endpoint.name}」发送链路正常`,
+      {
+        kind: 'test',
+        allowUnpaired: true,
+        metadata: { subject: '[octopi] 通知端点测试' },
+      },
+    );
     return { sent: true, channel: record.endpoint.channel, target: record.endpoint.target };
   }
 
@@ -5274,6 +5283,117 @@ export class Gateway {
     }
   }
 
+  /** OutboundLog 访问器（未挂载 fail-loud，不装空日志） */
+  private requireOutboundLog(): NonNullable<
+    import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLog
+  > {
+    if (!this.outboundLog) {
+      throw new Error('outbound_log_unavailable: OutboundLog is not initialized');
+    }
+    return this.outboundLog;
+  }
+
+  /**
+   * 单源发送链（arch/outbound-messaging.md §1）：端点护栏（enabled + 配对 + 限速）→
+   * adapter.send → 限速记账 → 出站记录（messageRef）。jobs 通知 / send_message 工具 /
+   * 测试发送共用本链——发送真相源只有一条。
+   *
+   * 配对语义：配对 = 发送授权（arch/notification-endpoints.md §3.1）。`allowUnpaired`
+   * 仅测试发送用（配对码本身就是一次送达证明，§3.2）。
+   *
+   * @param endpointId - 端点 id
+   * @param content - 发送内容
+   * @param opts - 发起来源与归属
+   * @returns 出站记录（`ref` 即工具返回的 messageRef）
+   * @throws Error 端点不可发（不存在/停用/未配对/超限）或发送失败（失败已留痕 status=failed）
+   */
+  private async sendViaEndpoint(
+    endpointId: string,
+    content: string,
+    opts: {
+      kind: import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundKind;
+      sentBySessionId?: string;
+      sentByTaskId?: string;
+      allowUnpaired?: boolean;
+      /** adapter 元数据（如 email subject）；不进出站记录 */
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<
+    import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLogEntry
+  > {
+    const record = this.requireEndpointRegistry().read(endpointId);
+    if (!record) {
+      throw new Error(`endpoint_not_found: ${endpointId}`);
+    }
+    const ep = record.endpoint;
+    if (!ep.enabled) {
+      throw new Error(`endpoint_disabled: "${endpointId}" is disabled`);
+    }
+    if (!opts.allowUnpaired && ep.pairing.state !== 'paired') {
+      throw new Error(
+        `endpoint_unpaired: "${endpointId}" is not paired (pairing is the send authorization)`,
+      );
+    }
+    this.requireEndpointService().checkSendAllowed(endpointId);
+    const adapter = this.channels.get(ep.channel);
+    if (!adapter) {
+      throw new Error(`channel_not_found: ${ep.channel}`);
+    }
+    const base = {
+      endpointId,
+      kind: opts.kind,
+      channel: ep.channel,
+      conversationId: ep.target,
+      content,
+      ...(opts.sentBySessionId === undefined ? {} : { sentBySessionId: opts.sentBySessionId }),
+      ...(opts.sentByTaskId === undefined ? {} : { sentByTaskId: opts.sentByTaskId }),
+    } as const;
+    // 对外错误脱敏（review L7）：SMTP/IM 错误常回显收件地址/正文片段——错误文本进
+    // 出站记录与模型上下文前，一律把 target 换成占位
+    const redact = (text: string): string => text.split(ep.target).join('[target]');
+    try {
+      await adapter.send({
+        channel: ep.channel,
+        conversationId: ep.target,
+        content,
+        ...(opts.metadata === undefined ? {} : { metadata: opts.metadata }),
+      });
+    } catch (err) {
+      // 仅 adapter 发送失败走此路：留痕（脱敏）后上抛，调用方决定重试/记账。
+      // 留痕再失败只告警不覆盖主错误——发送失败才是真相，不得被记账失败顶替
+      const message = redact(err instanceof Error ? err.message : String(err));
+      try {
+        this.requireOutboundLog().append({ ...base, status: 'failed', error: message });
+      } catch (logErr) {
+        console.warn(
+          '[Gateway] outbound log append failed (send failure stands):',
+          logErr instanceof Error ? logErr.message : logErr,
+        );
+      }
+      const redacted = new Error(message);
+      if (err instanceof Error && err.name) redacted.name = err.name;
+      throw redacted;
+    }
+    // 已送达（发送事实成立）：记账失败各自 fail-loud 且语义分明，绝不回写
+    // status:'failed' 掩盖送达、绝不让重试造成用户重复收信（review M1）
+    let entry: import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLogEntry;
+    try {
+      entry = this.requireOutboundLog().append({ ...base, status: 'sent' });
+    } catch (err) {
+      throw new Error(
+        `outbound_log_append_failed (message WAS delivered): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    try {
+      this.requireEndpointService().recordSend(endpointId);
+    } catch (err) {
+      throw new Error(
+        `rate_record_failed (message WAS delivered): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return entry;
+  }
+
   /**
    * IM 结果通知（arch/jobs.md §4）：brief / full 模板；发送失败重试一次，仍失败
    * 返回错误串由调用方记 `notifyError`——通知失败不连坐 Run（拍板）。
@@ -5335,24 +5455,39 @@ export class Gateway {
           continue;
         }
       }
-      const sendOnce = async (): Promise<void> => {
-        const adapter = this.channels.get(channel);
-        if (!adapter) {
-          throw new Error(`channel_not_found: ${channel}`);
-        }
-        await adapter.send({ channel, conversationId: target, content });
-      };
-      const recordSend = (): void => {
-        if (endpointId && this.endpointService) this.endpointService.recordSend(endpointId);
-      };
+      // 单源发送链（arch/outbound-messaging.md §1）：端点路由走 sendViaEndpoint
+      // （护栏+出站记录）；legacy {channel,target} 只读兼容无端点实体，直发 adapter
+      // （过渡语义，启动告警已提示迁移 notify.instance）。
+      const sendOnce = endpointId
+        ? async (): Promise<void> => {
+            await this.sendViaEndpoint(endpointId, content, {
+              kind: 'job-notify',
+              sentByTaskId: job.id,
+            });
+          }
+        : async (): Promise<void> => {
+            const adapter = this.channels.get(channel);
+            if (!adapter) {
+              throw new Error(`channel_not_found: ${channel}`);
+            }
+            await adapter.send({ channel, conversationId: target, content });
+          };
       try {
         await sendOnce();
-        recordSend();
       } catch (err) {
         const first = err instanceof Error ? err.message : String(err);
+        // 护栏类错误（端点不可发/限速/渠道缺失）重试不改变结果——直接记失败项，
+        // 不浪费重试（限速闸语义仍在重试环外）；其余按发送失败重试一次（review L8）
+        if (
+          /^(endpoint_not_found|endpoint_disabled|endpoint_unpaired|endpoint_rate_limited|channel_not_found):/.test(
+            first,
+          )
+        ) {
+          failures.push(`${label}: ${first}`);
+          continue;
+        }
         try {
           await sendOnce();
-          recordSend();
         } catch (err2) {
           const second = err2 instanceof Error ? err2.message : String(err2);
           failures.push(`${label}: ${first} (retry: ${second})`);
@@ -5398,6 +5533,19 @@ export class Gateway {
   /** 标记全部已读 */
   markAllNotificationsRead(): void {
     this.requireJobService().markAllNotificationsRead();
+  }
+
+  /** send_message 工具执行器依赖（arch/outbound-messaging.md §1）：桥到 sendViaEndpoint 单源发送链 */
+  private messageToolDeps(): import(
+    '@octopi-agent/engine/harness/activation/notifications/tools.js'
+  ).MessageToolDeps {
+    return {
+      send: async (endpointId, content, opts) =>
+        this.sendViaEndpoint(endpointId, content, {
+          kind: 'tool',
+          ...(opts.sentBySessionId === undefined ? {} : { sentBySessionId: opts.sentBySessionId }),
+        }),
+    };
   }
 
   /** job_* 工具执行器依赖（arch/jobs.md §3.6）：桥到 JobService 唯一写者 */
@@ -8480,6 +8628,8 @@ export class Gateway {
       this.fleet.setReplyRoute(`clientTool:${n.callId}`, instanceId);
     } else if (n.type === 'job_tool_call') {
       this.fleet.setReplyRoute(`jobTool:${n.callId}`, instanceId);
+    } else if (n.type === 'message_tool_call') {
+      this.fleet.setReplyRoute(`messageTool:${n.callId}`, instanceId);
     } else if (n.type === 'ask_user_request') {
       this.fleet.setReplyRoute(`askUser:${n.askId}`, instanceId);
     }
@@ -8699,6 +8849,52 @@ export class Gateway {
             .catch((err: unknown) => {
               console.warn(
                 '[Gateway] jobToolResult reply failed:',
+                err instanceof Error ? err.message : err,
+              );
+            });
+        })();
+        return;
+      }
+      case 'message_tool_call': {
+        // send_message 工具执行（arch/outbound-messaging.md §1）：sendViaEndpoint
+        // 单源发送链（端点护栏+出站记录）；结果经 control 'messageToolResult' 解配对。
+        void (async () => {
+          let outcome:
+            | { ok: true; result: unknown }
+            | { ok: false; error: { message: string; name?: string } };
+          try {
+            const { executeMessageToolAction } = await import(
+              '@octopi-agent/engine/harness/activation/notifications/tools.js'
+            );
+            const result = await executeMessageToolAction(
+              n.action,
+              n.args,
+              { agentId: n.agentId, sessionId: n.sessionId },
+              this.messageToolDeps(),
+            );
+            outcome = { ok: true, result };
+          } catch (err) {
+            outcome = {
+              ok: false,
+              error: {
+                message: err instanceof Error ? err.message : String(err),
+                ...(err instanceof Error && err.name ? { name: err.name } : {}),
+              },
+            };
+          }
+          await this.getRunBackend()
+            .control({ type: 'messageToolResult', callId: n.callId, outcome })
+            .then((res: { ok: boolean; error?: { message: string } }) => {
+              // ok:false = 回执没送到源实例——run 侧工具将永久 pending。不静默吞。
+              if (!res.ok) {
+                console.error(
+                  `[Gateway] messageToolResult reply not delivered (callId ${n.callId}): ${res.error?.message ?? 'unknown'}`,
+                );
+              }
+            })
+            .catch((err: unknown) => {
+              console.warn(
+                '[Gateway] messageToolResult reply failed:',
                 err instanceof Error ? err.message : err,
               );
             });
