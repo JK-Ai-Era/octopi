@@ -82,8 +82,6 @@ export const zh = {
   'jobs.form.promptHint': '每次执行作为一个新回合注入；无人值守，Agent 不能向你提问。',
   'jobs.form.notify': '结果通知',
   'jobs.form.notifyChannel': '通知端点（可多选）',
-  'jobs.form.notifyLegacyHint':
-    '此任务是旧渠道配置（{channel} → {target}）：勾选上方端点即替换旧配置；不勾选则保持原样。建议改用已授权端点。',
   'jobs.form.notifyEmpty': '暂无通知端点——去「集成」页添加端点并完成发送授权后即可勾选。',
   'jobs.form.notifyTemplate': '消息模板',
   'jobs.form.brief': '任务简报',
@@ -198,8 +196,6 @@ export const en: Record<keyof typeof zh, string> = {
     'Injected as a fresh turn on each fire; unattended — the agent cannot ask you questions.',
   'jobs.form.notify': 'Result notification',
   'jobs.form.notifyChannel': 'Notification endpoints (multi-select)',
-  'jobs.form.notifyLegacyHint':
-    'This job uses the legacy channel config ({channel} → {target}): tick endpoints above to replace it; leave untouched to keep it as-is. Prefer authorized endpoints.',
   'jobs.form.notifyEmpty':
     'No notification endpoints yet — add one and finish authorization on the Integrations page to enable selection here.',
   'jobs.form.notifyTemplate': 'Template',

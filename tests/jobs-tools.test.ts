@@ -24,7 +24,7 @@ function fakeJob(overrides: Partial<JobDefinition> = {}): JobDefinition {
     schedule: { every: '10m' },
     session: { mode: 'ephemeral', autoArchive: true, compactAfterSuccess: true },
     prompt: 'p',
-    notify: { channel: 'none', template: 'brief' },
+    notify: { template: 'brief' },
     catchUp: 'skip',
     onOverlap: 'skip',
     createdAt: 1,
@@ -155,7 +155,7 @@ describe('job_* 执行器三道闸（§3.6）', () => {
     expect(settledCalled).toBe(true);
   });
 });describe('job_* 具通知面人类绑定闸（评审 P2-13）', () => {
-  it('create 指定非 none 通知渠道 → job_forbidden（出站通道不由 agent 代选）', async () => {
+  it('create 指定 notify.instances → job_forbidden（出站通道不由 agent 代选）', async () => {
     const deps = fakeDeps();
     await expect(
       executeJobToolAction(
@@ -164,7 +164,7 @@ describe('job_* 执行器三道闸（§3.6）', () => {
           name: 'n',
           schedule: { every: '30m' },
           prompt: 'p',
-          notify: { channel: 'feishu', target: 'oc_123' },
+          notify: { instances: ['endpoint-x'], template: 'brief' },
         },
         { agentId: 'agent-a' },
         deps,
@@ -172,7 +172,7 @@ describe('job_* 执行器三道闸（§3.6）', () => {
     ).rejects.toThrow('job_forbidden');
   });
 
-  it('create 显式 channel:"none" 或不带 notify 放行', async () => {
+  it('create 不带 notify 或 notify 无 instances 放行（不通知语义）', async () => {
     const deps = fakeDeps();
     await expect(
       executeJobToolAction(
@@ -185,7 +185,7 @@ describe('job_* 执行器三道闸（§3.6）', () => {
     await expect(
       executeJobToolAction(
         'create',
-        { name: 'n2', schedule: { every: '30m' }, prompt: 'p', notify: { channel: 'none' } },
+        { name: 'n2', schedule: { every: '30m' }, prompt: 'p', notify: { template: 'brief' } },
         { agentId: 'agent-a' },
         deps,
       ),
@@ -197,7 +197,7 @@ describe('job_* 执行器三道闸（§3.6）', () => {
     await expect(
       executeJobToolAction(
         'update',
-        { jobId: 'job-a1', notify: { channel: 'none' } },
+        { jobId: 'job-a1', notify: { instances: ['endpoint-x'] } },
         { agentId: 'agent-a' },
         deps,
       ),

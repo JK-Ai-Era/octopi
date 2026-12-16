@@ -5078,7 +5078,7 @@ export class Gateway {
     return record as unknown as { job: Record<string, unknown>; hash: string };
   }
 
-  /** 新建任务（声明面；WebUI/REST 来源记 'user' 溯源） */
+  /** 新建任务（声明面；WebUI/REST 来源记 'user' 溯源；归属双字段显式入参容缺 default） */
   createJob(input: {
     name: string;
     agentId: string;
@@ -5088,6 +5088,9 @@ export class Gateway {
     prompt: string;
     notify?: Record<string, unknown>;
     catchUp?: string;
+    /** 归属双字段（multi-tenancy §3）：显式入参，创建即写入 */
+    tenantId?: string;
+    ownerUserId?: string;
   }): { job: Record<string, unknown>; hash: string } {
     return this.requireJobService().create({
       ...input,
@@ -5117,6 +5120,8 @@ export class Gateway {
       'prompt',
       'notify',
       'catchUp',
+      // 归属双字段（tenantId/ownerUserId）**不在可改清单**——归属创建即定（显式入参
+      // 只发生在 create，review M1）；改归属 = 删重建，与工具面 UPDATABLE_FIELDS 对称
     ];
     const cleanPatch = Object.fromEntries(
       Object.entries(patch).filter(([key]) => known.includes(key)),
@@ -5245,7 +5250,9 @@ export class Gateway {
   deleteNotificationEndpoint(id: string, expectedHash?: string): void {
     const referencing = this.jobService
       ?.list()
-      .filter((item) => (item.job as { notify?: { instance?: string } }).notify?.instance === id)
+      .filter((item) =>
+        ((item.job as { notify?: { instances?: string[] } }).notify?.instances ?? []).includes(id),
+      )
       .map((item) => (item.job as { id: string }).id);
     if (referencing && referencing.length > 0) {
       throw new Error(
@@ -5710,8 +5717,8 @@ export class Gateway {
     // 租户锚（arch/multi-tenancy.md §9「租户锚 = bot 凭证归属」；凭证纪律「租户只引
     // 自己的」）。绑定设计早已在（渠道→租户锚 + 端点配对→目标用户），此为**发送点
     // 执法**：多租户下 A 租户不得借 B 租户渠道 bot 发信。归属口径：工具发送按会话
-    // 归属、job 通知按任务归属（ownership 单源，容缺 default；**job 归属写入面后置**
-    // ——jobs create 归属显式入参未落地前所有 job 归属为 default，多租户部署注意）、
+    // 归属、job 通知按任务归属（ownership 单源容缺 default；create 归属显式入参已
+    // 落地——WebUI/REST body 显式传、agent 工具=actor 归属，WebUI 宿主面=DEFAULT）、
     // 测试发送豁免（调用方纪律：唯一入口在宿主认证闸内，非本闸内约束）。先于端点
     // 状态/限速检查（review L1：跨租户调用不得借错误差异探测端点状态、不耗限速）。
     // 归属不可判 → fail-closed 拒发（缺失与读取失败分账，review M3）。
@@ -5878,9 +5885,7 @@ export class Gateway {
       job.notify?.template === 'full' && ok ? `${brief}\n\n${fullText || '（本次执行无输出）'}` : brief;
 
     // 多端点独立发送、独立成败（一个失败不连坐其余）；错误聚合进 notifyError（端点 id 前缀可行动）
-    const endpointIds =
-      job.notify?.instances ??
-      (job.notify?.instance !== undefined ? [job.notify.instance] : undefined);
+    const endpointIds = job.notify?.instances;
     const failures: string[] = [];
     for (const [i, resolution] of resolutions.entries()) {
       const endpointId = endpointIds?.[i];
@@ -5890,8 +5895,12 @@ export class Gateway {
         continue;
       }
       if (resolution.kind !== 'route') continue; // skip（多路由面不产生；闭合类型）
-      const { channel, target } = resolution;
-      if (endpointId && this.endpointService) {
+      if (!endpointId) {
+        // 过渡形状删净（2026-12-17）后 route 必来自端点解析——失配即结构性异常，fail-loud
+        failures.push(`${label}: route_without_endpoint: notify.instances 与解析结果失配`);
+        continue;
+      }
+      if (this.endpointService) {
         // 限速闸在重试环外：超限直接进该端点失败项，不浪费重试（不影响其余端点）
         try {
           this.endpointService.checkSendAllowed(endpointId);
@@ -5900,23 +5909,14 @@ export class Gateway {
           continue;
         }
       }
-      // 单源发送链（arch/outbound-messaging.md §1）：端点路由走 sendViaEndpoint
-      // （护栏+出站记录）；legacy {channel,target} 只读兼容无端点实体，直发 adapter
-      // （过渡语义，启动告警已提示迁移 notify.instance）。
-      const sendOnce = endpointId
-        ? async (): Promise<void> => {
-            await this.sendViaEndpoint(endpointId, content, {
-              kind: 'job-notify',
-              sentByTaskId: job.id,
-            });
-          }
-        : async (): Promise<void> => {
-            const adapter = this.channels.get(channel);
-            if (!adapter) {
-              throw new Error(`channel_not_found: ${channel}`);
-            }
-            await adapter.send({ channel, conversationId: target, content });
-          };
+      // 单源发送链（arch/outbound-messaging.md §1）：一切任务通知走 sendViaEndpoint
+      //（护栏+租户闸+出站记录）——无直发 adapter 的旁路。
+      const sendOnce = async (): Promise<void> => {
+        await this.sendViaEndpoint(endpointId, content, {
+          kind: 'job-notify',
+          sentByTaskId: job.id,
+        });
+      };
       try {
         await sendOnce();
       } catch (err) {
@@ -9430,10 +9430,21 @@ export class Gateway {
             const { executeJobToolAction } = await import(
               '@octopi-agent/engine/harness/activation/jobs/tools.js'
             );
+            // 归属随桥显式传入（multi-tenancy §3）：工具建的任务归属 = agent 归属。
+            // ownerUserId 无 agent 侧取源（AgentDefinition 只有 tenantId）——恒容缺
+            // default（管理归属，隔离不依赖它；已知不对称，见 open-problems）。
+            // agent 定义不可寻 = 结构性异常（run 正在该 agent 上执行）——fail-loud 不回落
+            const jobAgent = this.agents.get(n.agentId);
+            if (!jobAgent) {
+              throw new Error(`job_tool_agent_unresolvable: ${n.agentId}`);
+            }
             const result = await executeJobToolAction(
               n.action,
               n.args,
-              { agentId: n.agentId },
+              {
+                agentId: n.agentId,
+                ...(jobAgent.tenantId !== undefined ? { tenantId: jobAgent.tenantId } : {}),
+              },
               this.jobToolDeps(),
             );
             outcome = { ok: true, result };

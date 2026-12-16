@@ -444,12 +444,12 @@ export interface JobInputDto {
   prompt: string;
   notify?: {
     instances?: string[];
-    instance?: string;
-    channel?: string;
-    target?: string;
     template?: 'brief' | 'full';
   };
   catchUp?: 'skip' | 'fire_once';
+  /** 归属双字段（multi-tenancy §3）：显式入参，创建即写入（缺省 default） */
+  tenantId?: string;
+  ownerUserId?: string;
 }
 
 /** 任务列表项（声明 + 运行投影） */

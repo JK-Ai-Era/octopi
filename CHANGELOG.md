@@ -6,6 +6,38 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.154.0 (2026-12-17)
+
+### Changed (BREAKING)
+
+- **过渡兼容删净**（大哥拍板「不留过渡兼容，别给后续开发留坑」）：`JobNotifySpec`
+  收敛为 `{ instances?: string[]; template }` 唯一形状——旧 `{channel,target}`、单数
+  `instance`、`none` 魔法值一律**校验层显式拒**（`notify.* is removed`，历史任务文件
+  请迁移为 instances；存量已迁一次）。`isLegacyNotify`/`resolveJobNotifyRoute`
+  （单数兼容面）删除；任务通知**一律走 `sendViaEndpoint` 单源发送链**（直发 adapter
+  旁路删除——过护栏+租户闸+出站记录，历史「发送历史静默缺行」缺口随删净关闭）；
+  WebUI `notifyLegacy` 往返面与 legacy 提示删除；`job_create`/`job_update` 工具
+  schema 不再声明 notify 参数（人类绑定闸：agent 不得代选通知端点）。
+
+### Added
+
+- **jobs create 归属显式入参**（multi-tenancy §3 写入面落地）：`tenantId`/`ownerUserId`
+  创建即写入任务文件（此前 registry.create 丢弃归属恒容缺 default）——REST
+  `JobInputDto` 显式传、agent 工具 = actor 归属随桥传入（gateway 按
+  `AgentDefinition.tenantId` 填充，agent 不可寻 fail-loud）、WebUI 宿主面 = DEFAULT
+  （宿主资产语义）。**归属创建即定不可改**（update/工具面与 UPDATABLE_FIELDS 对称）。
+
+### Fixed
+
+- 删除端点的引用检查改为 `notify.instances` 匹配（review H1：旧键检查失效曾让
+  `endpoint_in_use` 静默放行）；Jobs 详情页按 instances 渲染通知（review M3：唯一
+  形状任务恒显示「不通知」的回归）；`notify` 非对象输入 fail-loud（review L3）；
+  错误码映射删 `notify_target_missing` 残留；DTO/WebUI 删净 legacy 字段与魔法值。
+- 评审 del-1636104b（2H/6M/4L）全处置；登记缺口：`sendJobNotification` gateway 全链
+  测试未覆盖、`ownerUserId` 无 agent 侧取源（AgentDefinition 仅 tenantId）。
+
+---
+
 ## v0.153.1 (2026-12-17)
 
 ### Fixed

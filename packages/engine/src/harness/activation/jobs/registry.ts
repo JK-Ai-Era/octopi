@@ -146,6 +146,9 @@ export class JobRegistry {
     prompt: string;
     notify?: Record<string, unknown>;
     catchUp?: string;
+    /** 归属双字段（multi-tenancy §3；ownership 单源容缺 default）：显式入参写入 */
+    tenantId?: string;
+    ownerUserId?: string;
     /** 来源溯源（arch/jobs.md §3.6）：'user' | 'agent:<id>' */
     createdBy?: string;
   }): JobFileRecord {
@@ -158,11 +161,13 @@ export class JobRegistry {
       schedule: input.schedule,
       session: input.session ?? { mode: 'ephemeral' },
       prompt: input.prompt,
-      notify: input.notify ?? { channel: 'none', template: 'brief' },
+      notify: input.notify ?? { template: 'brief' },
       catchUp: input.catchUp ?? 'skip',
       onOverlap: 'skip',
       createdAt: now,
       updatedAt: now,
+      ...(input.tenantId !== undefined ? { tenantId: input.tenantId } : {}),
+      ...(input.ownerUserId !== undefined ? { ownerUserId: input.ownerUserId } : {}),
       ...(input.createdBy ? { createdBy: input.createdBy } : {}),
     };
     const job = validateJobDefinition(raw, { id: input.id, now });

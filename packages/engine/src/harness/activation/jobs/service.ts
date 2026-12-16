@@ -20,7 +20,6 @@ import {
   promptHashOf,
   MAX_TIMEOUT_MS,
   type JobDefinition,
-  isLegacyNotify,
   type JobRun,
 } from './types.js';
 
@@ -113,18 +112,8 @@ export class JobService {
   async open(opts?: { arm?: boolean }): Promise<void> {
     if (this.opened) return;
     this.registry = new JobRegistry(this.options.jobsDir);
-    // 旧形状通知（channel/target）只读兼容 + 启动告警（arch/notification-endpoints.md §4：
-    // 无隐式重写）。放 service.open 而非 gateway：所有 JobService 宿主都有迁移信号。
-    {
-      const legacy = this.registry.load().records.filter((r) => isLegacyNotify(r.job.notify));
-      if (legacy.length > 0) {
-        console.warn(
-          `[jobs] ${legacy.length} job(s) use legacy notify {channel,target}; switch to notify.instance in the Jobs page: ${legacy
-            .map((r) => r.job.id)
-            .join(', ')}`,
-        );
-      }
-    }
+    // 过渡形状（旧 {channel,target}/单数 instance）已删净（2026-12-17 拍板）：
+    // validateJobDefinition 显式拒、load 进 loadErrors——不再有只读兼容与迁移告警。
     this.store = await JobStore.create(
       this.options.dbPath !== undefined ? { dbPath: this.options.dbPath } : undefined,
     );
@@ -347,6 +336,9 @@ export class JobService {
     prompt: string;
     notify?: Record<string, unknown>;
     catchUp?: string;
+    /** 归属双字段（multi-tenancy §3；ownership 单源容缺 default）：显式入参，创建即写入 */
+    tenantId?: string;
+    ownerUserId?: string;
     /** 来源溯源（arch/jobs.md §3.6）：'user' | 'agent:<id>' */
     createdBy?: string;
   }): { job: JobDefinition; hash: string } {

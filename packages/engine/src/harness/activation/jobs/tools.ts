@@ -35,6 +35,9 @@ export interface JobToolDeps {
     prompt: string;
     notify?: Record<string, unknown>;
     catchUp?: string;
+    /** 归属双字段（multi-tenancy §3）：显式入参写入（容缺 default） */
+    tenantId?: string;
+    ownerUserId?: string;
     createdBy?: string;
   }): { job: JobDefinition; hash: string };
   update(
@@ -46,9 +49,12 @@ export interface JobToolDeps {
   listRuns(id: string, opts?: { limit?: number; offset?: number }): unknown[];
 }
 
-/** 调用者身份（来自工具 context.agentId，可信边界在 run 实例内） */
+/** 调用者身份（来自工具 context.agentId，可信边界在 run 实例内；归属随桥显式传入） */
 export interface JobToolActor {
   agentId: string;
+  /** 归属双字段（multi-tenancy §3）：执行侧按 agent 归属填入，create 落盘 */
+  tenantId?: string;
+  ownerUserId?: string;
 }
 
 /** update 允许经工具改写的声明字段（与 gateway REST 同清单；agentId 单独校验） */
@@ -107,17 +113,13 @@ export async function executeJobToolAction(
       return deps.get(jobId);
     }
     case 'create': {
-      // 通知渠道/目标是人类绑定面（arch/jobs.md §4/§3.6）：工具面不得代选——
+      // 通知端点是人类绑定面（arch/jobs.md §4/§3.6）：工具面不得代选——
       // 防提示注入把无人值守输出推到任意会话（出站消息通道）。
-      const notify = args.notify as { channel?: unknown; instance?: unknown; target?: unknown } | undefined;
-      if (
-        notify &&
-        ((notify.channel !== undefined && notify.channel !== 'none') ||
-          notify.instance !== undefined ||
-          notify.target !== undefined)
-      ) {
+      //（过渡形状删净后判定收敛为 instances 非空；历史形状透传到校验层 fail-loud）
+      const notify = args.notify as { instances?: unknown } | undefined;
+      if (notify && Array.isArray(notify.instances) && notify.instances.length > 0) {
         throw new Error(
-          'job_forbidden: notification channel/target/instance are human-configured (set them in the Jobs page)',
+          'job_forbidden: notification endpoints are human-configured (set them in the Jobs page)',
         );
       }
       const agentId = typeof args.agentId === 'string' ? args.agentId.trim() : '';
@@ -133,6 +135,9 @@ export async function executeJobToolAction(
         prompt: String(args.prompt ?? ''),
         ...(args.notify ? { notify: args.notify as Record<string, unknown> } : {}),
         ...(args.catchUp === 'fire_once' ? { catchUp: 'fire_once' } : {}),
+        // 归属随桥显式传入（multi-tenancy §3）：agent 建的任务归属 = actor 归属
+        ...(actor.tenantId !== undefined ? { tenantId: actor.tenantId } : {}),
+        ...(actor.ownerUserId !== undefined ? { ownerUserId: actor.ownerUserId } : {}),
         createdBy: `agent:${actor.agentId}`,
       });
     }
@@ -257,11 +262,6 @@ export function createJobToolDefinitions(bridge: JobToolBridge): RegisteredTool[
             description:
               'Session strategy: {"mode":"ephemeral"} (new session per fire, auto-archived) or {"mode":"fixed","compactAfterSuccess":true} (one persistent session). Default ephemeral.',
           },
-          notify: {
-            type: 'object',
-            description:
-              'Result notification: {"channel":"none"} (default), optional "template":"brief"|"full" — channels/targets/instances are human-configured in the Jobs page (tool calls setting them are rejected).',
-          },
         },
       },
       handler: call('create'),
@@ -285,7 +285,6 @@ export function createJobToolDefinitions(bridge: JobToolBridge): RegisteredTool[
             description: 'New schedule: {"cron":"..."} or {"every":"..."}.',
           },
           session: { type: 'object', description: 'New session strategy.' },
-          notify: { type: 'object', description: 'New notification settings.' },
           model: { type: 'string', description: 'New model override.' },
         },
       },

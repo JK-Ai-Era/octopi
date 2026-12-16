@@ -60,10 +60,8 @@ export interface JobFormState {
   autoArchive: boolean;
   compactAfterSuccess: boolean;
   prompt: string;
-  /** 多选：已配对端点实例 id（新形状 instances；空=不通知/legacy 原样） */
+  /** 多选：已配对端点实例 id（唯一通知形状；空=不通知） */
   notifyInstances: string[];
-  /** legacy 旧形状（channel@target 原样往返；选了端点即被替换） */
-  notifyLegacy: { channel: string; target: string } | null;
   notifyTemplate: 'brief' | 'full';
   catchUp: 'skip' | 'fire_once';
 }
@@ -83,7 +81,6 @@ export function defaultJobForm(agents: AgentSummary[]): JobFormState {
     compactAfterSuccess: true,
     prompt: '',
     notifyInstances: [],
-    notifyLegacy: null,
     notifyTemplate: 'brief',
     catchUp: 'skip',
   };
@@ -91,7 +88,7 @@ export function defaultJobForm(agents: AgentSummary[]): JobFormState {
 
 export function jobFormFromDef(job: JobListItemDto['job']): JobFormState {
   const everyParts = everyToParts(job.schedule?.every);
-  const notify = job.notify ?? { channel: 'none', template: 'brief' };
+  const notify = job.notify ?? { template: 'brief' };
   return {
     name: job.name,
     agentId: job.agentId,
@@ -105,15 +102,8 @@ export function jobFormFromDef(job: JobListItemDto['job']): JobFormState {
     autoArchive: job.session?.autoArchive !== false,
     compactAfterSuccess: job.session?.compactAfterSuccess !== false,
     prompt: job.prompt,
-    // instances（多选）/ instance（单数，编辑保存即升级为 instances）/ legacy（原样往返不改写）
-    notifyInstances: notify.instances ?? (notify.instance ? [notify.instance] : []),
-    notifyLegacy:
-      notify.instances === undefined &&
-      notify.instance === undefined &&
-      notify.channel !== undefined &&
-      notify.channel !== 'none'
-        ? { channel: notify.channel, target: notify.target ?? '' }
-        : null,
+    // 唯一形状 = instances（过渡形状已删净 2026-12-17；历史任务带旧键由校验层 fail-loud）
+    notifyInstances: notify.instances ?? [],
     notifyTemplate: notify.template === 'full' ? 'full' : 'brief',
     catchUp: job.catchUp === 'fire_once' ? 'fire_once' : 'skip',
   };
@@ -142,10 +132,7 @@ export function jobFormToInput(f: JobFormState): JobInputDto {
     notify:
       f.notifyInstances.length > 0
         ? { instances: f.notifyInstances, template: f.notifyTemplate }
-        : f.notifyLegacy
-          ? // legacy 原样往返（未动 notify 不静默丢目标）；选了端点即上面分支显式替换
-            { channel: f.notifyLegacy.channel, target: f.notifyLegacy.target, template: f.notifyTemplate }
-          : { channel: 'none', template: f.notifyTemplate },
+        : { template: f.notifyTemplate },
     catchUp: f.catchUp,
   };
 }
@@ -456,15 +443,7 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
                   {t('integrations.state.missing', { id })}
                 </div>
               ))}
-            {/* legacy 旧形状（channel/target）只读提示：未选端点时保存原样回写，选了端点即替换 */}
-            {f.notifyLegacy && f.notifyInstances.length === 0 && (
-              <p className="jobs-hint">
-                {t('jobs.form.notifyLegacyHint', {
-                  channel: f.notifyLegacy.channel,
-                  target: f.notifyLegacy.target,
-                })}
-              </p>
-            )}
+
             <label>
               {t('jobs.form.notifyTemplate')}
               <select

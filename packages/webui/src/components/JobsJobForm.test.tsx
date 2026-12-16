@@ -43,32 +43,21 @@ describe('notify 多选往返回归钉（jobFormFromDef ↔ jobFormToInput）', 
     expect(input.notify).toEqual({ instances: ['endpoint-x', 'endpoint-y'], template: 'full' });
   });
 
-  it('单数 instance 形状：编辑保存升级为 instances（显式迁移，数据不丢）', () => {
-    const f = jobFormFromDef(jobFixture({ instance: 'endpoint-x', template: 'full' }));
-    expect(f.notifyInstances).toEqual(['endpoint-x']);
-    expect(jobFormToInput(f).notify).toEqual({ instances: ['endpoint-x'], template: 'full' });
-  });
-
-  it('旧 {channel,target} 形状只读兼容：往返原样、不改写（未动 notify 不丢目标）', () => {
-    const f = jobFormFromDef(jobFixture({ channel: 'weixin', target: 'oc_1', template: 'brief' }));
-    expect(f.notifyLegacy).toEqual({ channel: 'weixin', target: 'oc_1' });
+  it('单数 instance 形状已删净：form 只认 instances（历史形状由校验层 fail-loud）', () => {
+    const f = jobFormFromDef(jobFixture({ instance: 'endpoint-x', template: 'full' } as never));
     expect(f.notifyInstances).toEqual([]);
-    expect(jobFormToInput(f).notify).toEqual({
-      channel: 'weixin',
-      target: 'oc_1',
-      template: 'brief',
-    });
+    expect(jobFormToInput(f).notify).toEqual({ template: 'full' });
   });
 
-  it('legacy 任务勾选端点即替换旧配置（显式改写）', () => {
-    const f = jobFormFromDef(jobFixture({ channel: 'weixin', target: 'oc_1', template: 'brief' }));
-    f.notifyInstances = ['endpoint-x'];
-    expect(jobFormToInput(f).notify).toEqual({ instances: ['endpoint-x'], template: 'brief' });
+  it('旧 {channel,target} 形状已删净：form 不再往返旧键（历史任务由校验层显式拒）', () => {
+    const f = jobFormFromDef(jobFixture({ channel: 'weixin', target: 'oc_1', template: 'brief' } as never));
+    expect(f.notifyInstances).toEqual([]);
+    expect(jobFormToInput(f).notify).toEqual({ template: 'brief' });
   });
 
-  it('none 形状与已删除端点的实例值均原样往返', () => {
-    expect(jobFormToInput(jobFormFromDef(jobFixture({ channel: 'none' }))).notify).toEqual({
-      channel: 'none',
+  it('none 形状与已删除端点的实例值语义', () => {
+    // 'none' 魔法值已删净（2026-12-17）：不通知 = instances 缺省/空，序列化只有 template
+    expect(jobFormToInput(jobFormFromDef(jobFixture({ channel: 'none' } as never))).notify).toEqual({
       template: 'brief',
     });
     // 已删除/未知端点：id 原样保留（绝不静默改写或丢弃）

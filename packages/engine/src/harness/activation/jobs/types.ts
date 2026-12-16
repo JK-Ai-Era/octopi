@@ -60,41 +60,13 @@ export interface JobSessionSpec {
 /** 结果通知（arch/jobs.md §4；端点实例选择 arch/notification-endpoints.md §4） */
 export interface JobNotifySpec {
   /**
-   * 新形状（2026-12-14 起，多渠道复选）：通知端点实例 id 数组（`endpoint-*`）——
-   * 选择器只能选已配对端点、不填渠道参数/目标；空数组 = 不通知。逐端点独立发送、
-   * 独立成败（一个失败不连坐其余）。id 形状在写入时校验（save 时失败，不等点火）。
+   * 通知端点实例 id 数组（`endpoint-*`）——选择器只能选已配对端点、不填渠道参数/
+   * 目标；缺省/空数组 = 不通知。逐端点独立发送、独立成败（一个失败不连坐其余）。
+   * id 形状在写入时校验（save 时失败，不等点火）。
    */
   instances?: string[];
-  /**
-   * 单数（2026-12-14 早期形状）：只读兼容往返原样；发送侧归一化为单元素 instances。
-   * 与 instances 互斥（校验强制）。
-   */
-  instance?: string;
-  /**
-   * 旧形状（只读兼容，写新任务用 instances）：'none' | IM 渠道 label
-   * （gateway.getChannelStatuses 滤内置枚举）
-   */
-  channel?: string;
-  /** 旧形状目标 conversationId */
-  target?: string;
   /** brief=任务简报 | full=结果全文 */
   template: 'brief' | 'full';
-}
-
-/**
- * 旧形状判定（启动告警/迁移提示用；arch/notification-endpoints.md §5 无隐式重写）
- *
- * @param notify - 通知声明（缺省视为不通知）
- * @returns 是否旧形状（channel/target）
- */
-export function isLegacyNotify(notify: JobNotifySpec | undefined): boolean {
-  return (
-    notify !== undefined &&
-    notify.instances === undefined &&
-    notify.instance === undefined &&
-    notify.channel !== undefined &&
-    notify.channel !== 'none'
-  );
 }
 
 /** 任务声明（jobs/job-*.json 文件体） */
@@ -302,15 +274,30 @@ export function validateJobDefinition(
       sRaw.compactAfterSuccess === undefined ? true : sRaw.compactAfterSuccess === true;
   }
 
-  // notify（arch/notification-endpoints.md §4：instance 新形状 / channel+target 旧形状只读兼容）
-  const nRaw = (raw.notify && typeof raw.notify === 'object' ? raw.notify : {}) as Record<
+  // notify（arch/notification-endpoints.md §4）：唯一形状 = instances 端点实例数组。
+  // 过渡形状删净（2026-12-17 拍板「不留过渡兼容」）：旧 {channel,target}、单数 instance
+  // 与 'none' 魔法值一律显式拒——历史任务文件请迁移为 instances，不做兼容读。
+  // fail-loud：notify 必须是对象（字符串/数组等不静默降级成不通知，review L3）
+  if (
+    raw.notify !== undefined &&
+    (typeof raw.notify !== 'object' || raw.notify === null || Array.isArray(raw.notify))
+  ) {
+    problems.push('notify must be an object ({ instances?, template })');
+  }
+  const nRaw = (raw.notify && typeof raw.notify === 'object' && !Array.isArray(raw.notify) ? raw.notify : {}) as Record<
     string,
     unknown
   >;
   const template: 'brief' | 'full' = nRaw.template === 'full' ? 'full' : 'brief';
-  let notify: JobNotifySpec;
-  const instancesRaw = nRaw.instances;
+  for (const legacyKey of ['instance', 'channel', 'target'] as const) {
+    if (nRaw[legacyKey] !== undefined) {
+      problems.push(
+        `notify.${legacyKey} is removed (transitional shapes deleted) — use notify.instances (endpoint-* ids)`,
+      );
+    }
+  }
   let instances: string[] | undefined;
+  const instancesRaw = nRaw.instances;
   if (instancesRaw !== undefined) {
     if (!Array.isArray(instancesRaw)) {
       problems.push('notify.instances must be an array of endpoint ids');
@@ -331,51 +318,7 @@ export function validateJobDefinition(
       }
     }
   }
-  const instanceRaw = nRaw.instance;
-  const instance =
-    typeof instanceRaw === 'string' && instanceRaw.trim() ? instanceRaw.trim() : undefined;
-  const channel =
-    typeof nRaw.channel === 'string' && nRaw.channel.trim() ? nRaw.channel.trim() : undefined;
-  const target =
-    typeof nRaw.target === 'string' && nRaw.target.trim() ? nRaw.target.trim() : undefined;
-  // fail-loud：声明了字段但形状坏（空串/非字符串/游离 target）→ 显式问题，绝不静默降级成 none
-  if (instanceRaw !== undefined && instance === undefined) {
-    problems.push('notify.instance must be a non-empty string');
-  }
-  if (nRaw.channel !== undefined && channel === undefined) {
-    problems.push('notify.channel must be a non-empty string');
-  }
-  if (nRaw.target !== undefined && target === undefined) {
-    problems.push('notify.target must be a non-empty string');
-  }
-  if (target !== undefined && channel === undefined && instance === undefined && instances === undefined) {
-    problems.push('notify.target requires notify.channel (legacy shape)');
-  }
-  if (instances !== undefined) {
-    // 新形状（多选）：与 instance / 旧形状互斥
-    if (instance !== undefined || channel !== undefined || target !== undefined) {
-      problems.push(
-        'notify.instances is mutually exclusive with notify.instance/notify.channel/notify.target',
-      );
-    }
-    notify = { instances, template };
-  } else if (instance !== undefined) {
-    if (channel !== undefined || target !== undefined) {
-      problems.push('notify.instance is mutually exclusive with notify.channel/target (new shape replaces them)');
-    }
-    if (!isEndpointId(instance)) {
-      problems.push(`notify.instance must match ${ENDPOINT_ID_RE} (endpoint-*)`);
-    }
-    notify = { instance, template };
-  } else if (channel !== undefined && channel !== 'none') {
-    // 旧形状：只读兼容 + 无隐式重写（升级提示见 JobService.open 的启动告警）
-    if (!target) {
-      problems.push('notify.target is required when notify.channel is not "none" (legacy shape; prefer notify.instances)');
-    }
-    notify = { channel, target, template };
-  } else {
-    notify = { channel: 'none', template };
-  }
+  const notify: JobNotifySpec = { ...(instances !== undefined ? { instances } : {}), template };
 
   const catchUp: JobDefinition['catchUp'] = raw.catchUp === 'fire_once' ? 'fire_once' : 'skip';
   if (raw.onOverlap !== undefined && raw.onOverlap !== 'skip') {

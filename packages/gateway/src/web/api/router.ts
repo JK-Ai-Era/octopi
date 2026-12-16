@@ -3495,7 +3495,7 @@ export class WebApiRouter {
     if (/Endpoint not found|endpoint_not_found/.test(message)) {
       return this.json(res, 404, { ok: false, error: message });
     }
-    if (name === 'EndpointValidationError' || /^endpoint_(invalid|not_found|not_paired|disabled|rate_limited|in_use|registry_unavailable)|^notify_target_missing|^Endpoint not found|^update: field/.test(message)) {
+    if (name === 'EndpointValidationError' || /^endpoint_(invalid|not_found|not_paired|disabled|rate_limited|in_use|registry_unavailable)|^Endpoint not found|^update: field/.test(message)) {
       return this.json(res, 400, { ok: false, error: message });
     }
     return this.json(res, 500, { ok: false, error: message });

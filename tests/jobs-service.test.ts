@@ -45,14 +45,14 @@ describe('jobs 明校验', () => {
     expect(() => resolveJobSchedule({ every: '1m' }, Date.now())).toThrow(/interval/);
   });
 
-  it('notify.channel 非 none 须带 target；ephemeral 拒收 fixed 专属字段', () => {
+  it('过渡形状 notify 显式拒（删净，历史任务迁移为 instances）；ephemeral 拒收 fixed 专属字段', () => {
     const now = Date.now();
     expect(() =>
       validateJobDefinition(
         { ...BASE_JOB, notify: { channel: 'feishu', template: 'brief' } },
         { id: 'job-a', now },
       ),
-    ).toThrow(JobValidationError);
+    ).toThrow(/notify\.channel is removed/);
     expect(() =>
       validateJobDefinition(
         { ...BASE_JOB, session: { mode: 'ephemeral', compactAfterSuccess: true } },

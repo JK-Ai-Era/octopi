@@ -34,7 +34,7 @@ describe('定时任务表单转换与预览', () => {
     const input = jobFormToInput(f);
     expect(input.schedule).toEqual({ every: '30m' });
     expect(input.session?.mode).toBe('ephemeral');
-    expect(input.notify?.channel).toBe('none');
+    expect((input.notify as { channel?: string } | undefined)?.channel).toBeUndefined(); // 'none' 魔法值已删净：不通知 = 无 instances
   });
 
   it('round-trip：声明 → 表单 → 声明保真', () => {
@@ -52,7 +52,6 @@ describe('定时任务表单转换与预览', () => {
       compactAfterSuccess: true,
       prompt: 'p',
       notifyInstances: [],
-      notifyLegacy: null,
       notifyTemplate: 'full',
       catchUp: 'fire_once',
     };
