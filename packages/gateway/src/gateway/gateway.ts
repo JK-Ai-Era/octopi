@@ -139,6 +139,8 @@ import { RunAssembly, toolApprovalToRequestInput, approvalOutcomeToHitlAskResult
 import { dispatchChannelMessage } from '@octopi-agent/engine/integration/agent-runtime/channel-message-source.js';
 import { correlateReply } from '@octopi-agent/engine/harness/activation/notifications/reply-correlator.js';
 import { routeInboundReply, isTargetSender, SOVEREIGNTY_IDLE_MS } from '@octopi-agent/engine/harness/activation/notifications/reply-router.js';
+import { PendingQuestionExistsError, normalizeConversationId } from '@octopi-agent/engine/harness/activation/notifications/pending-questions.js';
+import { DEFAULT_AWAIT_TIMEOUT_MS } from '@octopi-agent/engine/harness/activation/notifications/tools.js';
 import { SessionAclService } from '@octopi-agent/engine/harness/governance/session-acl/service.js';
 import type { HitlDecision, MemoryEffectJournal, ToolFileEffects } from '@octopi-agent/core/types/tools.js';
 import { defaultHitlCache } from '@octopi-agent/engine/harness/governance/human-in-the-loop/decision-cache.js';
@@ -503,6 +505,21 @@ export function createConcurrencyGate(max: number): {
 /** 启动窗口期入站消息缓冲上限（防御性容量，超限拒收并 fail loud） */
 const PENDING_INBOUND_CAP = 100;
 
+/** await 路径发送硬预算（review M4）：adapter.send 悬挂不得永久占单飞——
+ *  超预算按发送失败撤挂起报错；timeout 参数语义 = 「等回复」时长，从此后起算 */
+const SEND_AWAIT_BUDGET_MS = 30_000;
+
+/**
+ * 已送达但记账失败（arch/outbound-messaging.md §4；review M3）：消息**已到用户
+ * 手里**——调用方绝不应重发（重发 = 用户重复收信）。`ref` 仅在出站记录已落时有。
+ */
+class DeliveredUnaccountedError extends Error {
+  constructor(message: string, readonly ref?: string) {
+    super(message);
+    this.name = 'DeliveredUnaccountedError';
+  }
+}
+
 export class Gateway {
   /** 已注册的 Agent */
   private agents = new Map<string, AgentDefinition>();
@@ -654,6 +671,38 @@ export class Gateway {
   private replyPendingQuestions?: import('@octopi-agent/engine/harness/activation/notifications/pending-questions.js').PendingQuestionStore;
   /** 回复记录引用生成（与 ReplyLog 同源格式；claim 记账需要先生成后写两处） */
   private newReplyRef?: () => string;
+  /** 目标对话 → 会话键映射（B-3 忙判定的定位素材；review H1：活跃度不在这里
+   *  存——活跃度单源 = 会话历史（isSovereignActive），此表只回答「该对话的
+   *  主权会话是哪个」。入站消息登记；有界，超限淘汰最旧） */
+  private readonly conversationSessions = new Map<string, string>();
+
+  /** 对话定位键（归一单源 normalizeConversationId——忙判定/单飞/L3 同口径，
+   *  review L1：大小写与空白不参与比较） */
+  private conversationKey(channel: string, conversationId: string): string {
+    return `${channel}:${normalizeConversationId(conversationId)}`;
+  }
+
+  /**
+   * 主权会话活跃判定（**单源**——入站 L2 与 await 通道忙共用，review H1）：
+   * 会话最后一条消息落在 SOVEREIGNTY_IDLE_MS 内 = 正在交互；会话不存在 =
+   * 不活跃；加载失败 = 按活跃（fail-safe——宁可让消息走对话流也不误推进 L3
+   * 认领/误放 await 挂起，review M9 同族），并留痕不静默。
+   *
+   * @param sessionKey - 主权会话键
+   * @returns 是否活跃
+   */
+  private async isSovereignActive(sessionKey: string): Promise<boolean> {
+    let loadFailed = false;
+    const existing = await this.store.load(sessionKey).catch((err: unknown) => {
+      loadFailed = true;
+      console.warn(`[Gateway] sovereignty check: session load failed (${sessionKey}): ${err instanceof Error ? err.message : String(err)}; treating as active (fail-safe)`);
+      return null;
+    });
+    if (loadFailed) return true;
+    const history = existing?.messages ?? [];
+    const lastAt = history.length > 0 ? (history[history.length - 1]?.timestamp ?? 0) : 0;
+    return lastAt >= Date.now() - SOVEREIGNTY_IDLE_MS;
+  }
   /** 租户与定义面（arch/multi-tenancy.md，Q12）：registry.db 进程内单例 */
   private registry?: import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService;
   /** registry 托管 agent 运行时桥（T2）：家当物化 + 定义换装；宿主注入（daemon，start 前） */
@@ -5334,20 +5383,8 @@ export class Gateway {
   > {
     const replyLog = this.requireReplyLog();
     const pending = this.requirePendingQuestions();
-    // L2 主权判定：本对话会话最近有交互（SOVEREIGNTY_IDLE_MS 内）= 用户正在聊。
-    // 后台/任务出站不夺主权（§3）——主权只看对话自身的最近交互。
-    // catch 吞 store.load 抛错（IO/损坏）：**失败**按有主权处理（fail-safe——宁可
-    // 让消息走对话流也不误推进 L3 认领，review M9），并留痕不静默；「会话不存在」
-    // 是另一态（无主权），不与失败混同。
-    let sessionLoadFailed = false;
-    const existing = await this.store.load(sessionKey).catch((err: unknown) => {
-      sessionLoadFailed = true;
-      console.warn(`[Gateway] reply-routing: session load failed (${sessionKey}): ${err instanceof Error ? err.message : String(err)}; treating conversation as sovereign (fail-safe)`);
-      return null;
-    });
-    const history = existing?.messages ?? [];
-    const lastAt = history.length > 0 ? (history[history.length - 1]?.timestamp ?? 0) : 0;
-    const hasSovereignSession = sessionLoadFailed || lastAt >= Date.now() - SOVEREIGNTY_IDLE_MS;
+    // L2 主权判定（单源 isSovereignActive，review H1：与 await 通道忙同一事实源）
+    const hasSovereignSession = await this.isSovereignActive(sessionKey);
 
     // 关联（§2 两级匹配）；ctx.at 用本地时钟（reply-correlator M1 契约）
     const correlation: import('@octopi-agent/engine/harness/activation/notifications/reply-correlator.js').ReplyCorrelation =
@@ -5386,6 +5423,12 @@ export class Gateway {
       correlation,
       ...(msg.replyTo ? { hint: msg.replyTo } : {}),
       ...(endpoint ? { endpoint } : {}),
+      // first-wins 后续压制 / await 降级压制的事实源（§4「后续回复全进收件箱」；
+      // review H2/M1：锚点问题任意状态都查，late-reply/降级强制 inbox 覆盖策略）
+      ...(correlation.ref === undefined
+        ? {}
+        : { anchorQuestion: pending.byMessageRef(correlation.ref) }),
+      ...(anchor?.awaitDegraded === true ? { anchorAwaitDegraded: true } : {}),
       sender,
       pendingForConversation: pending.pendingFor(msg.channel, msg.conversationId),
       hasSovereignSession,
@@ -5541,6 +5584,10 @@ export class Gateway {
       sentBySessionId?: string;
       sentByTaskId?: string;
       allowUnpaired?: boolean;
+      /** await 降级消息（引用回复承诺进 inbox——落账 awaitDegraded，路由层强制） */
+      awaitDegraded?: boolean;
+      /** 请求原文（审计留痕：content 可能带宿主尾注如 await 引导语） */
+      requestedContent?: string;
       /** adapter 元数据（如 email subject）；不进出站记录 */
       metadata?: Record<string, unknown>;
     },
@@ -5573,6 +5620,8 @@ export class Gateway {
       content,
       ...(opts.sentBySessionId === undefined ? {} : { sentBySessionId: opts.sentBySessionId }),
       ...(opts.sentByTaskId === undefined ? {} : { sentByTaskId: opts.sentByTaskId }),
+      ...(opts.awaitDegraded === true ? { awaitDegraded: true as const } : {}),
+      ...(opts.requestedContent === undefined ? {} : { requestedContent: opts.requestedContent }),
     } as const;
     // 对外错误脱敏（review L7）：SMTP/IM 错误常回显收件地址/正文片段——错误文本进
     // 出站记录与模型上下文前，一律把 target 换成占位
@@ -5616,15 +5665,18 @@ export class Gateway {
           : {}),
       });
     } catch (err) {
-      throw new Error(
+      // 已送达但记账失败（review M3）：结构化抛错（delivered 事实随错误走）——
+      // 调用方据此**绝不重发**（重发 = 用户重复收信）
+      throw new DeliveredUnaccountedError(
         `outbound_log_append_failed (message WAS delivered): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
     try {
       this.requireEndpointService().recordSend(endpointId);
     } catch (err) {
-      throw new Error(
+      throw new DeliveredUnaccountedError(
         `rate_record_failed (message WAS delivered): ${err instanceof Error ? err.message : String(err)}`,
+        entry.ref,
       );
     }
     return entry;
@@ -5776,11 +5828,100 @@ export class Gateway {
     '@octopi-agent/engine/harness/activation/notifications/tools.js'
   ).MessageToolDeps {
     return {
-      send: async (endpointId, content, opts) =>
-        this.sendViaEndpoint(endpointId, content, {
-          kind: 'tool',
+      send: async (endpointId, content, opts) => {
+        const sendOpts = {
+          kind: 'tool' as const,
           ...(opts.sentBySessionId === undefined ? {} : { sentBySessionId: opts.sentBySessionId }),
-        }),
+        };
+        if (opts.awaitReply !== true) {
+          const r = await this.sendViaEndpoint(endpointId, content, sendOpts);
+          return { ref: r.ref };
+        }
+        // await 时序（arch/outbound-messaging.md §4）：挂起到答案/超时；降级路径
+        //（通道忙/单飞冲突）显式说明不挂起——fail loud, degrade explicitly。
+        // §6 await 引导语：L1 引用关联引导（await 调用恒追加；降级路径同样受益
+        // ——引用回复被 awaitDegraded 压制进 inbox，承诺兑现为机制）。双语尾注
+        //（语言探测后置）；已含引导语则不重复（review M5）。
+        const timeoutMs = opts.timeoutMs ?? DEFAULT_AWAIT_TIMEOUT_MS;
+        const guide = '\n（引用回复此条即可 / quote-reply this message）';
+        const body = content.includes('引用回复此条即可') ? content : `${content}${guide}`;
+        const sendOptsFull = { ...sendOpts, requestedContent: content };
+        const pending = this.requirePendingQuestions();
+        const record = this.endpointRegistry?.read(endpointId) ?? null;
+        // 端点缺失走发送链 fail-loud（护栏语义单源，这里不另造错误面）
+        const channel = record?.endpoint.channel ?? '';
+        const conversationId = record?.endpoint.target ?? '';
+        // 通道忙判定（review H1 单源）：目标对话的主权会话活跃——与入站 L2 共用
+        // isSovereignActive（同一会话历史事实源）；映射由入站消息登记
+        const sovereignKey = this.conversationSessions.get(this.conversationKey(channel, conversationId));
+        if (sovereignKey !== undefined && (await this.isSovereignActive(sovereignKey))) {
+          // 通道忙：用户正在聊——消息照发、await 不挂；**引用回复承诺进 inbox**
+          //（entry.awaitDegraded → 路由层强制压制端点策略，review H2：
+          //  converted_to_inbox 标签兑现为机制而非文案）
+          const r = await this.sendViaEndpoint(endpointId, body, { ...sendOptsFull, awaitDegraded: true });
+          return { ref: r.ref, degraded: 'channel_busy:converted_to_inbox' };
+        }
+        let question;
+        try {
+          // 先占单飞再发送（单飞真正防并发：同对话第二个 await 显式降级）
+          question = pending.register({
+            channel,
+            conversationId,
+            prompt: content,
+            ...(opts.sentBySessionId === undefined ? {} : { sessionId: opts.sentBySessionId }),
+          });
+        } catch (err) {
+          if (err instanceof PendingQuestionExistsError) {
+            const r = await this.sendViaEndpoint(endpointId, body, { ...sendOptsFull, awaitDegraded: true });
+            return { ref: r.ref, degraded: 'single_flight_conflict:converted_to_inbox' };
+          }
+          throw err;
+        }
+        let ref: string;
+        let unaccounted = false;
+        try {
+          // 发送硬预算（review M4）：adapter.send 悬挂不得永久占单飞——超预算按
+          // 发送失败撤挂起报错；timeout 语义 = 「等回复」时长，发送后起算
+          const r = await Promise.race([
+            this.sendViaEndpoint(endpointId, body, sendOptsFull),
+            new Promise<never>((_, reject) => {
+              const budget = setTimeout(
+                () => reject(new Error(`send_timeout: adapter.send did not settle within ${SEND_AWAIT_BUDGET_MS}ms`)),
+                SEND_AWAIT_BUDGET_MS,
+              );
+              budget.unref?.();
+            }),
+          ]);
+          ref = r.ref;
+        } catch (err) {
+          if (!(err instanceof DeliveredUnaccountedError)) {
+            // 消息没发出去：挂起撤掉、原样报错（绝不留一个等不到答案的挂起）
+            pending.release(question.questionId, 'send-failed');
+            throw err;
+          }
+          // 已送达但记账失败（review M3）：绝不报失败诱导重发——有 ref 继续挂起
+          //（答案仍可回来，结果带 delivered_but_unaccounted 标注）；无 ref 无锚
+          // 可回，撤挂起但如实报「已送达」
+          if (err.ref === undefined) {
+            pending.release(question.questionId, 'unaccounted');
+            return { ref: 'unaccounted', reply: null, degraded: 'delivered_but_unaccounted' };
+          }
+          ref = err.ref;
+          unaccounted = true;
+        }
+        pending.attachMessageRef(question.questionId, ref);
+        const wait = await pending.waitFor(question.questionId, timeoutMs);
+        const note = unaccounted ? { degraded: 'delivered_but_unaccounted' as const } : {};
+        if (wait.kind === 'answered') {
+          return { ref, reply: { content: wait.answer.content, via: wait.answer.via }, ...note };
+        }
+        if (wait.kind === 'timeout') {
+          // 超时显式「未回复」（§1：reply=null + 标注，绝不假完成）；迟到回复走
+          // first-wins：后续到 inbox（路由层 late-reply 压制，§4 兑现）
+          return { ref, reply: null, degraded: 'timeout:no_reply' };
+        }
+        return { ref, reply: null, degraded: 'released:before_reply' };
+      },
       // 回复收件箱读面（review H3：按调用会话租户收口——tenantGateAllows 同源闸；
       // review L2：损坏行错误随行上浮，工具面与管理面同套可见性纪律）
       readReplies: async (filter, actor) => {
@@ -8308,6 +8449,18 @@ export class Gateway {
 
     // 3. 确保 Runtime 已注册远程执行腿（构建/挂载在 run 实例进程内懒建 get-or-mount）
     this.ensureRuntimeAgent(agent);
+
+    // 对话→会话定位登记（B-3 忙判定素材）：无论消息去向如何，「该对话的主权
+    // 会话是哪个」都更新；活跃度单源在 isSovereignActive（会话历史），此表
+    // 不承载活跃语义（review H1：答案认领不把对话标忙）
+    {
+      const key = this.conversationKey(msg.channel, msg.conversationId);
+      this.conversationSessions.set(key, sessionKey);
+      if (this.conversationSessions.size > 4096) {
+        const oldest = this.conversationSessions.keys().next().value;
+        if (oldest !== undefined) this.conversationSessions.delete(oldest);
+      }
+    }
 
     // 3. 回复路由（批 B-2，arch/outbound-messaging.md §3/§5）：L1 锚点认领 /
     // 端点策略消费 / L2 主权透传 / L3 唯一挂起。consume = 已认领或入收件箱

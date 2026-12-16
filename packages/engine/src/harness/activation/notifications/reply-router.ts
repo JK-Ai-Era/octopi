@@ -55,6 +55,11 @@ export interface ReplyRouteInput {
   hint?: { messageId?: string; quotedText?: string };
   /** 关联命中时的出站端点（entry.endpointId 解析；端点缺失 = undefined） */
   endpoint?: ReplyRouteEndpoint;
+  /** 关联命中的出站消息是否带 await 降级标记（review H2：降级=引用回复承诺进 inbox） */
+  anchorAwaitDegraded?: boolean;
+  /** 该 messageRef 对应的挂起问题（**任意状态**——first-wins 后续回复压制判定用；
+   *  由调用方经 store.byMessageRef 解析传入） */
+  anchorQuestion?: PendingQuestion;
   sender: ReplyRouteSender;
   /** 本对话的 pending 问题（单飞下至多一条） */
   pendingForConversation: PendingQuestion[];
@@ -67,7 +72,14 @@ export type ReplyRouteDecision =
   | { kind: 'trigger-run'; messageRef: string; endpointId: string }
   | {
       kind: 'inbox';
-      reason: 'policy-inbox' | 'non-target' | 'unlinked' | 'policy-not-implemented' | 'endpoint-missing';
+      reason:
+        | 'policy-inbox'
+        | 'non-target'
+        | 'unlinked'
+        | 'late-reply'
+        | 'await-degraded'
+        | 'policy-not-implemented'
+        | 'endpoint-missing';
       attribution: 'target' | 'non-target';
     }
   | { kind: 'passthrough' };
@@ -97,7 +109,7 @@ export function isTargetSender(sender: ReplyRouteSender, target: string): boolea
  * @returns 去向裁决（claim-pending / trigger-run / inbox / passthrough）
  */
 export function routeInboundReply(input: ReplyRouteInput): ReplyRouteDecision {
-  const { correlation, hint, endpoint, sender, pendingForConversation, hasSovereignSession } = input;
+  const { correlation, hint, endpoint, sender, pendingForConversation, hasSovereignSession, anchorQuestion, anchorAwaitDegraded } = input;
   // 显式锚点 = SPI 锚点键有实值（与关联器 hasAnchor 同判据）；空对象/纯空白不算
   const anchored =
     (hint?.messageId?.trim() ?? '') !== '' || (hint?.quotedText?.trim() ?? '') !== '';
@@ -114,17 +126,25 @@ export function routeInboundReply(input: ReplyRouteInput): ReplyRouteDecision {
 
     if (ref !== undefined && ref !== '') {
       // L1 认领（§4 恒可用不受 replyPolicy 收窄）——但身份闸照常（review H2）
-      const claimable = pendingForConversation.find((q) => q.messageRef === ref);
-      if (claimable) {
-        if (identityOk) {
-          return { kind: 'claim-pending', questionId: claimable.questionId, via: 'reply-anchor' };
-        }
-        return { kind: 'inbox', reason: 'non-target', attribution };
+      const claimable = anchorQuestion?.status === 'pending' ? anchorQuestion : undefined;
+      if (claimable && identityOk) {
+        return { kind: 'claim-pending', questionId: claimable.questionId, via: 'reply-anchor' };
       }
       // 端点缺失先于身份判（无端点即无 acceptReplyFrom 可裁——如实报缺，不拿
       // 无目标的空比较冒充身份结论）
       if (!endpoint) return { kind: 'inbox', reason: 'endpoint-missing', attribution };
+      // 身份是安全面：优先于 late-reply/await-degraded 的去向判定
       if (!identityOk) return { kind: 'inbox', reason: 'non-target', attribution };
+      // first-wins 后续回复压制（§4「后续回复全进收件箱」）：该 messageRef 是
+      //（或曾是）挂起问题且已 settled → 强制 inbox，**覆盖**端点策略（trigger
+      // 不得起新 run——late-reply 是答案语义不是新对话）；await 降级消息的
+      // 引用回复同理（review H2：降级=承诺进 inbox，标签兑现为机制）
+      if (anchorQuestion !== undefined && anchorQuestion.status !== 'pending') {
+        return { kind: 'inbox', reason: 'late-reply', attribution };
+      }
+      if (anchorAwaitDegraded === true) {
+        return { kind: 'inbox', reason: 'await-degraded', attribution };
+      }
       if (endpoint.replyPolicy === 'resume-origin') {
         // v2 明确后置（§5）：配置校验已拒此值；防御面也绝不静默回落——显式落收件箱留痕
         return { kind: 'inbox', reason: 'policy-not-implemented', attribution };
@@ -141,10 +161,12 @@ export function routeInboundReply(input: ReplyRouteInput): ReplyRouteDecision {
 
   // 无锚点：L2 主权会话透传（用户正在聊的对话流，不打断）
   if (hasSovereignSession) return { kind: 'passthrough' };
-  // L3：协议里唯一的推断——恰一个挂起且对话空闲、且发送者是问题归属对话的本人
-  //（身份口径照常生效，review H2）才归属；必须标注 auto-attributed
+  // L3：协议里唯一的推断——恰一个挂起且对话空闲、**问题已发出**（messageRef
+  // 已挂——review M1：register 与发送之间的占位窗口不得被答非所问地认领）、
+  // 且发送者是问题归属对话的本人（身份口径照常生效，review H2）才归属；
+  // 必须标注 auto-attributed
   const only = pendingForConversation.length === 1 ? pendingForConversation[0] : undefined;
-  if (only && isTargetSender(sender, only.conversationId)) {
+  if (only && only.messageRef !== undefined && isTargetSender(sender, only.conversationId)) {
     return { kind: 'claim-pending', questionId: only.questionId, via: 'auto-attributed' };
   }
   return { kind: 'passthrough' };

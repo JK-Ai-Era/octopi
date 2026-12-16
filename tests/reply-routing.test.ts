@@ -152,6 +152,46 @@ describe('PendingQuestionStore', () => {
     expect(store.release(q.questionId, 'again')).toBe(false);
     expect(store.claim(q.questionId, { content: 'x', via: 'reply-anchor', replyRef: 'r' })).toBeNull();
   });
+
+  it('attachMessageRef：仅 pending 且未挂 ref 时回填（B-3 先占单飞后发送）', () => {
+    const store = new PendingQuestionStore();
+    const q = store.register({ channel: 'c', conversationId: 'u', prompt: 'p' });
+    expect(store.attachMessageRef(q.questionId, 'msg-1')).toBe(true);
+    expect(store.attachMessageRef(q.questionId, 'msg-2')).toBe(false); // 已挂不覆盖
+    expect(store.get(q.questionId)?.messageRef).toBe('msg-1');
+  });
+
+  it('waitFor：认领唤醒 answered；超时翻转 timeout（不留 pending 尸体）', async () => {
+    const store = new PendingQuestionStore();
+    const q = store.register({ channel: 'c', conversationId: 'u', prompt: 'p' });
+    const waiting = store.waitFor(q.questionId, 5_000);
+    // 多 waiter 同唤（review M6）
+    const waiting2 = store.waitFor(q.questionId, 5_000);
+    store.claim(q.questionId, { content: 'A', via: 'reply-anchor', replyRef: 'r' });
+    expect(await waiting).toMatchObject({ kind: 'answered', answer: { content: 'A' } });
+    expect(await waiting2).toMatchObject({ kind: 'answered', answer: { content: 'A' } });
+    // 超时路径（另一个问题，1ms 真等）
+    const q2 = store.register({ channel: 'c', conversationId: 'v', prompt: 'p' });
+    expect(await store.waitFor(q2.questionId, 1)).toEqual({ kind: 'timeout' });
+    expect(store.get(q2.questionId)?.status).toBe('released');
+    expect(store.get(q2.questionId)?.releasedReason).toBe('timeout');
+  });
+
+  it('waitFor 入参防御（review L4）：非法 timeoutMs fail-loud reject', async () => {
+    const store = new PendingQuestionStore();
+    const q = store.register({ channel: 'c', conversationId: 'u', prompt: 'p' });
+    await expect(store.waitFor(q.questionId, Number.POSITIVE_INFINITY)).rejects.toThrow(/invalid_timeout_ms/);
+    await expect(store.waitFor(q.questionId, 0)).rejects.toThrow(/invalid_timeout_ms/);
+  });
+
+  it('waitFor：release 唤醒 released；未知问题即回 released（不悬挂）', async () => {
+    const store = new PendingQuestionStore();
+    const q = store.register({ channel: 'c', conversationId: 'u', prompt: 'p' });
+    const waiting = store.waitFor(q.questionId, 5_000);
+    store.release(q.questionId, 'cancelled');
+    expect(await waiting).toEqual({ kind: 'released', reason: 'cancelled' });
+    expect(await store.waitFor('q-nope', 5_000)).toEqual({ kind: 'released', reason: 'unknown_question' });
+  });
 });
 
 describe('routeInboundReply — 三层裁决', () => {
@@ -162,9 +202,25 @@ describe('routeInboundReply — 三层裁决', () => {
     };
     const decided = routeInboundReply(input({
       pendingForConversation: [q],
+      anchorQuestion: q, // 调用方经 store.byMessageRef 解析（任意状态）
       endpoint: { ...ep, replyPolicy: 'inbox' }, // 即便 inbox 策略也不拦截认领
     }));
     expect(decided).toEqual({ kind: 'claim-pending', questionId: 'q-1', via: 'reply-anchor' });
+  });
+
+  it('first-wins 后续回复压制（§4）：问题已 settled → late-reply 强制 inbox，覆盖 trigger 策略', () => {
+    const answered = {
+      questionId: 'q-1', channel: 'weixin', conversationId: 'u', messageRef: 'msg-1',
+      askedAt: 1, prompt: 'p', status: 'answered' as const,
+      answer: { content: 'A', via: 'reply-anchor' as const, at: 2, replyRef: 'rep-1' },
+    };
+    const decided = routeInboundReply(input({ anchorQuestion: answered }));
+    expect(decided).toEqual({ kind: 'inbox', reason: 'late-reply', attribution: 'target' });
+  });
+
+  it('await 降级压制（review H2 承诺兑现）：awaitDegraded 消息的引用回复强制 inbox', () => {
+    const decided = routeInboundReply(input({ anchorAwaitDegraded: true }));
+    expect(decided).toEqual({ kind: 'inbox', reason: 'await-degraded', attribution: 'target' });
   });
 
   it('端点策略：trigger 目标本人 → trigger-run；inbox 策略 → 收件箱', () => {
@@ -246,9 +302,19 @@ describe('routeInboundReply — 三层裁决', () => {
     };
     const decided = routeInboundReply(input({
       pendingForConversation: [q],
+      anchorQuestion: q,
       sender: { senderId: 'ou_member', conversationId: 'oc_group', isGroupChat: true },
     }));
     expect(decided).toEqual({ kind: 'inbox', reason: 'non-target', attribution: 'non-target' });
+  });
+
+  it('L3：占位窗口不认领（review M1）：messageRef 未挂=问题未发出，消息如实透传', () => {
+    const q = {
+      questionId: 'q-9', channel: 'weixin', conversationId: 'user@im.wechat', messageRef: undefined,
+      askedAt: 1, prompt: 'p', status: 'pending' as const,
+    };
+    const decided = routeInboundReply(input({ correlation: miss, pendingForConversation: [q] }));
+    expect(decided).toEqual({ kind: 'passthrough' });
   });
 
   it('无挂起/无主权/无锚点 → passthrough（普通新消息，既有行为）', () => {

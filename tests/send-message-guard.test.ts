@@ -49,9 +49,10 @@ type FakeChannels = Map<
 function setup(
   adapterSend?: (msg: Record<string, unknown>) => Promise<void | { providerMessageId?: string }>,
 ) {
+  const sessionStore = new InMemorySessionStore();
   const gateway = new Gateway(
     { agents: [makeAgent('assistant')], knowledge: { service: { manageLocal: false } } } as never,
-    new InMemorySessionStore(),
+    sessionStore,
   );
   const send = adapterSend ?? vi.fn(async () => undefined);
   const registry = new EndpointRegistry(join(dir, 'notifications'));
@@ -82,6 +83,15 @@ function setup(
           commitReplyLog?: (dispatchOk: boolean) => void;
         }
     >;
+    messageToolDeps: () => {
+      send: (
+        endpointId: string,
+        content: string,
+        opts: Record<string, unknown>,
+      ) => Promise<Record<string, unknown>>;
+    };
+    conversationSessions: Map<string, string>;
+    store: { save(sessionId: string, data: unknown): Promise<void> };
     sendViaEndpoint: (
       endpointId: string,
       content: string,
@@ -95,7 +105,7 @@ function setup(
   g.replyLog = replyLog;
   g.replyPendingQuestions = replyPending;
   g.newReplyRef = newReplyRef;
-  return { gateway, g, registry, outboundLog, replyLog, replyPending, send };
+  return { gateway, g, registry, outboundLog, replyLog, replyPending, send, sessionStore };
 }
 
 function addEndpoint(
@@ -414,5 +424,85 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
     const { g } = setup(sendWithReceipt());
     const routed = await g.applyReplyRouting(msgFixture({}), 'sess-chat', '今天天气？');
     expect(routed).toEqual({ outcome: 'dispatch', dispatchSessionId: 'sess-chat', content: '今天天气？' });
+  });
+});
+
+describe('send_message awaitReply 时序（批 B-3）', () => {
+  it('answered：挂起到认领，答案进工具结果槽；发送内容带 L1 引导语', async () => {
+    const { g, replyPending, send } = setup(sendWithReceipt());
+    addEndpoint(g.endpointRegistry, 'endpoint-a', {});
+    const pendingSend = g.messageToolDeps().send('endpoint-a', '问题：选哪个？', {
+      awaitReply: true,
+      timeoutMs: 5_000,
+      sentBySessionId: 'sess-1',
+    });
+    // 发送内容带 §6 await 引导语
+    expect((vi.mocked(send).mock.calls[0]?.[0] as { content: string }).content).toContain('引用回复此条即可');
+    // 发送链走完后 messageRef 才回锚（attachMessageRef 在 sendViaEndpoint 返回后）
+    await new Promise((r) => setTimeout(r, 0));
+    const q = replyPending.pendingFor('feishu', 'me@corp.com')[0]!;
+    expect(q.messageRef).toBeTruthy(); // attachMessageRef 已回锚
+    replyPending.claim(q.questionId, { content: '选 A', via: 'reply-anchor', replyRef: 'rep-1' });
+    expect(await pendingSend).toMatchObject({
+      reply: { content: '选 A', via: 'reply-anchor' },
+    });
+  });
+
+  it('timeout：reply=null + 显式未回复标注（绝不假完成）；挂起翻转不留尸体', async () => {
+    const { g, replyPending } = setup(sendWithReceipt());
+    addEndpoint(g.endpointRegistry, 'endpoint-a', {});
+    const got = await g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 1 });
+    expect(got).toMatchObject({ reply: null, degraded: 'timeout:no_reply' });
+    expect(replyPending.pendingFor('feishu', 'me@corp.com')).toEqual([]);
+  });
+
+  it('通道忙降级：目标对话在聊（入站活动窗口内）→ 显式 degraded，不挂起不失败', async () => {
+    const { g, replyPending } = setup(sendWithReceipt());
+    addEndpoint(g.endpointRegistry, 'endpoint-a', {});
+    // 真实判定路径（review M6）：定位映射 + 会话历史活跃（isSovereignActive 单源）
+    g.conversationSessions.set('feishu:me@corp.com', 'sess-busy');
+    await g.store.save('sess-busy', {
+      messages: [{ timestamp: Date.now() }],
+    });
+    const got = await g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 5_000 });
+    expect(got).toMatchObject({ degraded: 'channel_busy:converted_to_inbox' });
+    expect('reply' in got).toBe(false);
+    expect(replyPending.pendingFor('feishu', 'me@corp.com')).toEqual([]); // 未挂起
+  });
+
+  it('单飞冲突降级：同对话已有挂起 → 显式 degraded（消息照发不静默）', async () => {
+    const { g, replyPending, send } = setup(sendWithReceipt());
+    addEndpoint(g.endpointRegistry, 'endpoint-a', {});
+    const existing = replyPending.register({ channel: 'feishu', conversationId: 'me@corp.com', prompt: '先来的' });
+    const got = await g.messageToolDeps().send('endpoint-a', '后来的', { awaitReply: true, timeoutMs: 5_000 });
+    expect(got).toMatchObject({ degraded: 'single_flight_conflict:converted_to_inbox' });
+    expect(vi.mocked(send).mock.calls).toHaveLength(1); // 消息照发
+    // review M6：降级动作不得破坏既有挂起（先到问题仍 pending 可被答）
+    expect(replyPending.get(existing.questionId)?.status).toBe('pending');
+  });
+
+  it('H1a 钉：答案认领不把对话标忙——认领后紧接第二次 await 不降级（会话历史事实源）', async () => {
+    const { g, replyPending } = setup(sendWithReceipt());
+    addEndpoint(g.endpointRegistry, 'endpoint-a', {});
+    // 第一次 await + 立即认领（答案不进会话历史）
+    const first = g.messageToolDeps().send('endpoint-a', '第一问', { awaitReply: true, timeoutMs: 5_000 });
+    await new Promise((r) => setTimeout(r, 0));
+    const q1 = replyPending.pendingFor('feishu', 'me@corp.com')[0]!;
+    replyPending.claim(q1.questionId, { content: '答一', via: 'reply-anchor', replyRef: 'rep-1' });
+    expect(await first).toMatchObject({ reply: { content: '答一' } });
+    // 第二次 await：不因刚才的认领被 busy 降级（忙判定看会话历史而非入站流）
+    const second = await g.messageToolDeps().send('endpoint-a', '第二问', { awaitReply: true, timeoutMs: 1 });
+    expect(second.degraded).toBe('timeout:no_reply'); // 正常挂起并超时，非 busy 降级
+  });
+
+  it('发送失败：挂起撤掉（release send-failed）并原样报错，不留等不到答案的挂起', async () => {
+    const { g, replyPending } = setup(async () => {
+      throw new Error('adapter_down');
+    });
+    addEndpoint(g.endpointRegistry, 'endpoint-a', {});
+    await expect(
+      g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 5_000 }),
+    ).rejects.toThrow(/adapter_down/);
+    expect(replyPending.pendingFor('feishu', 'me@corp.com')).toEqual([]);
   });
 });

@@ -14,6 +14,17 @@
 
 import { randomBytes } from 'node:crypto';
 
+/**
+ * 对话键归一（单源）：忙判定/单飞/L3 匹配同一口径——大小写与两端空白不参与
+ * 比较（review L1：邮件地址大小写、配置空白会导致静默失配）。
+ *
+ * @param conversationId - 原始会话 id
+ * @returns 归一后的比较键
+ */
+export function normalizeConversationId(conversationId: string): string {
+  return conversationId.trim().toLowerCase();
+}
+
 export interface PendingQuestion {
   /** 挂起问题引用（q-*，不透明） */
   questionId: string;
@@ -50,6 +61,8 @@ export class PendingQuestionExistsError extends Error {
 
 export class PendingQuestionStore {
   private readonly questions = new Map<string, PendingQuestion>();
+  /** 等待者（B-3 await 时序）：claim/release 时逐一唤醒；每 waiter 只 settle 一次 */
+  private readonly waiters = new Map<string, Set<(result: PendingWaitResult) => void>>();
 
   /**
    * 登记一个挂起问题（单飞约束：同对话已有 pending 即抛）。
@@ -61,6 +74,7 @@ export class PendingQuestionStore {
   register(input: PendingQuestionInput): PendingQuestion {
     const existing = this.pendingFor(input.channel, input.conversationId)[0];
     if (existing) throw new PendingQuestionExistsError(existing.questionId);
+    this.pruneSettled();
     const question: PendingQuestion = {
       questionId: `q-${randomBytes(8).toString('hex')}`,
       askedAt: Date.now(),
@@ -87,6 +101,7 @@ export class PendingQuestionStore {
     if (!q || q.status !== 'pending') return null;
     q.status = 'answered';
     q.answer = { ...answer, at: Date.now() };
+    this.notify(questionId, { kind: 'answered', answer: q.answer });
     return q;
   }
 
@@ -102,6 +117,7 @@ export class PendingQuestionStore {
     if (!q || q.status !== 'pending') return false;
     q.status = 'released';
     q.releasedReason = reason;
+    this.notify(questionId, reason === 'timeout' ? { kind: 'timeout' } : { kind: 'released', reason });
     return true;
   }
 
@@ -113,9 +129,37 @@ export class PendingQuestionStore {
    * @returns pending 问题（新→旧）
    */
   pendingFor(channel: string, conversationId: string): PendingQuestion[] {
+    const key = normalizeConversationId(conversationId);
     return [...this.questions.values()]
-      .filter((q) => q.status === 'pending' && q.channel === channel && q.conversationId === conversationId)
+      .filter(
+        (q) =>
+          q.status === 'pending' &&
+          q.channel === channel &&
+          normalizeConversationId(q.conversationId) === key,
+      )
       .sort((a, b) => b.askedAt - a.askedAt);
+  }
+
+  /**
+   * 按出站 messageRef 找问题（**任意状态**——first-wins 后续回复的压制判定
+   * 需要知道「这条消息曾是问题且已 settled」）。
+   *
+   * @param messageRef - 出站 messageRef
+   * @returns 匹配问题（同 ref 多条时取最近）或 undefined
+   */
+  byMessageRef(messageRef: string): PendingQuestion | undefined {
+    return [...this.questions.values()]
+      .filter((q) => q.messageRef === messageRef)
+      .sort((a, b) => b.askedAt - a.askedAt)[0];
+  }
+
+  /** 终态条目裁剪（review L3：answered/released 永不清理会单调增长）：
+   *  只裁 settled 且超过保留窗的（晚到回复的 late-reply 判定要靠历史） */
+  private pruneSettled(): void {
+    const cutoff = Date.now() - 48 * 60 * 60_000;
+    for (const [id, q] of this.questions) {
+      if (q.status !== 'pending' && q.askedAt < cutoff) this.questions.delete(id);
+    }
   }
 
   /**
@@ -138,4 +182,79 @@ export class PendingQuestionStore {
       .filter((q) => q.status === 'pending')
       .sort((a, b) => b.askedAt - a.askedAt);
   }
+
+  /**
+   * 回锚出站 messageRef（B-3 await：先占单飞后发送，ref 发送后才回填）。
+   * 仅 pending 且未挂 ref 时生效。
+   *
+   * @param questionId - 目标问题
+   * @param messageRef - 发问所依附的出站 messageRef
+   * @returns 是否回填成功
+   */
+  attachMessageRef(questionId: string, messageRef: string): boolean {
+    const q = this.questions.get(questionId);
+    if (!q || q.status !== 'pending' || q.messageRef !== undefined) return false;
+    q.messageRef = messageRef;
+    return true;
+  }
+
+  /**
+   * 等待答案/超时/释放（B-3 await 时序核心）。计时器在本方法内起（unref）；
+   * 超时走 release('timeout')——状态翻转不留 pending 尸体，等待者同时被唤醒。
+   *
+   * @param questionId - 目标问题
+   * @param timeoutMs - 超时毫秒（正有限数；入参闸在工具层）
+   * @returns 等待结果（answered/timeout/released 三态）
+   */
+  waitFor(questionId: string, timeoutMs: number): Promise<PendingWaitResult> {
+    // 入参防御（review L4）：共享 store 不托付安全给调用层——Infinity/NaN 会被
+    // setTimeout 静默钳成立即超时，那是假语义
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      return Promise.reject(new Error(`invalid_timeout_ms: ${String(timeoutMs)}`));
+    }
+    const q = this.questions.get(questionId);
+    if (!q) return Promise.resolve({ kind: 'released', reason: 'unknown_question' });
+    if (q.status === 'answered') {
+      // 防御（review L4）：answered 无 answer 不死等——如实 released
+      return q.answer
+        ? Promise.resolve({ kind: 'answered', answer: q.answer })
+        : Promise.resolve({ kind: 'released', reason: 'answered_without_answer' });
+    }
+    if (q.status === 'released') {
+      return Promise.resolve(
+        q.releasedReason === 'timeout' ? { kind: 'timeout' } : { kind: 'released', reason: q.releasedReason ?? 'released' },
+      );
+    }
+    return new Promise((resolve) => {
+      const settle = (result: PendingWaitResult): void => {
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        // 超时翻转状态并经 notify 唤醒；release 失败（已被先到回复认领）时
+        // 认领的 notify 已经 settle 过——双 settle 被 waiters 一次性语义挡掉
+        this.release(questionId, 'timeout');
+      }, timeoutMs);
+      timer.unref?.();
+      let set = this.waiters.get(questionId);
+      if (!set) {
+        set = new Set();
+        this.waiters.set(questionId, set);
+      }
+      set.add(settle);
+    });
+  }
+
+  private notify(questionId: string, result: PendingWaitResult): void {
+    const set = this.waiters.get(questionId);
+    if (!set) return;
+    this.waiters.delete(questionId);
+    for (const settle of set) settle(result);
+  }
 }
+
+/** await 等待结果（arch/outbound-messaging.md §4：超时显式、绝不假完成） */
+export type PendingWaitResult =
+  | { kind: 'answered'; answer: NonNullable<PendingQuestion['answer']> }
+  | { kind: 'timeout' }
+  | { kind: 'released'; reason: string };

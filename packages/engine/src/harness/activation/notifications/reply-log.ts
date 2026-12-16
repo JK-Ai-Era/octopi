@@ -94,6 +94,7 @@ export interface ReplyLogEntry {
     | 'non-target'
     | 'unlinked'
     | 'late-reply'
+    | 'await-degraded'
     | 'policy-not-implemented'
     | 'endpoint-missing'
     | 'trigger-failed';

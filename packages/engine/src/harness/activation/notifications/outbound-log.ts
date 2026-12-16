@@ -49,6 +49,12 @@ export interface OutboundLogEntry {
   /** provider 消息 id（adapter.send 回执 ChannelSendReceipt.providerMessageId 填充；
    *  provider 无 id 时缺省——回复关联 L1 的回锚面） */
   providerMessageId?: string;
+  /** await 降级标记（arch/outbound-messaging.md §4）：此消息的 awaitReply 未挂起
+   *（通道忙/单飞冲突）——其**引用回复承诺进 inbox**（路由层强制，覆盖端点策略） */
+  awaitDegraded?: true;
+  /** 请求原文（审计面：content 是实际送达内容——await 引导语等宿主尾注会拼进
+   *  content；此处留模型原文，review M5「审计两全」） */
+  requestedContent?: string;
   /** 发送时间（epoch ms） */
   sentAt: number;
   /** 发送结果 */

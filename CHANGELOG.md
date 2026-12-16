@@ -6,6 +6,42 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.152.0 (2026-12-17)
+
+### Added
+
+- **批 B-3 await 时序**（`arch/outbound-messaging.md` §4）：`send_message` 加
+  `awaitReply`/`timeout`（严格闸：布尔/正有限数/≤1h fail-loud、timeout 依赖
+  awaitReply；缺省 5min 单源常量）——工具调用挂起到答案进**工具结果槽**；
+  超时 `reply: null` + 显式标注（绝不假完成）。
+- **PendingQuestionStore 等待面**：`waitFor`（answered/timeout/released 三态，
+  计时器 unref、超时翻转状态不留尸体）+ `attachMessageRef`（先占单飞后发送、
+  ref 回填）+ `byMessageRef`（任意状态查询）+ 终态裁剪（48h）+ 入参防御。
+- **降级承诺兑现**（`converted_to_inbox` 标签 → 机制）：通道忙/单飞冲突降级的
+  消息落账 `awaitDegraded`，其**引用回复强制进 inbox**（路由层压制端点策略——
+  trigger 不得起新 run）；问题已 settled 的后续引用回复落 `late-reply` 强制
+  inbox（§4「后续回复全进收件箱」兑现）。
+- **单源主权判定 `isSovereignActive`**：入站 L2 与 await 通道忙共用同一会话
+  历史事实源（`conversationSessions` 定位映射 + 归一化键）。
+- await 引导语「（引用回复此条即可 / quote-reply this message）」（已含不重复；
+  模型原文留痕 `requestedContent` 审计字段）。
+
+### Fixed
+
+- **已送达但记账失败不再诱导重发**（review M3）：`DeliveredUnaccountedError`
+  结构化（delivered 事实随错误走）——有 ref 继续挂起、结果带
+  `delivered_but_unaccounted`；无 ref 撤挂起但如实报已送达。
+- **L3 占位窗口不认领**（review M1）：messageRef 未挂（问题未发出）的挂起
+  不得被答非所问地认领。
+- 发送硬预算（review M4）：adapter.send 悬挂不永久占单飞（30s 预算，timeout
+  语义 = 等回复时长，发送后起算）。
+- 忙判定与 L2 双事实源合一（review H1）：删 inboundActivity（答案认领不再把
+  对话标忙、长 run 后不再假空闲）；对话键归一（review L1）。
+- `waitFor` 入参防御（review L4：Infinity/NaN 不再被 setTimeout 静默钳制）；
+  degraded 收紧为联合类型（review L5）。
+
+---
+
 ## v0.151.0 (2026-12-16)
 
 ### Added

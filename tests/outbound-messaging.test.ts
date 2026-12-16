@@ -204,6 +204,40 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
     ).rejects.toThrow(/endpoint_unpaired/);
   });
 
+  it('send await：结果面透传 reply/degraded（B-3 语义面）', async () => {
+    const send = vi.fn(async () => ({ ref: 'msg-1', reply: { content: 'A', via: 'reply-anchor' as const } }));
+    const got = (await executeMessageToolAction(
+      'send',
+      { endpoint: 'endpoint-a', content: 'hi', awaitReply: true },
+      actor,
+      { send, readReplies: emptyRead },
+    )) as Record<string, unknown>;
+    expect(got).toEqual({ messageRef: 'msg-1', delivered: true, reply: { content: 'A', via: 'reply-anchor' } });
+    expect((send.mock.calls[0] as unknown[] | undefined)?.[2]).toMatchObject({ awaitReply: true });
+    // 超时面：reply:null + 显式标注（绝不假完成）
+    const timeoutSend = vi.fn(async () => ({ ref: 'msg-2', reply: null, degraded: 'timeout:no_reply' as const }));
+    const timed = (await executeMessageToolAction(
+      'send',
+      { endpoint: 'endpoint-a', content: 'hi', awaitReply: true, timeout: 1000 },
+      actor,
+      { send: timeoutSend, readReplies: emptyRead },
+    )) as Record<string, unknown>;
+    expect(timed).toEqual({ messageRef: 'msg-2', delivered: true, reply: null, degraded: 'timeout:no_reply' });
+    expect((timeoutSend.mock.calls[0] as unknown[] | undefined)?.[2]).toMatchObject({ timeoutMs: 1000 });
+  });
+
+  it('send await 参数闸（B-3）：awaitReply 只认布尔、timeout 只认正有限数且 ≤1h', async () => {
+    const send = vi.fn(async () => ({ ref: 'x' }));
+    const deps = { send, readReplies: emptyRead };
+    await expect(executeMessageToolAction('send', { endpoint: 'e', content: 'c', awaitReply: 'true' }, actor, deps)).rejects.toThrow(/awaitReply/);
+    await expect(executeMessageToolAction('send', { endpoint: 'e', content: 'c', timeout: -1 }, actor, deps)).rejects.toThrow(/timeout/);
+    await expect(executeMessageToolAction('send', { endpoint: 'e', content: 'c', timeout: Number.POSITIVE_INFINITY }, actor, deps)).rejects.toThrow(/timeout/);
+    // review L5：timeout 无 awaitReply = 无意义组合——显式拒绝，不静默作废
+    await expect(executeMessageToolAction('send', { endpoint: 'e', content: 'c', timeout: 1000 }, actor, deps)).rejects.toThrow(/requires awaitReply/);
+    await expect(executeMessageToolAction('send', { endpoint: 'e', content: 'c', awaitReply: true, timeout: 3_600_001 }, actor, deps)).rejects.toThrow(/1h/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('read_replies：过滤参数透传 + 返回 { replies, total, errors }', async () => {
     const readReplies = vi.fn(async (filter: Record<string, unknown>) => {
       expect(filter).toEqual({ ref: 'msg-1', endpointId: 'e1', includeConsumed: true, limit: 5 });

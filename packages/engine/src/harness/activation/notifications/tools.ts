@@ -21,6 +21,23 @@ import type { ReplyLogView } from './reply-log.js';
 /** 发起来源（与 OutboundLog.kind 对齐；执行器侧落出站记录用） */
 export type MessageToolAction = 'send' | 'read_replies';
 
+/** awaitReply 缺省超时（arch/outbound-messaging.md §1「缺省跟全局」的操作化单源；毫秒） */
+export const DEFAULT_AWAIT_TIMEOUT_MS = 5 * 60_000;
+/** await 挂起上限（资源占用收窄面；超限 fail-loud 拒绝，不静默钳制） */
+export const MAX_AWAIT_TIMEOUT_MS = 60 * 60_000;
+
+/**
+ * 显式降级码（review L5：自由字符串拼错无类型拦截——收紧为联合）。
+ * `converted_to_inbox` 为规格 §0 拍板词：降级消息的**引用回复**承诺进收件箱
+ *（机制兑现：OutboundLogEntry.awaitDegraded → 路由层强制 inbox）。
+ */
+export type MessageToolDegraded =
+  | 'channel_busy:converted_to_inbox'
+  | 'single_flight_conflict:converted_to_inbox'
+  | 'timeout:no_reply'
+  | 'delivered_but_unaccounted'
+  | 'released:before_reply';
+
 /**
  * 跨通道配对桥：run 侧工具 handler → gateway 执行器。
  * 实现方走 `notify('message_tool_call')` + `control('messageToolResult')` 配对。
@@ -40,14 +57,20 @@ export interface MessageToolDeps {
    *
    * @param endpointId - 端点 id
    * @param content - 发送内容
-   * @param opts - 归属（发起会话）
-   * @returns 出站记录（`ref` 即 messageRef）
+   * @param opts - 归属（发起会话）+ await 时序（B-3）
+   * @returns messageRef + await 语义面：`reply`=答案（only await answered）；
+   *   `reply: null`=超时显式「未回复」标注（绝不假完成）；`degraded`=显式降级
+   *   （channel_busy / single_flight_conflict → converted_to_inbox）
    */
   send(
     endpointId: string,
     content: string,
-    opts: { sentBySessionId?: string },
-  ): Promise<{ ref: string }>;
+    opts: { sentBySessionId?: string; awaitReply?: boolean; timeoutMs?: number },
+  ): Promise<{
+    ref: string;
+    reply?: { content: string; via: 'reply-anchor' | 'auto-attributed' } | null;
+    degraded?: MessageToolDegraded;
+  }>;
   /**
    * 读回复收件箱（arch/outbound-messaging.md §5：agent 显式拉取面）。
    *
@@ -120,6 +143,8 @@ export async function executeMessageToolAction(
   }
   const endpoint = args.endpoint;
   const content = args.content;
+  const awaitReply = args.awaitReply;
+  const timeout = args.timeout;
   if (typeof endpoint !== 'string' || endpoint.trim() === '') {
     throw new Error('send_message: endpoint is required (non-empty string)');
   }
@@ -130,10 +155,34 @@ export async function executeMessageToolAction(
     // 归属是 messageRef 契约字段（§1）：无归属宁可不发，不静默丢锚点（review L4）
     throw new Error('send_message: missing sessionId (messageRef attribution requires it)');
   }
-  const entry = await deps.send(endpoint.trim(), content, {
+  // await 时序参数严格闸（B-3）：布尔只认布尔、超时只认正有限数（毫秒）；
+  // 超限 fail-loud 拒绝（上限 = 资源占用收窄面，不静默钳制）
+  if (awaitReply !== undefined && typeof awaitReply !== 'boolean') {
+    throw new Error('send_message: awaitReply must be a boolean when provided');
+  }
+  if (timeout !== undefined) {
+    // review L5：timeout 不随 awaitReply 静默作废——组合无意义即显式拒绝
+    if (awaitReply !== true) {
+      throw new Error('send_message: timeout requires awaitReply=true');
+    }
+    if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0) {
+      throw new Error('send_message: timeout must be a positive number of milliseconds when provided');
+    }
+    if (timeout > MAX_AWAIT_TIMEOUT_MS) {
+      throw new Error(`send_message: timeout must be <= ${MAX_AWAIT_TIMEOUT_MS}ms (1h)`);
+    }
+  }
+  const result = await deps.send(endpoint.trim(), content, {
     sentBySessionId: actor.sessionId,
+    ...(awaitReply === true ? { awaitReply: true } : {}),
+    ...(typeof timeout === 'number' ? { timeoutMs: Math.ceil(timeout) } : {}),
   });
-  return { messageRef: entry.ref, delivered: true };
+  return {
+    messageRef: result.ref,
+    delivered: true,
+    ...(result.reply !== undefined ? { reply: result.reply } : {}),
+    ...(result.degraded === undefined ? {} : { degraded: result.degraded }),
+  };
 }
 
 /**
@@ -156,7 +205,7 @@ export function createMessageToolDefinitions(bridge: MessageToolBridge): Registe
       definition: {
         name: 'send_message',
         description:
-          'Send a message to a human through a configured notification endpoint (e.g. "endpoint-daily-report"). Endpoint ids are configured by the human in the Integrations page; only paired endpoints accept sends (pairing = send authorization). Returns immediately with a messageRef. Replies are handled by the endpoint\'s reply policy (inbox by default).',
+          'Send a message to a human through a configured notification endpoint (e.g. "endpoint-daily-report"). Endpoint ids are configured by the human in the Integrations page; only paired endpoints accept sends (pairing = send authorization). Returns immediately with a messageRef unless awaitReply=true, in which case the call waits for the human\'s reply (it lands in the tool result only). Replies are handled by the endpoint\'s reply policy (inbox by default). On await timeout the result says so explicitly (reply: null) — replies arriving later go to the reply inbox.',
         parameters: {
           endpoint: {
             type: 'string',
@@ -167,6 +216,18 @@ export function createMessageToolDefinitions(bridge: MessageToolBridge): Registe
             type: 'string',
             description: 'Message text to deliver.',
             required: true,
+          },
+          awaitReply: {
+            type: 'boolean',
+            description:
+              'Wait for the human\'s reply and return it in this tool result (default false = send and return immediately). If the channel is busy or another question is already pending on this conversation, the wait is explicitly degraded to the reply inbox instead of blocking.',
+            required: false,
+          },
+          timeout: {
+            type: 'number',
+            description:
+              'How long to wait for the reply, in milliseconds (default 300000 = 5min, max 3600000 = 1h). Only meaningful with awaitReply=true; on timeout the result reports "no reply" explicitly.',
+            required: false,
           },
         },
       },
