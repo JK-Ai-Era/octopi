@@ -47,7 +47,7 @@ type FakeChannels = Map<
   { send: (msg: Record<string, unknown>) => Promise<void | { providerMessageId?: string }> }
 >;
 
-function setup(
+async function setup(
   adapterSend?: (msg: Record<string, unknown>) => Promise<void | { providerMessageId?: string }>,
 ) {
   const sessionStore = new InMemorySessionStore();
@@ -93,6 +93,8 @@ function setup(
       ) => Promise<Record<string, unknown>>;
     };
     conversationSessions: Map<string, string>;
+    channelTenants: Map<string, string>;
+    jobService?: { get(id: string): { job: Record<string, unknown>; hash: string } | undefined };
     started: boolean;
     runtime: {
       listAgents(): Array<{ agentId: string }>;
@@ -114,6 +116,7 @@ function setup(
     store: {
       save(sessionId: string, data: unknown): Promise<void>;
       load(sessionId: string): Promise<unknown>;
+      delete(sessionId: string): Promise<void>;
     };
     sendViaEndpoint: (
       endpointId: string,
@@ -128,6 +131,10 @@ function setup(
   g.replyLog = replyLog;
   g.replyPendingQuestions = replyPending;
   g.newReplyRef = newReplyRef;
+  // 发送租户闸的缺省发送者（生产工具发送必带 actor 会话，此处播种其存在）
+  await g.store.save('sess-1', { primaryAgentId: 'assistant', messages: [] });
+  // 发送租户闸的 job 归属查询面（生产=JobService）：缺省 fake 按 ownership 容缺 default
+  g.jobService = { get: (id: string) => ({ job: { id }, hash: 'h' }) };
   return { gateway, g, registry, outboundLog, replyLog, replyPending, send, sessionStore };
 }
 
@@ -159,35 +166,35 @@ function addEndpoint(
 
 describe('sendViaEndpoint 三闸（review M2a）', () => {
   it('回执 providerMessageId 填进出站记录（回复关联 L1 锚点）；无回执如实缺省', async () => {
-    const { g, registry, outboundLog } = setup(async () => ({ providerMessageId: 'om-x' }));
+    const { g, registry, outboundLog } = await setup(async () => ({ providerMessageId: 'om-x' }));
     addEndpoint(registry, 'endpoint-receipt');
-    const entry = await g.sendViaEndpoint('endpoint-receipt', 'hi', { kind: 'tool' });
+    const entry = await g.sendViaEndpoint('endpoint-receipt', 'hi', { kind: 'tool', sentBySessionId: 'sess-1' });
     expect(entry.providerMessageId).toBe('om-x');
     expect(outboundLog.list({ ref: entry.ref }).entries[0]?.providerMessageId).toBe('om-x');
     // 无回执（void）不编造
-    const bare = setup();
+    const bare = await setup();
     addEndpoint(bare.registry, 'endpoint-bare');
-    const bareEntry = await bare.g.sendViaEndpoint('endpoint-bare', 'hi', { kind: 'tool' });
+    const bareEntry = await bare.g.sendViaEndpoint('endpoint-bare', 'hi', { kind: 'tool', sentBySessionId: 'sess-1' });
     expect(bareEntry.providerMessageId).toBeUndefined();
     expect(bare.outboundLog.list({ ref: bareEntry.ref }).entries[0]?.providerMessageId).toBeUndefined();
   });
 
   it('停用/未配对/超限各自拒发且不留出站记录；allowUnpaired 仅测试发送放行', async () => {
-    const { g, registry, outboundLog, send } = setup();
+    const { g, registry, outboundLog, send } = await setup();
     // 停用
     addEndpoint(registry, 'endpoint-off', { enabled: false });
-    await expect(g.sendViaEndpoint('endpoint-off', 'hi', { kind: 'tool' })).rejects.toThrow(
+    await expect(g.sendViaEndpoint('endpoint-off', 'hi', { kind: 'tool', sentBySessionId: 'sess-1' })).rejects.toThrow(
       /endpoint_disabled/,
     );
     // 未配对（配对 = 发送授权）
     addEndpoint(registry, 'endpoint-u', { pair: false });
-    await expect(g.sendViaEndpoint('endpoint-u', 'hi', { kind: 'tool' })).rejects.toThrow(
+    await expect(g.sendViaEndpoint('endpoint-u', 'hi', { kind: 'tool', sentBySessionId: 'sess-1' })).rejects.toThrow(
       /endpoint_unpaired/,
     );
     // 限速（perHour=1：首次成功后第二次拒）
     addEndpoint(registry, 'endpoint-r', { rateLimit: { perHour: 1 } });
-    await g.sendViaEndpoint('endpoint-r', 'first', { kind: 'tool' });
-    await expect(g.sendViaEndpoint('endpoint-r', 'second', { kind: 'tool' })).rejects.toThrow(
+    await g.sendViaEndpoint('endpoint-r', 'first', { kind: 'tool', sentBySessionId: 'sess-1' });
+    await expect(g.sendViaEndpoint('endpoint-r', 'second', { kind: 'tool', sentBySessionId: 'sess-1' })).rejects.toThrow(
       /endpoint_rate_limited/,
     );
     // 被拒的尝试一律不出站记录（历史与真实发送一致），只有成功那 1 条
@@ -205,7 +212,7 @@ describe('adapter 失败留痕与脱敏（review M2b/L7）', () => {
     const send = vi.fn(async (msg: Record<string, unknown>) => {
       if (msg.content === 'boom') throw new Error('SMTP 550 me@corp.com rejected');
     });
-    const { g, registry, outboundLog } = setup(send);
+    const { g, registry, outboundLog } = await setup(send);
     addEndpoint(registry, 'endpoint-a');
     await expect(
       g.sendViaEndpoint('endpoint-a', 'boom', { kind: 'tool', sentBySessionId: 'sess-1' }),
@@ -229,7 +236,7 @@ describe('adapter 失败留痕与脱敏（review M2b/L7）', () => {
 describe('记账失败不掩盖送达（review M1）', () => {
   it('出站记录失败：错误语义分明（message WAS delivered），不回写 failed、不重发', async () => {
     const send = vi.fn(async () => undefined);
-    const { g, registry } = setup(send);
+    const { g, registry } = await setup(send);
     addEndpoint(registry, 'endpoint-a');
     (g as unknown as { outboundLog: unknown }).outboundLog = {
       append: () => {
@@ -237,7 +244,7 @@ describe('记账失败不掩盖送达（review M1）', () => {
       },
       list: () => ({ entries: [], errors: [] }),
     };
-    await expect(g.sendViaEndpoint('endpoint-a', 'hi', { kind: 'tool' })).rejects.toThrow(
+    await expect(g.sendViaEndpoint('endpoint-a', 'hi', { kind: 'tool', sentBySessionId: 'sess-1' })).rejects.toThrow(
       /outbound_log_append_failed \(message WAS delivered\)/,
     );
     expect(send).toHaveBeenCalledTimes(1); // 已送达，绝不因记账失败重发
@@ -246,7 +253,7 @@ describe('记账失败不掩盖送达（review M1）', () => {
 
 describe('message_tool_call 全链（review M2d/H1 集成面）', () => {
   it('notify 执行 → messageToolResult 经 fleet 回执路由回源实例', async () => {
-    const { gateway, registry } = setup();
+    const { gateway, registry } = await setup();
     addEndpoint(registry, 'endpoint-a');
     const controls: Array<Record<string, unknown>> = [];
     (gateway as unknown as { fleet: { register: (e: unknown) => void } }).fleet.register({
@@ -326,9 +333,9 @@ function sendWithReceipt() {
 
 describe('applyReplyRouting 裁决消费（批 B-2）', () => {
   it('L1 锚点认领 pending：先于端点策略；store answered + 落账 claimed；replyRef 与落账 ref 同源', async () => {
-    const { g, replyLog, replyPending } = setup(sendWithReceipt());
+    const { g, replyLog, replyPending } = await setup(sendWithReceipt());
     addEndpoint(g.endpointRegistry, 'endpoint-r', {});
-    const sent = await g.sendViaEndpoint('endpoint-r', '问题：选哪个？', { kind: 'tool' });
+    const sent = await g.sendViaEndpoint('endpoint-r', '问题：选哪个？', { kind: 'tool', sentBySessionId: 'sess-1' });
     const q = replyPending.register({
       channel: 'feishu',
       conversationId: 'oc_1',
@@ -351,10 +358,10 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
   });
 
   it('inbox 策略：consume 落账（policy-inbox）；trigger 策略：新会话+内容锚点行+metadata.reply', async () => {
-    const { g, replyLog } = setup(sendWithReceipt());
+    const { g, replyLog } = await setup(sendWithReceipt());
     // inbox 策略（目标本人回复 → 策略拦截进收件箱）
     addEndpoint(g.endpointRegistry, 'endpoint-in', {});
-    const s1 = await g.sendViaEndpoint('endpoint-in', '通知 X', { kind: 'tool' });
+    const s1 = await g.sendViaEndpoint('endpoint-in', '通知 X', { kind: 'tool', sentBySessionId: 'sess-1' });
     const r1 = await g.applyReplyRouting(
       msgFixture({ conversationId: 'me@corp.com', replyTo: { messageId: s1.providerMessageId } }),
       'sess-chat',
@@ -391,7 +398,7 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
   });
 
   it('M5：dispatch 失败不假记 triggered——如实 inbox/trigger-failed 可见', async () => {
-    const { g, replyLog } = setup(sendWithReceipt());
+    const { g, replyLog } = await setup(sendWithReceipt());
     const created = g.endpointRegistry.create({
       id: 'endpoint-f',
       name: 'F',
@@ -400,7 +407,7 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
       replyPolicy: 'trigger',
     });
     g.endpointRegistry.update('endpoint-f', (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }), created.hash);
-    const s = await g.sendViaEndpoint('endpoint-f', '问：？', { kind: 'tool' });
+    const s = await g.sendViaEndpoint('endpoint-f', '问：？', { kind: 'tool', sentBySessionId: 'sess-1' });
     const r = await g.applyReplyRouting(
       msgFixture({ conversationId: 'oc_1', replyTo: { messageId: s.providerMessageId } }),
       'sess-chat',
@@ -415,7 +422,7 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
   });
 
   it('L3 唯一挂起 auto-attributed：无锚点+对话空闲+恰一个 pending；非本人 → inbox non-target', async () => {
-    const { g, replyLog, replyPending } = setup(sendWithReceipt());
+    const { g, replyLog, replyPending } = await setup(sendWithReceipt());
     const q = replyPending.register({ channel: 'feishu', conversationId: 'oc_1', messageRef: 'msg-x', prompt: 'p' });
     // 对话空闲：sessionKey 无历史（InMemorySessionStore 空）
     const routed = await g.applyReplyRouting(msgFixture({}), 'sess-fresh', '就选 B');
@@ -429,7 +436,7 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
     });
     // 非目标本人（群成员）+ target-only → inbox 标非本人
     addEndpoint(g.endpointRegistry, 'endpoint-n', {});
-    const s = await g.sendViaEndpoint('endpoint-n', '问：？', { kind: 'tool' });
+    const s = await g.sendViaEndpoint('endpoint-n', '问：？', { kind: 'tool', sentBySessionId: 'sess-1' });
     const r2 = await g.applyReplyRouting(
       msgFixture({
         senderId: 'ou_member',
@@ -444,13 +451,13 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
   });
 
   it('无锚点无挂起 → passthrough（L2/普通消息走既有消息流）', async () => {
-    const { g } = setup(sendWithReceipt());
+    const { g } = await setup(sendWithReceipt());
     const routed = await g.applyReplyRouting(msgFixture({}), 'sess-chat', '今天天气？');
     expect(routed).toEqual({ outcome: 'dispatch', dispatchSessionId: 'sess-chat', content: '今天天气？' });
   });
 
   it('resume-origin（批 C）：回复派发回源头会话、会话自己的 agent 续跑；commit 落账 resumed', async () => {
-    const { g, replyLog } = setup(sendWithReceipt());
+    const { g, replyLog } = await setup(sendWithReceipt());
     const created = g.endpointRegistry.create({
       id: 'endpoint-ro', name: 'R', channel: 'feishu', target: 'me@corp.com',
       replyPolicy: 'resume-origin',
@@ -479,7 +486,7 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
   });
 
   it('resume-origin 账面诚实：dispatch 失败 → resume-failed；源头会话不可寻 → no-origin-session 不复活', async () => {
-    const { g, replyLog } = setup(sendWithReceipt());
+    const { g, replyLog } = await setup(sendWithReceipt());
     const created = g.endpointRegistry.create({
       id: 'endpoint-ro', name: 'R', channel: 'feishu', target: 'me@corp.com',
       replyPolicy: 'resume-origin',
@@ -497,8 +504,10 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
     expect(replyLog.list({ includeConsumed: true }).entries[0]).toMatchObject({
       disposition: 'inbox', reason: 'resume-failed',
     });
-    // ② 源头会话不存在（已删）：显式 no-origin-session，不复活空会话
+    // ② 发送后源头会话被删 → 显式 no-origin-session，不复活空会话
+    await g.store.save('sess-deleted', { primaryAgentId: 'assistant', messages: [] });
     const s2 = await g.sendViaEndpoint('endpoint-ro', '问2', { kind: 'tool', sentBySessionId: 'sess-deleted' });
+    await g.store.delete('sess-deleted');
     const r2 = await g.applyReplyRouting(
       msgFixture({ senderId: 'me@corp.com', conversationId: 'me@corp.com', replyTo: { messageId: s2.providerMessageId } }),
       'sess-chat', '答2',
@@ -508,11 +517,16 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
     expect(replyLog.list({ includeConsumed: true }).entries[0]).toMatchObject({
       disposition: 'inbox', reason: 'no-origin-session',
     });
-    // ③ 租户不符（review M3 闸）：会话租户 ≠ 渠道租户 → tenant-mismatch，不跨租户注入
+    // ③ 租户不符（review M3 闸）：发送闸已拦跨租户新发（见「发送租户闸」钉）——
+    // 此处直写 OutboundLog 模拟遗留/异源出站记录，验 resume 侧纵深闸不跨租户注入
     await g.store.save('sess-xtenant', { primaryAgentId: 'assistant', tenantId: 'tenant-x', messages: [] });
-    const s3 = await g.sendViaEndpoint('endpoint-ro', '问3', { kind: 'tool', sentBySessionId: 'sess-xtenant' });
+    g.outboundLog.append({
+      ref: 'msg-x3', endpointId: 'endpoint-ro', kind: 'tool', channel: 'feishu',
+      conversationId: 'me@corp.com', content: '问3', sentBySessionId: 'sess-xtenant',
+      sentAt: 1, status: 'sent', providerMessageId: 'om-x3',
+    });
     const r3 = await g.applyReplyRouting(
-      msgFixture({ senderId: 'me@corp.com', conversationId: 'me@corp.com', replyTo: { messageId: s3.providerMessageId } }),
+      msgFixture({ senderId: 'me@corp.com', conversationId: 'me@corp.com', replyTo: { messageId: 'om-x3' } }),
       'sess-chat', '答3',
     );
     expect(r3).toEqual({ outcome: 'consume' });
@@ -522,7 +536,7 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
   });
 
   it('M2 接线钉：handleInboundMessage 全链消费 overrideAgentId（源头 agent 续跑不换脑）', async () => {
-    const { g, replyLog } = setup(sendWithReceipt());
+    const { g, replyLog } = await setup(sendWithReceipt());
     const created = g.endpointRegistry.create({
       id: 'endpoint-ro', name: 'R', channel: 'feishu', target: 'me@corp.com',
       replyPolicy: 'resume-origin',
@@ -554,7 +568,7 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
   });
 
   it('resolveSessionAgent fail-closed（review L1/L6）：加载失败区别于缺失；agent 未注册不误配', async () => {
-    const { g } = setup(sendWithReceipt());
+    const { g } = await setup(sendWithReceipt());
     await g.store.save('sess-ghost', { primaryAgentId: 'ghost', messages: [] });
     await g.store.save('sess-ok', { primaryAgentId: 'assistant', messages: [] });
     // agent 未注册 → no-origin-session（不误配给别的 agent）
@@ -573,17 +587,19 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
 
 describe('send_message awaitReply 时序（批 B-3）', () => {
   it('answered：挂起到认领，答案进工具结果槽；发送内容带 L1 引导语', async () => {
-    const { g, replyPending, send } = setup(sendWithReceipt());
+    const { g, replyPending, send } = await setup(sendWithReceipt());
     addEndpoint(g.endpointRegistry, 'endpoint-a', {});
     const pendingSend = g.messageToolDeps().send('endpoint-a', '问题：选哪个？', {
       awaitReply: true,
       timeoutMs: 5_000,
       sentBySessionId: 'sess-1',
     });
+    // 发送链走完后 messageRef 才回锚（attachMessageRef 在 sendViaEndpoint 返回后）；
+    // 租户闸的 load await 使 adapter 调用落在微任务——先等一拍再读 mock
+    await new Promise((r) => setTimeout(r, 0));
     // 发送内容带 §6 await 引导语
     expect((vi.mocked(send).mock.calls[0]?.[0] as { content: string }).content).toContain('引用回复此条即可');
-    // 发送链走完后 messageRef 才回锚（attachMessageRef 在 sendViaEndpoint 返回后）
-    await new Promise((r) => setTimeout(r, 0));
+    // messageRef 已回锚
     const q = replyPending.pendingFor('feishu', 'me@corp.com')[0]!;
     expect(q.messageRef).toBeTruthy(); // attachMessageRef 已回锚
     replyPending.claim(q.questionId, { content: '选 A', via: 'reply-anchor', replyRef: 'rep-1' });
@@ -593,32 +609,32 @@ describe('send_message awaitReply 时序（批 B-3）', () => {
   });
 
   it('timeout：reply=null + 显式未回复标注（绝不假完成）；挂起翻转不留尸体', async () => {
-    const { g, replyPending } = setup(sendWithReceipt());
+    const { g, replyPending } = await setup(sendWithReceipt());
     addEndpoint(g.endpointRegistry, 'endpoint-a', {});
-    const got = await g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 1 });
+    const got = await g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 1, sentBySessionId: 'sess-1' });
     expect(got).toMatchObject({ reply: null, degraded: 'timeout:no_reply' });
     expect(replyPending.pendingFor('feishu', 'me@corp.com')).toEqual([]);
   });
 
   it('通道忙降级：目标对话在聊（入站活动窗口内）→ 显式 degraded，不挂起不失败', async () => {
-    const { g, replyPending } = setup(sendWithReceipt());
+    const { g, replyPending } = await setup(sendWithReceipt());
     addEndpoint(g.endpointRegistry, 'endpoint-a', {});
     // 真实判定路径（review M6）：定位映射 + 会话历史活跃（isSovereignActive 单源）
     g.conversationSessions.set('feishu:me@corp.com', 'sess-busy');
     await g.store.save('sess-busy', {
       messages: [{ timestamp: Date.now() }],
     });
-    const got = await g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 5_000 });
+    const got = await g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 5_000, sentBySessionId: 'sess-1' });
     expect(got).toMatchObject({ degraded: 'channel_busy:converted_to_inbox' });
     expect('reply' in got).toBe(false);
     expect(replyPending.pendingFor('feishu', 'me@corp.com')).toEqual([]); // 未挂起
   });
 
   it('单飞冲突降级：同对话已有挂起 → 显式 degraded（消息照发不静默）', async () => {
-    const { g, replyPending, send } = setup(sendWithReceipt());
+    const { g, replyPending, send } = await setup(sendWithReceipt());
     addEndpoint(g.endpointRegistry, 'endpoint-a', {});
     const existing = replyPending.register({ channel: 'feishu', conversationId: 'me@corp.com', prompt: '先来的' });
-    const got = await g.messageToolDeps().send('endpoint-a', '后来的', { awaitReply: true, timeoutMs: 5_000 });
+    const got = await g.messageToolDeps().send('endpoint-a', '后来的', { awaitReply: true, timeoutMs: 5_000, sentBySessionId: 'sess-1' });
     expect(got).toMatchObject({ degraded: 'single_flight_conflict:converted_to_inbox' });
     expect(vi.mocked(send).mock.calls).toHaveLength(1); // 消息照发
     // review M6：降级动作不得破坏既有挂起（先到问题仍 pending 可被答）
@@ -626,27 +642,128 @@ describe('send_message awaitReply 时序（批 B-3）', () => {
   });
 
   it('H1a 钉：答案认领不把对话标忙——认领后紧接第二次 await 不降级（会话历史事实源）', async () => {
-    const { g, replyPending } = setup(sendWithReceipt());
+    const { g, replyPending } = await setup(sendWithReceipt());
     addEndpoint(g.endpointRegistry, 'endpoint-a', {});
     // 第一次 await + 立即认领（答案不进会话历史）
-    const first = g.messageToolDeps().send('endpoint-a', '第一问', { awaitReply: true, timeoutMs: 5_000 });
+    const first = g.messageToolDeps().send('endpoint-a', '第一问', { awaitReply: true, timeoutMs: 5_000, sentBySessionId: 'sess-1' });
     await new Promise((r) => setTimeout(r, 0));
     const q1 = replyPending.pendingFor('feishu', 'me@corp.com')[0]!;
     replyPending.claim(q1.questionId, { content: '答一', via: 'reply-anchor', replyRef: 'rep-1' });
     expect(await first).toMatchObject({ reply: { content: '答一' } });
     // 第二次 await：不因刚才的认领被 busy 降级（忙判定看会话历史而非入站流）
-    const second = await g.messageToolDeps().send('endpoint-a', '第二问', { awaitReply: true, timeoutMs: 1 });
+    const second = await g.messageToolDeps().send('endpoint-a', '第二问', { awaitReply: true, timeoutMs: 1, sentBySessionId: 'sess-1' });
     expect(second.degraded).toBe('timeout:no_reply'); // 正常挂起并超时，非 busy 降级
   });
 
   it('发送失败：挂起撤掉（release send-failed）并原样报错，不留等不到答案的挂起', async () => {
-    const { g, replyPending } = setup(async () => {
+    const { g, replyPending } = await setup(async () => {
       throw new Error('adapter_down');
     });
     addEndpoint(g.endpointRegistry, 'endpoint-a', {});
     await expect(
-      g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 5_000 }),
+      g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 5_000, sentBySessionId: 'sess-1' }),
     ).rejects.toThrow(/adapter_down/);
     expect(replyPending.pendingFor('feishu', 'me@corp.com')).toEqual([]);
+  });
+});
+
+describe('发送租户闸（OP-MSG-1 残留收口，2026-12-17）', () => {
+  it('跨租户拒发：A 租户会话不得借 default 渠道 bot 发信（tenant_mismatch，不出站记录）', async () => {
+    const { g, registry, outboundLog, send } = await setup();
+    addEndpoint(registry, 'endpoint-a');
+    await g.store.save('sess-x', { primaryAgentId: 'assistant', tenantId: 'tenant-x', messages: [] });
+    await expect(
+      g.sendViaEndpoint('endpoint-a', 'hi', { kind: 'tool', sentBySessionId: 'sess-x' }),
+    ).rejects.toThrow(/tenant_mismatch/);
+    expect(outboundLog.list().entries).toHaveLength(0); // 拒发即无发送历史
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('同租户放行（渠道锚 == 会话租户）；归属不可判 fail-closed；test 发送宿主豁免', async () => {
+    const { g, registry, outboundLog, send } = await setup();
+    addEndpoint(registry, 'endpoint-a');
+    await g.store.save('sess-x', { primaryAgentId: 'assistant', tenantId: 'tenant-x', messages: [] });
+    // 同租户：锚定 tenant-x 后放行
+    g.channelTenants.set('feishu', 'tenant-x');
+    await g.sendViaEndpoint('endpoint-a', 'hi', { kind: 'tool', sentBySessionId: 'sess-x' });
+    expect(outboundLog.list().entries).toHaveLength(1);
+    // 归属不可判（无 session/task 归属）→ fail-closed 拒发，不放行不猜
+    await expect(g.sendViaEndpoint('endpoint-a', 'hi', { kind: 'tool' })).rejects.toThrow(
+      /sender_tenant_unknown/,
+    );
+    // 测试发送是宿主操作（WebUI 认证面已过）——豁免，无需归属
+    await g.sendViaEndpoint('endpoint-a', 'test', { kind: 'test', allowUnpaired: true });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(outboundLog.list().entries).toHaveLength(2);
+  });
+
+  it('job 通知按任务归属判（ownership 容缺 default）：tenant-x 任务不得借 default 渠道', async () => {
+    const { g, registry, outboundLog } = await setup();
+    addEndpoint(registry, 'endpoint-a');
+    g.jobService = {
+      get: (id: string) =>
+        id === 'job-x' ? { job: { id, tenantId: 'tenant-x' }, hash: 'h' } : { job: { id }, hash: 'h' },
+    };
+    // 任务归属 tenant-x vs 渠道锚 default → 拒
+    await expect(
+      g.sendViaEndpoint('endpoint-a', 'n', { kind: 'job-notify', sentByTaskId: 'job-x' }),
+    ).rejects.toThrow(/tenant_mismatch/);
+    // 任务容缺 default（ownership 读侧语义）→ 放行
+    await g.sendViaEndpoint('endpoint-a', 'n', { kind: 'job-notify', sentByTaskId: 'job-d' });
+    expect(outboundLog.list().entries).toHaveLength(1);
+  });
+
+  it('归属不可判三分支全钉（review M4）：job 无记录 / 会话读取失败分账；test 豁免含跨租户锚', async () => {
+    const { g, registry, outboundLog, send } = await setup();
+    addEndpoint(registry, 'endpoint-a');
+    // job 查无记录 → sender_tenant_unknown（缺失），不放行不猜
+    g.jobService = { get: () => undefined };
+    await expect(
+      g.sendViaEndpoint('endpoint-a', 'n', { kind: 'job-notify', sentByTaskId: 'job-gone' }),
+    ).rejects.toThrow(/sender_tenant_unknown/);
+    // 会话读取失败 → sender_tenant_unavailable（review M3：不冒充「不存在」）
+    const originalLoad = g.store.load.bind(g.store);
+    g.store.load = async () => { throw new Error('io'); };
+    await expect(
+      g.sendViaEndpoint('endpoint-a', 'n', { kind: 'tool', sentBySessionId: 'sess-1' }),
+    ).rejects.toThrow(/sender_tenant_unavailable/);
+    g.store.load = originalLoad;
+    // test 豁免覆盖第二语义：锚定 tenant-x（与任何调用方不符）仍放行——豁免整个闸
+    g.channelTenants.set('feishu', 'tenant-x');
+    await g.sendViaEndpoint('endpoint-a', 'test', { kind: 'test', allowUnpaired: true });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(outboundLog.list().entries).toHaveLength(1);
+    // 全部拒发分支零出站记录（拒发即无发送历史）
+  });
+
+  it('工具入参无法伪造 kind（review M4 关键不变量）：deps().send 恒以 kind=tool 进出站记录', async () => {
+    const { g, registry, outboundLog } = await setup();
+    addEndpoint(registry, 'endpoint-a');
+    // 即便调用面塞入 kind/sentByTaskId（类型外字段），出站记录仍为 tool——kind 由
+    // messageToolDeps 硬编码（gateway.ts），工具入参 schema（tools.ts）根本不含该参数
+    await g.messageToolDeps().send('endpoint-a', 'x', {
+      sentBySessionId: 'sess-1',
+      kind: 'test',
+      sentByTaskId: 'job-x',
+    } as never);
+    expect(outboundLog.list().entries[0]?.kind).toBe('tool');
+  });
+
+  it('闸拒发时 await 挂起无泄漏（review M4）：归属闸在发送前抛错，不留等不到答案的挂起', async () => {
+    const { g, replyPending } = await setup();
+    addEndpoint(g.endpointRegistry, 'endpoint-a', {});
+    await expect(
+      g.messageToolDeps().send('endpoint-a', '问', {
+        awaitReply: true, timeoutMs: 5_000, sentBySessionId: 'sess-gone',
+      }),
+    ).rejects.toThrow(/sender_tenant_unknown/);
+    expect(replyPending.pendingFor('feishu', 'me@corp.com')).toEqual([]);
+  });
+
+  it('双 DEFAULT 常量漂移哨兵（review L4）：core 与 ownership 的缺省租户键必须同值', async () => {
+    const { DEFAULT_TENANT_ID: ownershipDefault } = await import(
+      '@octopi-agent/engine/harness/activation/ownership.js'
+    );
+    expect(DEFAULT_TENANT_ID).toBe(ownershipDefault);
   });
 });

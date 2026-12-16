@@ -6,6 +6,32 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.153.1 (2026-12-17)
+
+### Fixed
+
+- **发送租户闸**（OP-MSG-1 残留收口，大哥拍板「补上」；`arch/multi-tenancy.md` §9）：
+  `sendViaEndpoint` 发送点执法「调用方租户 == 渠道租户锚」——凭证纪律「租户只引
+  自己的」落到出站链。归属口径：工具发送=会话归属、job 通知=任务归属（ownership
+  单源容缺 default）、test=调用方纪律豁免（唯一入口在宿主认证闸内）；归属不可判
+  **fail-closed 拒发**，且缺失（`sender_tenant_unknown`）与读取失败
+  （`sender_tenant_unavailable`）分账（review M3）。闸前移至端点状态/限速检查前
+  （review L1：跨租户调用不得借错误差异探测端点状态、不耗限速计数）；对外错误
+  脱敏（review L2：租户 id/渠道名只进 daemon 日志不进错误文本）；新错误码归入
+  job 通知「护栏类不重试」（review L3）。
+- `channelTenant()` 单源锚查询（review L6；「有锚才写」账面语义显式分离）。
+
+### Notes
+
+- 已知窗口/例外（`open-problems.md` OP-MSG-1 残留）：job 归属写入面后置（`jobs
+  create` 归属显式入参未落地，job 归属暂恒 default）；legacy `{channel,target}`
+  旧形状任务通知不经出站链/闸（迁移过渡形态既有 give-up）。
+- 测试：发送租户闸钉组 6 条（跨租户拒发零出站记录/同租户放行/fail-closed 分支
+  全钉/test 双语义豁免/await 挂起无泄漏/工具入参无法伪造 kind）+ 双 DEFAULT 常量
+  漂移哨兵；setup await 化消除播种时序脆弱（review M4）。
+
+---
+
 ## v0.153.0 (2026-12-17)
 
 ### Added

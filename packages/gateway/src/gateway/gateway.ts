@@ -31,6 +31,7 @@ import { isContextSizeSnapshot } from '@octopi-agent/engine/harness/context/type
 import { readTitleState } from '@octopi-agent/core/types/session.js';
 import { elidedCharsMarker } from '@octopi-agent/core/elision.js';
 import type { AgentDefinition, ModelConfig } from '@octopi-agent/engine/harness/shared/types/agent-definition.js';
+import { normalizeOwnerKey } from '@octopi-agent/engine/harness/activation/ownership.js';
 import type {
   ChannelAdapter,
   ChannelMessage,
@@ -753,6 +754,14 @@ export class Gateway {
       return { ok: false, reason: 'no-origin-session' };
     }
     return { ok: true, agent };
+  }
+  /**
+   * 渠道租户锚（arch/multi-tenancy.md §9 Q11=a）：bot 凭证归属，缺省 DEFAULT。
+   * 「锚查询+缺省」语义一律走此单源；账面写入的「有锚才写」语义（ReplyLog/Trigger
+   * 的 tenantId 条件键）在调用点显式判断 undefined——两者语义不同，勿混用。
+   */
+  private channelTenant(channel: string): import('@octopi-agent/core/types.js').TenantId {
+    return this.channelTenants.get(channel) ?? DEFAULT_TENANT_ID;
   }
   /** 租户与定义面（arch/multi-tenancy.md，Q12）：registry.db 进程内单例 */
   private registry?: import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService;
@@ -5595,7 +5604,7 @@ export class Gateway {
         // fail-closed：租户闸（review M3）/ 加载失败（review L1）/ 源头不可寻 →
         // 各自显式收件箱 reason（不复活空会话、不跨租户注入）；落账延迟到
         // dispatch 结果已知（同 trigger：失败不得假记 resumed）
-        const originTenant = this.channelTenants.get(msg.channel) ?? DEFAULT_TENANT_ID;
+        const originTenant = this.channelTenant(msg.channel);
         const resolution = await this.resolveSessionAgent(decision.originSessionId, originTenant);
         if (!resolution.ok) {
           replyLog.append({ ...base, disposition: 'inbox', reason: resolution.reason });
@@ -5697,6 +5706,56 @@ export class Gateway {
       throw new Error(`endpoint_not_found: ${endpointId}`);
     }
     const ep = record.endpoint;
+    // 发送租户闸（OP-MSG-1 残留收口，2026-12-17 拍板「补上」）：调用方租户 == 渠道
+    // 租户锚（arch/multi-tenancy.md §9「租户锚 = bot 凭证归属」；凭证纪律「租户只引
+    // 自己的」）。绑定设计早已在（渠道→租户锚 + 端点配对→目标用户），此为**发送点
+    // 执法**：多租户下 A 租户不得借 B 租户渠道 bot 发信。归属口径：工具发送按会话
+    // 归属、job 通知按任务归属（ownership 单源，容缺 default；**job 归属写入面后置**
+    // ——jobs create 归属显式入参未落地前所有 job 归属为 default，多租户部署注意）、
+    // 测试发送豁免（调用方纪律：唯一入口在宿主认证闸内，非本闸内约束）。先于端点
+    // 状态/限速检查（review L1：跨租户调用不得借错误差异探测端点状态、不耗限速）。
+    // 归属不可判 → fail-closed 拒发（缺失与读取失败分账，review M3）。
+    if (opts.kind !== 'test') {
+      let callerTenant: string | undefined;
+      let senderUnavailable = false;
+      if (opts.sentByTaskId !== undefined) {
+        const jobRecord = this.requireJobService().get(opts.sentByTaskId);
+        callerTenant = jobRecord
+          ? normalizeOwnerKey(jobRecord.job.tenantId, 'tenantId')
+          : undefined;
+      } else if (opts.sentBySessionId !== undefined) {
+        let senderSession: import('@octopi-agent/engine/harness/session/types.js').SessionData | null | undefined;
+        try {
+          senderSession = await this.store.load(opts.sentBySessionId);
+        } catch (err) {
+          // 只吞「会话读取失败」并转成显式不可判——不冒充会话不存在（review M3）；
+          // 原错误进 daemon 日志供定位
+          console.warn(
+            `[Gateway] send tenant gate: session load failed (${opts.sentBySessionId}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+          senderUnavailable = true;
+        }
+        if (!senderUnavailable) {
+          callerTenant = senderSession ? senderSession.tenantId ?? DEFAULT_TENANT_ID : undefined;
+        }
+      }
+      if (callerTenant === undefined) {
+        throw new Error(
+          senderUnavailable
+            ? 'sender_tenant_unavailable: cannot read sender session — refusing to send'
+            : 'sender_tenant_unknown: cannot attribute sender tenant (session/job not found) — refusing to send',
+        );
+      }
+      const anchorTenant = this.channelTenant(ep.channel);
+      if (callerTenant !== anchorTenant) {
+        // 定位细节只进 daemon 日志：对外错误不带租户 id/渠道名（review L2 跨租户
+        // 标识不进错误文本——模型上下文与工具结果都是跨租户可见面）
+        console.warn(
+          `[Gateway] send refused: tenant mismatch (sender=${callerTenant}, channel=${ep.channel}, anchor=${anchorTenant}, endpoint=${endpointId})`,
+        );
+        throw new Error('tenant_mismatch: sender may not send via this channel');
+      }
+    }
     if (!ep.enabled) {
       throw new Error(`endpoint_disabled: "${endpointId}" is disabled`);
     }
@@ -5865,7 +5924,7 @@ export class Gateway {
         // 护栏类错误（端点不可发/限速/渠道缺失）重试不改变结果——直接记失败项，
         // 不浪费重试（限速闸语义仍在重试环外）；其余按发送失败重试一次（review L8）
         if (
-          /^(endpoint_not_found|endpoint_disabled|endpoint_unpaired|endpoint_rate_limited|channel_not_found):/.test(
+          /^(endpoint_not_found|endpoint_disabled|endpoint_unpaired|endpoint_rate_limited|channel_not_found|tenant_mismatch|sender_tenant_unknown|sender_tenant_unavailable):/.test(
             first,
           )
         ) {
@@ -9637,7 +9696,7 @@ export class Gateway {
         // 显式寻址不得跨租户参与（§7 硬边界）：租户锚定 bot 上指向他租户 registry agent
         // 一律拒（config agent=宿主资产不受此闸）。宿主面渠道（锚=DEFAULT）的显式寻址
         // 属 §9.1-3 端点身份面，随 T4b 收口。
-        const anchor = this.channelTenants.get(msg.channel) ?? DEFAULT_TENANT_ID;
+        const anchor = this.channelTenant(msg.channel);
         const record = this.registry?.getAgent(explicit.id as AgentId);
         if (record && anchor !== DEFAULT_TENANT_ID && record.tenantId !== anchor) {
           return {
@@ -9649,7 +9708,7 @@ export class Gateway {
       }
     }
     // ② 绑定解析：租户锚（bot 归属）→ (tenantId, platform, identity) → agentId
-    const tenantId = this.channelTenants.get(msg.channel) ?? DEFAULT_TENANT_ID;
+    const tenantId = this.channelTenant(msg.channel);
     // MIN-4 口径：builtin 适配器双 label（http/ws）同属一个 bot——优先按消息 label 查
     // （存量 platform='ws' 行继续命中），miss 再按适配器 label 归一查（'http'，推荐写法）。
     // 插件渠道 label 即 platform，无别名
