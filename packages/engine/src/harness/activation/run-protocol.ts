@@ -14,6 +14,7 @@
 import type { AgentEvent } from '@octopi-agent/core/primitives/event-bus.js';
 import type { Message, ToolDefinition, ToolSource } from '@octopi-agent/core/types.js';
 import type { Trigger } from './types.js';
+import type { MessageToolAction } from './notifications/tools.js';
 import type { CommandDefinition } from '../extension/plugin-ecosystem/commands/types.js';
 import type { HitlAskResult } from '../governance/human-in-the-loop/decision-cache.js';
 
@@ -304,8 +305,8 @@ export type RunHostNotify =
       callId: string;
       sessionId: string;
       agentId: string;
-      /** 消息工具动作词位（send_message / read_replies；tools.MessageToolAction 同步） */
-      action: 'send' | 'read_replies';
+      /** 消息工具动作词位（tools.MessageToolAction 单源引用——勿手抄镜像，会漂移） */
+      action: MessageToolAction;
       args: Record<string, unknown>;
     }
   /** out-of-run 会话事件（compact 进度、ClientToolHost 会话事件等；gateway 转 WS/store） */

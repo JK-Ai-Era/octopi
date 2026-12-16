@@ -1,5 +1,5 @@
 /**
- * messaging tools — `send_message` agent 工具面（arch/outbound-messaging.md）
+ * messaging tools — `send_message` / `read_replies` / `list_endpoints` agent 工具面（arch/outbound-messaging.md）
  *
  * 分工（对齐 jobs/tools.ts 同构）：
  * - **执行器** {@link executeMessageToolAction}：gateway 侧（sendViaEndpoint 单源发送链
@@ -10,7 +10,9 @@
  *
  * 安全语义（arch/outbound-messaging.md §7）：工具只能发往**已配对**端点（配对=发送授权）；
  * replyPolicy/acceptReplyFrom 是端点级人配安全姿态，工具参数只能收窄不能放大——
- * awaitReply 等时序参数（批 B）恒只进工具结果槽。
+ * awaitReply 等时序参数（批 B）恒只进工具结果槽。`list_endpoints` 是只读发现面：
+ * 按调用会话租户收口（tenantGateAllows 同源闸）且**不回 target 等 PII**（send_message
+ * 返回面「不回 target」同一口径）。
  *
  * 写面工具走既有 `tools.allow/ask/deny` 策略，per-agent 可关。
  */
@@ -19,7 +21,7 @@ import type { RegisteredTool, ToolExecutionContext } from '@octopi-agent/core/ty
 import type { ReplyLogView } from './reply-log.js';
 
 /** 发起来源（与 OutboundLog.kind 对齐；执行器侧落出站记录用） */
-export type MessageToolAction = 'send' | 'read_replies';
+export type MessageToolAction = 'send' | 'read_replies' | 'list_endpoints';
 
 /** awaitReply 缺省超时（arch/outbound-messaging.md §1「缺省跟全局」的操作化单源；毫秒） */
 export const DEFAULT_AWAIT_TIMEOUT_MS = 5 * 60_000;
@@ -86,6 +88,15 @@ export interface MessageToolDeps {
     },
     actor: { agentId: string; sessionId: string },
   ): Promise<{ replies: MessageToolReplyView[]; errors: string[] }>;
+  /**
+   * 列出可用通知端点（发现面，arch/outbound-messaging.md §1）。
+   *
+   * @param actor - 调用者（租户收口按发起会话归属）
+   * @returns 端点视图（**不回 target 等 PII**）+ 损坏文件错误（fail-loud 上浮）
+   */
+  listEndpoints(
+    actor: { agentId: string; sessionId: string },
+  ): Promise<{ endpoints: MessageToolEndpointView[]; errors: string[] }>;
 }
 
 /** read_replies 返回面（脱敏后）：正文 + 展示名 + 去向留痕；路由 id 不出。
@@ -93,14 +104,38 @@ export interface MessageToolDeps {
 export type MessageToolReplyView = ReplyLogView;
 
 /**
- * 消息工具执行器（gateway 侧调用）：send / read_replies。
+ * list_endpoints 返回面（脱敏后）：端点辨识 + 可发状态；**target 等 PII 不出**
+ *（send_message 返回面「不回 target」同一口径）。
  *
- * @param action - 动作词位（'send' | 'read_replies'）
- * @param args - 工具入参（send: endpoint/content；read_replies: ref/endpointId/includeConsumed/limit）
- * @param actor - 调用者（run 侧 context；sessionId 进 messageRef 归属）
- * @param deps - 发送链/收件箱门面
+ * `sendable` 判定 = 端点护栏的静态资格面（enabled + 已配对）；限速是发送时的
+ * 动态拒绝，不在发现面预判。
+ */
+export interface MessageToolEndpointView {
+  id: string;
+  name: string;
+  channel: string;
+  enabled: boolean;
+  /** 配对态（配对=发送授权的状态机投影） */
+  pairing: { state: 'unpaired' | 'pending' | 'paired' };
+  /** 回复路由策略（端点级人配安全姿态） */
+  replyPolicy: 'inbox' | 'trigger' | 'resume-origin';
+  /** 回复者身份口径 */
+  acceptReplyFrom: 'target-only' | 'anyone';
+  /** 可发资格（enabled && paired && 发送租户闸谓词匹配）；false 时 `reason` 说明缺什么 */
+  sendable: boolean;
+  reason?: 'endpoint_disabled' | 'endpoint_not_paired' | 'tenant_mismatch';
+}
+
+/**
+ * 消息工具执行器（gateway 侧调用）：send / read_replies / list_endpoints。
+ *
+ * @param action - 动作词位（'send' | 'read_replies' | 'list_endpoints'）
+ * @param args - 工具入参（send: endpoint/content；read_replies: ref/endpointId/includeConsumed/limit；list_endpoints: 无）
+ * @param actor - 调用者（run 侧 context；sessionId 进 messageRef 归属、租户收口按发起会话）
+ * @param deps - 发送链/收件箱/端点发现门面
  * @returns send = `{ messageRef, delivered }`（不回 target 等 PII）；
- *   read_replies = `{ replies, total }`（脱敏回复面）
+ *   read_replies = `{ replies, total }`（脱敏回复面）；
+ *   list_endpoints = `{ endpoints, total, errors }`（脱敏端点面，不回 target）
  * @throws Error 入参非法或执行失败（端点护栏/adapter 错误原样上抛，如实回给模型）
  */
 export async function executeMessageToolAction(
@@ -138,8 +173,24 @@ export async function executeMessageToolAction(
     );
     return { replies, total: replies.length, errors };
   }
+  if (action === 'list_endpoints') {
+    // 零参发现面：入参拒收（显式传了东西=模型误解工具形状，fail-loud 帮它纠正）。
+    // 严格对象校验（review L1）：null/数组/原始值不是合法零参——Object.keys(42) 会
+    // 静默返回 [] 被当成合法零参放行，这里显式拒
+    if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+      throw new Error('list_endpoints: no arguments accepted (got a non-object value)');
+    }
+    const keys = Object.keys(args);
+    if (keys.length > 0) {
+      throw new Error(`list_endpoints: no arguments accepted (got: ${keys.join(', ')})`);
+    }
+    const { endpoints, errors } = await deps.listEndpoints(actor);
+    return { endpoints, total: endpoints.length, errors };
+  }
   if (action !== 'send') {
-    throw new Error(`message_tool_invalid_action: "${String(action)}" (only "send" / "read_replies" are supported)`);
+    throw new Error(
+      `message_tool_invalid_action: "${String(action)}" (only "send" / "read_replies" / "list_endpoints" are supported)`,
+    );
   }
   const endpoint = args.endpoint;
   const content = args.content;
@@ -189,7 +240,7 @@ export async function executeMessageToolAction(
  * 创建消息工具组（写面受 tools.allow/ask/deny 策略约束）。
  *
  * @param bridge - 跨通道配对桥（notify/control）
- * @returns RegisteredTool：send_message / read_replies
+ * @returns RegisteredTool：list_endpoints / send_message / read_replies
  */
 export function createMessageToolDefinitions(bridge: MessageToolBridge): RegisteredTool[] {
   const call = (action: MessageToolAction) =>
@@ -201,6 +252,15 @@ export function createMessageToolDefinitions(bridge: MessageToolBridge): Registe
       });
 
   return [
+    {
+      definition: {
+        name: 'list_endpoints',
+        description:
+          'List the notification endpoints available to you (discovery for send_message): endpoint id, name, channel, and whether each endpoint currently accepts sends (enabled + paired). Recipient targets are not included. Use this before send_message when you need to pick an endpoint id.',
+        parameters: {},
+      },
+      handler: call('list_endpoints'),
+    },
     {
       definition: {
         name: 'send_message',

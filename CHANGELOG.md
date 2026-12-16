@@ -6,6 +6,42 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.154.2 (2026-12-17)
+
+### Added
+
+- **`list_endpoints` tool (messaging tool family gap)**: `send_message` endpoint ids were
+  undiscoverable (the tool knows the id shape but not which endpoints exist) — adds a
+  zero-argument read-only discovery surface `list_endpoints()` → `{ endpoints, total, errors }`.
+  The view carries `id/name/channel/enabled/pairing.state/replyPolicy/acceptReplyFrom/
+  sendable(+reason)`; **target and other PII are never included** (same red line as the
+  `send_message` return surface); the list is scoped by the calling session's tenant
+  (`tenantGateAllows` shared gate, same policy as `read_replies`); `sendable` mirrors the
+  guard rails' static eligibility **and the send tenant-gate predicate** (channel anchor,
+  single-sourced with `sendViaEndpoint`) so the discovery surface never reports a sendable
+  endpoint the send gate would refuse. Rate limits stay dynamic and are not pre-judged here.
+  Wiring is isomorphic with `send_message`/`read_replies` (action word + `MessageToolDeps.
+  listEndpoints` facade + gateway executor; redaction reuses the `projectEndpointSummary`
+  single-source projection). The `run-protocol` hand-copied action mirror is collapsed onto
+  `MessageToolAction` (adding a word no longer touches two places).
+
+### Fixed
+
+- **Independent review disposition (2H/2M/4L)**: H1 — the calling tenant was read from the
+  `meta.tenantId` legacy projection (absent outside JSONL index rows → silent `default`
+  fallback misplaced cross-tenant visibility) and session-read failures fell open; both
+  `list_endpoints` and `read_replies` now resolve the tenant from the authoritative top-level
+  `SessionData.tenantId` through one helper and fail loud on read errors. H2 — the tenant pin
+  was green by coincidence (the mis-read made both sides `default`); rewritten with true
+  same-tenant rows and the default-owned row asserted invisible. M1 — corrupt-file errors no
+  longer leak absolute paths or validator-interpolated values (basename + fixed wording,
+  attributed to the default owner and tenant-gated like any row). M2 — `sendable` now shares
+  the send gate's channel-anchor predicate (`tenantMaySendViaChannel` single source).
+  L1 — non-object args to the zero-arg surface are refused; L2/L4 — comment drift fixed,
+  a tautological assertion removed, handler-bridge and error-visibility pins added.
+
+---
+
 ## v0.154.1 (2026-12-17)
 
 ### Changed (BREAKING)

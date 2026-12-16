@@ -73,7 +73,7 @@ import type { StreamingChannelAdapter } from '../protocols/http.js';
 import { projectUserMessageContent } from '../web/conversation/projection.js';
 import type { Message } from '@octopi-agent/core/types.js';
 import { createHmac, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rm } from 'node:fs/promises';
 import { CircuitBreaker } from '@octopi-agent/engine/harness/run/reliability/circuit-breaker.js';
@@ -5722,7 +5722,7 @@ export class Gateway {
         );
       }
       const anchorTenant = this.channelTenant(ep.channel);
-      if (callerTenant !== anchorTenant) {
+      if (!this.tenantMaySendViaChannel(callerTenant, ep.channel)) {
         // 定位细节只进 daemon 日志：对外错误不带租户 id/渠道名（review L2 跨租户
         // 标识不进错误文本——模型上下文与工具结果都是跨租户可见面）
         console.warn(
@@ -5948,7 +5948,41 @@ export class Gateway {
     this.requireJobService().markAllNotificationsRead();
   }
 
-  /** send_message/read_replies 工具执行器依赖（arch/outbound-messaging.md §1/§5）：桥到 sendViaEndpoint 单源发送链 + 回复收件箱 */
+  /**
+   * 调用方租户取源（单源）：`SessionData.tenantId` 顶层字段（权威取值点，core/types/session.ts
+   * 「存储层单一取值点，不要在别处再拼规则」）——**不是** `meta.tenantId` legacy 投影
+   *（仅 JSONL 索引条目携带；非 JSONL/索引缺失时会静默回落 default，把非默认租户会话错当
+   * default 租户，跨租户可见性错位）。会话读取失败 fail-loud（读面不 fail-open——
+   * 发送闸分账 fail-closed 的读面同语义：宁可报错不装默认）。
+   *
+   * @param actor - 调用者（run 侧 context）
+   * @returns 调用会话归属租户
+   * @throws Error 会话不存在或读取失败（如实回给模型）
+   */
+  private async resolveActorTenant(actor: { agentId: string; sessionId: string }): Promise<TenantId> {
+    let session: import('@octopi-agent/engine/harness/session/types.js').SessionData | null;
+    try {
+      session = await this.store.load(actor.sessionId);
+    } catch (err) {
+      throw new Error(
+        `actor_tenant_unavailable: cannot read calling session — ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!session) {
+      throw new Error(`actor_session_not_found: ${actor.sessionId}`);
+    }
+    // engine SessionData.tenantId 是裸 string（core 的 TenantId 是 Branded）——在此收口
+    // 为 branded（权威常量同源，缺省 = DEFAULT_TENANT_ID）
+    return (session.tenantId ?? DEFAULT_TENANT_ID) as TenantId;
+  }
+
+  /** 发送租户闸谓词（单源）：调用方租户 == 渠道租户锚。sendViaEndpoint 发送闸与
+   *  list_endpoints 发现面 sendable 同用——勿在两处各写一份比较（会漂移）。 */
+  private tenantMaySendViaChannel(callerTenant: string, channel: string): boolean {
+    return callerTenant === this.channelTenant(channel);
+  }
+
+  /** send_message/read_replies/list_endpoints 工具执行器依赖（arch/outbound-messaging.md §1/§5）：桥到 sendViaEndpoint 单源发送链 + 回复收件箱 + 端点发现面 */
   private messageToolDeps(): import(
     '@octopi-agent/engine/harness/activation/notifications/tools.js'
   ).MessageToolDeps {
@@ -6053,9 +6087,9 @@ export class Gateway {
         const { toReplyLogView } = await import(
           '@octopi-agent/engine/harness/activation/notifications/reply-log.js'
         );
-        // 调用方租户：会话归属租户（SessionMeta.tenantId 单源投影，缺省 default）
-        const actorSession = await this.store.load(actor.sessionId).catch(() => null);
-        const actorTenant = actorSession?.meta?.tenantId ?? DEFAULT_TENANT_ID;
+        // 调用方租户：resolveActorTenant 单源（顶层字段 + fail-loud；原 meta.tenantId
+        // legacy 投影在非 JSONL/索引缺失时会静默回落 default 造成跨租户可见性错位）
+        const actorTenant = await this.resolveActorTenant(actor);
         const { entries, errors } = this.requireReplyLog().list({
           ...(filter.ref === undefined ? {} : { ref: filter.ref }),
           ...(filter.endpointId === undefined ? {} : { endpointId: filter.endpointId }),
@@ -6065,6 +6099,59 @@ export class Gateway {
         });
         return {
           replies: entries.map((e) => toReplyLogView(e)),
+          errors,
+        };
+      },
+      // 端点发现面（只读；arch/outbound-messaging.md §1）：按调用会话租户收口
+      // （tenantGateAllows 同源闸，与 readReplies 同口径）；target 等 PII 不出
+      // （send_message 返回面「不回 target」同一口径）——脱敏走 projectEndpointSummary
+      // 单源（redactTarget），工具面不手抄第二套投影。
+      listEndpoints: async (actor) => {
+        const actorTenant = await this.resolveActorTenant(actor);
+        const { tenantGateAllows } = await import(
+          '@octopi-agent/engine/harness/knowledge/tenant-gate.js'
+        );
+        const loaded = this.requireEndpointRegistry().load();
+        const endpoints = loaded.records
+          .filter((r) => tenantGateAllows(r.endpoint.tenantId, { tenantId: actorTenant }))
+          .map((r) => {
+            const summary = projectEndpointSummary(r, { redactTarget: true });
+            // sendable = 护栏静态资格面（enabled+已配对）∩ 发送租户闸谓词（channelTenant
+            // 同源——发送时 tenant_mismatch 的端点不在发现面报 sendable:true，不造失真）。
+            // 限速是发送时动态拒绝、channel 缺 adapter 是运行态，均不在发现面预判。
+            const anchorOk = this.tenantMaySendViaChannel(actorTenant, summary.channel);
+            const sendable = summary.enabled && summary.pairing.state === 'paired' && anchorOk;
+            return {
+              id: summary.id,
+              name: summary.name,
+              channel: summary.channel,
+              enabled: summary.enabled,
+              pairing: { state: summary.pairing.state },
+              replyPolicy: summary.replyPolicy,
+              acceptReplyFrom: summary.acceptReplyFrom,
+              sendable,
+              ...(sendable
+                ? {}
+                : {
+                    reason: (!summary.enabled
+                      ? 'endpoint_disabled'
+                      : summary.pairing.state !== 'paired'
+                        ? 'endpoint_not_paired'
+                        : 'tenant_mismatch') as
+                      | 'endpoint_disabled'
+                      | 'endpoint_not_paired'
+                      | 'tenant_mismatch',
+                  }),
+            };
+          });
+        // 坏文件错误的可见性纪律（M1）：只报文件名 + 固定文案——不出绝对路径（宿主用户名）、
+        // 不带校验层内插原值（配置片段不进模型上下文）；坏文件归属不可知按缺省归属
+        //（DEFAULT，normalizeOwnerKey 同口径）过租户闸，异租户收不到（跨租户端点 id 不泄漏）
+        const errors = tenantGateAllows(DEFAULT_TENANT_ID, { tenantId: actorTenant })
+          ? loaded.errors.map((e) => `${basename(e.path)}: invalid endpoint file`)
+          : [];
+        return {
+          endpoints,
           errors,
         };
       },

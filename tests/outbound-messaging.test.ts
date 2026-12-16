@@ -143,6 +143,7 @@ describe('OutboundLog 出站记录', () => {
 describe('executeMessageToolAction（send_message 执行器）', () => {
   const actor = { agentId: 'default', sessionId: 'sess-1' };
   const emptyRead = async () => ({ replies: [], errors: [] as string[] });
+  const emptyList = async () => ({ endpoints: [], errors: [] as string[] });
 
   it('成功：返回 { messageRef, delivered }，deps 收到 trim 后入参+归属', async () => {
     const send = vi.fn(async (endpointId: string, content: string, opts: { sentBySessionId?: string }) => {
@@ -155,21 +156,21 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
       'send',
       { endpoint: '  endpoint-a  ', content: '你好' },
       actor,
-      { send, readReplies: emptyRead },
+      { send, readReplies: emptyRead, listEndpoints: emptyList },
     )) as { messageRef: string; delivered: boolean };
     expect(result).toEqual({ messageRef: 'msg-123', delivered: true });
   });
 
   it('入参闸：缺 endpoint/content 或空串 fail-loud', async () => {
     const send = vi.fn(async () => ({ ref: 'x' }));
-    await expect(executeMessageToolAction('send', { content: 'hi' }, actor, { send, readReplies: emptyRead })).rejects.toThrow(
+    await expect(executeMessageToolAction('send', { content: 'hi' }, actor, { send, readReplies: emptyRead, listEndpoints: emptyList })).rejects.toThrow(
       /endpoint is required/,
     );
     await expect(
-      executeMessageToolAction('send', { endpoint: ' ', content: 'hi' }, actor, { send, readReplies: emptyRead }),
+      executeMessageToolAction('send', { endpoint: ' ', content: 'hi' }, actor, { send, readReplies: emptyRead, listEndpoints: emptyList }),
     ).rejects.toThrow(/endpoint is required/);
     await expect(
-      executeMessageToolAction('send', { endpoint: 'endpoint-a', content: '' }, actor, { send, readReplies: emptyRead }),
+      executeMessageToolAction('send', { endpoint: 'endpoint-a', content: '' }, actor, { send, readReplies: emptyRead, listEndpoints: emptyList }),
     ).rejects.toThrow(/content is required/);
     expect(send).not.toHaveBeenCalled();
   });
@@ -181,7 +182,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
         'send',
         { endpoint: 'endpoint-a', content: 'hi' },
         { agentId: 'a', sessionId: '' },
-        { send, readReplies: emptyRead },
+        { send, readReplies: emptyRead, listEndpoints: emptyList },
       ),
     ).rejects.toThrow(/missing sessionId/);
     expect(send).not.toHaveBeenCalled();
@@ -191,7 +192,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
     await expect(
       executeMessageToolAction('delete' as never, {}, actor, {
         send: async () => ({ ref: 'x' }),
-        readReplies: emptyRead,
+        readReplies: emptyRead, listEndpoints: emptyList,
       }),
     ).rejects.toThrow(/message_tool_invalid_action/);
     await expect(
@@ -199,7 +200,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
         send: async () => {
           throw new Error('endpoint_unpaired: x');
         },
-        readReplies: emptyRead,
+        readReplies: emptyRead, listEndpoints: emptyList,
       }),
     ).rejects.toThrow(/endpoint_unpaired/);
   });
@@ -210,7 +211,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
       'send',
       { endpoint: 'endpoint-a', content: 'hi', awaitReply: true },
       actor,
-      { send, readReplies: emptyRead },
+      { send, readReplies: emptyRead, listEndpoints: emptyList },
     )) as Record<string, unknown>;
     expect(got).toEqual({ messageRef: 'msg-1', delivered: true, reply: { content: 'A', via: 'reply-anchor' } });
     expect((send.mock.calls[0] as unknown[] | undefined)?.[2]).toMatchObject({ awaitReply: true });
@@ -220,7 +221,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
       'send',
       { endpoint: 'endpoint-a', content: 'hi', awaitReply: true, timeout: 1000 },
       actor,
-      { send: timeoutSend, readReplies: emptyRead },
+      { send: timeoutSend, readReplies: emptyRead, listEndpoints: emptyList },
     )) as Record<string, unknown>;
     expect(timed).toEqual({ messageRef: 'msg-2', delivered: true, reply: null, degraded: 'timeout:no_reply' });
     expect((timeoutSend.mock.calls[0] as unknown[] | undefined)?.[2]).toMatchObject({ timeoutMs: 1000 });
@@ -228,7 +229,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
 
   it('send await 参数闸（B-3）：awaitReply 只认布尔、timeout 只认正有限数且 ≤1h', async () => {
     const send = vi.fn(async () => ({ ref: 'x' }));
-    const deps = { send, readReplies: emptyRead };
+    const deps = { send, readReplies: emptyRead, listEndpoints: emptyList };
     await expect(executeMessageToolAction('send', { endpoint: 'e', content: 'c', awaitReply: 'true' }, actor, deps)).rejects.toThrow(/awaitReply/);
     await expect(executeMessageToolAction('send', { endpoint: 'e', content: 'c', timeout: -1 }, actor, deps)).rejects.toThrow(/timeout/);
     await expect(executeMessageToolAction('send', { endpoint: 'e', content: 'c', timeout: Number.POSITIVE_INFINITY }, actor, deps)).rejects.toThrow(/timeout/);
@@ -247,7 +248,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
       'read_replies',
       { ref: ' msg-1 ', endpointId: ' e1 ', includeConsumed: true, limit: 5 },
       actor,
-      { send: async () => ({ ref: 'x' }), readReplies },
+      { send: async () => ({ ref: 'x' }), readReplies, listEndpoints: emptyList },
     )) as { replies: unknown[]; total: number; errors: string[] };
     // errors 随行上浮（review L2：损坏行不静默吞）
     expect(got).toEqual({ replies: [{ ref: 'rep-1' }], total: 1, errors: ['corrupt line 3 skipped'] });
@@ -255,7 +256,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
 
   it('read_replies：入参闸（非法 ref/endpointId/limit/includeConsumed fail-loud，不透传半吊子过滤）', async () => {
     const readReplies = vi.fn(async () => ({ replies: [], errors: [] }));
-    const deps = { send: async () => ({ ref: 'x' }), readReplies };
+    const deps = { send: async () => ({ ref: 'x' }), readReplies, listEndpoints: emptyList };
     await expect(executeMessageToolAction('read_replies', { ref: '  ' }, actor, deps)).rejects.toThrow(/ref/);
     await expect(executeMessageToolAction('read_replies', { endpointId: 7 }, actor, deps)).rejects.toThrow(/endpointId/);
     await expect(executeMessageToolAction('read_replies', { limit: 0 }, actor, deps)).rejects.toThrow(/limit/);
@@ -266,19 +267,24 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
     expect(readReplies).not.toHaveBeenCalled();
   });
 
-  it('createMessageToolDefinitions：send_message + read_replies 双工具，handler 经 bridge', async () => {
+  it('createMessageToolDefinitions：消息工具族三件（list_endpoints/send_message/read_replies），handler 经 bridge', async () => {
     const call = vi.fn(async () => ({ messageRef: 'm1', delivered: true }));
     const tools = createMessageToolDefinitions({ call });
-    expect(tools.map((t) => t.definition.name)).toEqual(['send_message', 'read_replies']);
-    const tool = tools[0]!;
+    expect(tools.map((t) => t.definition.name)).toEqual(['list_endpoints', 'send_message', 'read_replies']);
+    const tool = tools.find((t) => t.definition.name === 'send_message')!;
     expect(tool.definition.parameters.endpoint?.required).toBe(true);
+    // list_endpoints 零参面（发现用）
+    expect(tools.find((t) => t.definition.name === 'list_endpoints')!.definition.parameters).toEqual({});
     expect(tool.definition.parameters.content?.required).toBe(true);
     const result = await tool.handler({ endpoint: 'endpoint-a', content: 'hi' }, {} as never);
     expect(result).toEqual({ messageRef: 'm1', delivered: true });
     expect(call).toHaveBeenCalledWith('send', { endpoint: 'endpoint-a', content: 'hi' }, expect.anything());
     // read_replies 也经同一桥（action 词位区分）
-    await tools[1]!.handler({ ref: 'msg-1' }, {} as never);
+    await tools.find((t) => t.definition.name === 'read_replies')!.handler({ ref: 'msg-1' }, {} as never);
     expect(call).toHaveBeenCalledWith('read_replies', { ref: 'msg-1' }, expect.anything());
+    // list_endpoints 同桥零参面（handler 经 bridge 发 ('list_endpoints', {})）
+    await tools.find((t) => t.definition.name === 'list_endpoints')!.handler({}, {} as never);
+    expect(call).toHaveBeenCalledWith('list_endpoints', {}, expect.anything());
   });
 });
 
@@ -308,5 +314,57 @@ describe('registry.create 穿透新字段（review H2 钉）', () => {
     });
     expect(resumed.endpoint.replyPolicy).toBe('resume-origin');
     expect(registry.read('endpoint-b')?.endpoint.replyPolicy).toBe('resume-origin');
+  });
+});
+
+describe('list_endpoints 端点发现面（工具补缺，2026-12-17 大哥提）', () => {
+  const actor = { agentId: 'default', sessionId: 'sess-1' };
+
+  it('执行器：零参调用转 deps.listEndpoints，返回 { endpoints, total, errors }', async () => {
+    const listEndpoints = vi.fn(async () => ({
+      endpoints: [
+        {
+          id: 'endpoint-a',
+          name: 'A',
+          channel: 'weixin189',
+          enabled: true,
+          pairing: { state: 'paired' as const },
+          replyPolicy: 'inbox' as const,
+          acceptReplyFrom: 'target-only' as const,
+          sendable: true,
+        },
+      ],
+      errors: ['bad.json: corrupt'],
+    }));
+    const got = (await executeMessageToolAction('list_endpoints', {}, actor, {
+      send: vi.fn(),
+      readReplies: async () => ({ replies: [], errors: [] }),
+      listEndpoints,
+    })) as { endpoints: unknown[]; total: number; errors: string[] };
+    expect(got.total).toBe(1);
+    expect(got.errors).toEqual(['bad.json: corrupt']);
+    expect(listEndpoints).toHaveBeenCalledWith(actor);
+    // PII 契约面在 gateway 组合钉（send-message-guard）按真实投影断言——
+    // engine 层 mock 返回形状由本用例构造，此处断言键级无 target 属同义反复，不重复钉
+  });
+
+  it('入参闸：零参面拒收任何入参（模型误解形状时 fail-loud 纠正）', async () => {
+    const listEndpoints = vi.fn(async () => ({ endpoints: [], errors: [] }));
+    const deps = {
+      send: vi.fn(),
+      readReplies: async () => ({ replies: [], errors: [] }),
+      listEndpoints,
+    };
+    await expect(
+      executeMessageToolAction('list_endpoints', { channel: 'weixin' }, actor, deps),
+    ).rejects.toThrow(/no arguments accepted \(got: channel\)/);
+    // 非对象入参同样拒（review L1：Object.keys(42) 静默空键被当合法零参的窗口封死）
+    await expect(executeMessageToolAction('list_endpoints', 42 as never, actor, deps)).rejects.toThrow(
+      /non-object/,
+    );
+    await expect(
+      executeMessageToolAction('list_endpoints', ['x'] as never, actor, deps),
+    ).rejects.toThrow(/non-object/);
+    expect(listEndpoints).not.toHaveBeenCalled();
   });
 });

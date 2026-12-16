@@ -164,6 +164,25 @@ function addEndpoint(
   }
 }
 
+/** 取 messageToolDeps（private）：发现面钉走与生产同一实现 */
+function messageDeps(g: unknown): {
+  listEndpoints(actor: {
+    agentId: string;
+    sessionId: string;
+  }): Promise<{ endpoints: Array<Record<string, unknown>>; errors: string[] }>;
+} {
+  return (
+    g as unknown as {
+      messageToolDeps(): {
+        listEndpoints(actor: {
+          agentId: string;
+          sessionId: string;
+        }): Promise<{ endpoints: Array<Record<string, unknown>>; errors: string[] }>;
+      };
+    }
+  ).messageToolDeps();
+}
+
 describe('sendViaEndpoint 三闸（review M2a）', () => {
   it('回执 providerMessageId 填进出站记录（回复关联 L1 锚点）；无回执如实缺省', async () => {
     const { g, registry, outboundLog } = await setup(async () => ({ providerMessageId: 'om-x' }));
@@ -664,6 +683,76 @@ describe('send_message awaitReply 时序（批 B-3）', () => {
       g.messageToolDeps().send('endpoint-a', '问', { awaitReply: true, timeoutMs: 5_000, sentBySessionId: 'sess-1' }),
     ).rejects.toThrow(/adapter_down/);
     expect(replyPending.pendingFor('feishu', 'me@corp.com')).toEqual([]);
+  });
+});
+
+describe('list_endpoints 发现面（gateway deps 组合，2026-12-17）', () => {
+  /** 端点归属手改（registry.create 归属显式入参是登记后置项，现状只有手改文件路径可带入） */
+  const setTenant = (registry: EndpointRegistry, id: string, tenantId: string): void => {
+    const rec = registry.read(id)!;
+    registry.update(id, (raw) => ({ ...raw, tenantId }), rec.hash);
+  };
+
+  it('租户收口（H1/H2 修复钉）：同租户可见、异租户/缺省归属不可见——取源走 SessionData.tenantId 顶层字段', async () => {
+    const { g, registry } = await setup();
+    await g.store.save('sess-a', { primaryAgentId: 'assistant', tenantId: 'tenant-a', messages: [] });
+    addEndpoint(registry, 'endpoint-mine');
+    setTenant(registry, 'endpoint-mine', 'tenant-a'); // 真同租户行（不是 create 归一的 default）
+    addEndpoint(registry, 'endpoint-x');
+    setTenant(registry, 'endpoint-x', 'tenant-x'); // 异租户
+    addEndpoint(registry, 'endpoint-default'); // create 归一 default——对 tenant-a 是异租户
+    const deps = messageDeps(g);
+    const { endpoints } = await deps.listEndpoints({ agentId: 'assistant', sessionId: 'sess-a' });
+    const ids = endpoints.map((e) => e.id);
+    // 修复前的假绿恰因 actorTenant 被读成 default（meta 投影缺省回落）——同租户行可见、
+    // default 行不可见才证明取源是 tenant-a 顶层字段
+    expect(ids).toContain('endpoint-mine');
+    expect(ids).not.toContain('endpoint-x');
+    expect(ids).not.toContain('endpoint-default');
+    // PII 口径：发现面绝不回 target 键（send_message 返回面同一红线）
+    expect(JSON.stringify(endpoints)).not.toMatch(/"target":/);
+    expect(JSON.stringify(endpoints)).not.toContain('me@corp.com');
+  });
+
+  it('sendable 派生 = 静态资格面 ∩ 发送租户闸谓词（M2 同源）：enabled/配对/渠道锚各有显式 reason', async () => {
+    const { g, registry } = await setup(); // sess-1 = default；渠道锚缺省也是 default（匹配）
+    addEndpoint(registry, 'endpoint-ok');
+    addEndpoint(registry, 'endpoint-off', { enabled: false });
+    addEndpoint(registry, 'endpoint-unpaired', { pair: false });
+    const deps = messageDeps(g);
+    const { endpoints } = await deps.listEndpoints({ agentId: 'assistant', sessionId: 'sess-1' });
+    expect(endpoints).toHaveLength(3);
+    const byId = new Map(endpoints.map((e) => [e.id as string, e]));
+    expect(byId.get('endpoint-ok')).toMatchObject({ sendable: true });
+    expect(byId.get('endpoint-off')).toMatchObject({ sendable: false, reason: 'endpoint_disabled' });
+    expect(byId.get('endpoint-unpaired')).toMatchObject({ sendable: false, reason: 'endpoint_not_paired' });
+    // 渠道锚失配（M2）：发送闸会 tenant_mismatch 的端点，发现面不报 sendable:true
+    (g as unknown as { channelTenants: Map<string, string> }).channelTenants.set('feishu', 'tenant-b');
+    const after = await deps.listEndpoints({ agentId: 'assistant', sessionId: 'sess-1' });
+    expect(after.endpoints.find((e) => e.id === 'endpoint-ok')).toMatchObject({
+      sendable: false,
+      reason: 'tenant_mismatch',
+    });
+  });
+
+  it('坏文件 errors（M1）：只报文件名+固定文案（无绝对路径/配置片段），按缺省归属过租户闸', async () => {
+    const { g, registry } = await setup();
+    await g.store.save('sess-a', { primaryAgentId: 'assistant', tenantId: 'tenant-a', messages: [] });
+    addEndpoint(registry, 'endpoint-ok');
+    // 坏文件（解析失败 → 归属不可知 → 缺省 default 户）
+    const { writeFileSync } = await import('node:fs');
+    const dir = (registry as unknown as { dir: string }).dir;
+    writeFileSync(join(dir, 'endpoint-broken.json'), '{ not json');
+    const deps = messageDeps(g);
+    // default 会话（缺省归属同户）：可见坏文件，但只有文件名+固定文案
+    const asDefault = await deps.listEndpoints({ agentId: 'assistant', sessionId: 'sess-1' });
+    expect(asDefault.errors).toEqual(['endpoint-broken.json: invalid endpoint file']);
+    expect(asDefault.errors.join('\n')).not.toContain(dir); // 绝对路径不出
+    // 异租户会话：坏文件 errors 不可见（端点 id 不跨租户泄漏）
+    const asTenantA = await deps.listEndpoints({ agentId: 'assistant', sessionId: 'sess-a' });
+    expect(asTenantA.errors).toEqual([]);
+    // 总数与列表不含坏文件（只上浮 errors，不混入 endpoints；total 由执行器层加）
+    expect(asDefault.endpoints).toHaveLength(1);
   });
 });
 
