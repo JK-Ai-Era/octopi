@@ -237,9 +237,97 @@ describe('routeInboundReply — 三层裁决', () => {
     expect(anyone.kind).toBe('trigger-run');
   });
 
-  it('resume-origin（v2）：绝不静默回落——显式收件箱留痕 policy-not-implemented', () => {
-    const decided = routeInboundReply(input({ endpoint: { ...ep, replyPolicy: 'resume-origin' } }));
-    expect(decided).toEqual({ kind: 'inbox', reason: 'policy-not-implemented', attribution: 'target' });
+  it('resume-origin（批 C）：目标本人引用回复 → 唤醒源头会话续跑（originSessionId 来自出站记录）', () => {
+    const withOrigin: ReplyCorrelation = {
+      ...hit,
+      entry: {
+        ref: 'msg-1', endpointId: 'endpoint-1', kind: 'tool', channel: 'weixin',
+        conversationId: 'user@im.wechat', content: 'hi', sentBySessionId: 'sess-origin',
+        sentAt: 1, status: 'sent',
+      },
+    };
+    const decided = routeInboundReply(input({
+      correlation: withOrigin,
+      endpoint: { ...ep, replyPolicy: 'resume-origin' },
+    }));
+    expect(decided).toEqual({
+      kind: 'resume-origin', messageRef: 'msg-1', endpointId: 'endpoint-1', originSessionId: 'sess-origin',
+    });
+  });
+
+  it('resume-origin 源头缺失（job/test 发送无发起会话）→ 显式收件箱 no-origin-session（不猜目标）', () => {
+    const noOrigin: ReplyCorrelation = {
+      ...hit,
+      entry: {
+        ref: 'msg-1', endpointId: 'endpoint-1', kind: 'job-notify', channel: 'weixin',
+        conversationId: 'user@im.wechat', content: 'hi', sentByTaskId: 'job-1',
+        sentAt: 1, status: 'sent',
+      },
+    };
+    const decided = routeInboundReply(input({
+      correlation: noOrigin,
+      endpoint: { ...ep, replyPolicy: 'resume-origin' },
+    }));
+    expect(decided).toEqual({ kind: 'inbox', reason: 'no-origin-session', attribution: 'target' });
+  });
+
+  it('resume-origin 压制序照常：认领优先，late-reply/await-degraded/非本人 覆盖策略（注入面最大更要严）', () => {
+    const withOrigin: ReplyCorrelation = {
+      ...hit,
+      entry: {
+        ref: 'msg-1', endpointId: 'endpoint-1', kind: 'tool', channel: 'weixin',
+        conversationId: 'user@im.wechat', content: 'hi', sentBySessionId: 'sess-origin',
+        sentAt: 1, status: 'sent',
+      },
+    };
+    const resumeEp = { ...ep, replyPolicy: 'resume-origin' as const };
+    // L1 认领优先于端点策略（await 回复进工具结果槽，恒可用）
+    const pendingQ = {
+      questionId: 'q-1', channel: 'weixin', conversationId: 'u', messageRef: 'msg-1',
+      askedAt: 1, prompt: 'p', status: 'pending' as const,
+    };
+    expect(routeInboundReply(input({ correlation: withOrigin, endpoint: resumeEp, anchorQuestion: pendingQ })))
+      .toEqual({ kind: 'claim-pending', questionId: 'q-1', via: 'reply-anchor' });
+    // 问题已 settled → late-reply 强制 inbox（覆盖策略）
+    const answered = {
+      ...pendingQ, status: 'answered' as const,
+      answer: { content: 'A', via: 'reply-anchor' as const, at: 2, replyRef: 'rep-1' },
+    };
+    expect(routeInboundReply(input({ correlation: withOrigin, endpoint: resumeEp, anchorQuestion: answered })))
+      .toEqual({ kind: 'inbox', reason: 'late-reply', attribution: 'target' });
+    // await 降级承诺 → 强制 inbox
+    expect(routeInboundReply(input({ correlation: withOrigin, endpoint: resumeEp, anchorAwaitDegraded: true })))
+      .toEqual({ kind: 'inbox', reason: 'await-degraded', attribution: 'target' });
+    // 身份闸（target-only）：非目标本人不进源头会话
+    const member = { senderId: 'ou_member', conversationId: 'oc_group', isGroupChat: true };
+    expect(routeInboundReply(input({ correlation: withOrigin, endpoint: resumeEp, sender: member })))
+      .toEqual({ kind: 'inbox', reason: 'non-target', attribution: 'non-target' });
+  });
+
+  it('resume-origin 身份面（review L6）：群聊 conversationId==target 不冒充本人；anyone 显式放行', () => {
+    const withOrigin: ReplyCorrelation = {
+      ...hit,
+      entry: {
+        ref: 'msg-1', endpointId: 'endpoint-1', kind: 'tool', channel: 'weixin',
+        conversationId: 'user@im.wechat', content: 'hi', sentBySessionId: 'sess-origin',
+        sentAt: 1, status: 'sent',
+      },
+    };
+    const resumeEp = { ...ep, replyPolicy: 'resume-origin' as const };
+    // 群聊护栏：conversationId 恰等于 target，但群内他人发言 → 非本人（不注入源头会话）
+    const groupMember = { senderId: 'ou_member', conversationId: 'user@im.wechat', isGroupChat: true };
+    expect(routeInboundReply(input({ correlation: withOrigin, endpoint: resumeEp, sender: groupMember })))
+      .toEqual({ kind: 'inbox', reason: 'non-target', attribution: 'non-target' });
+    // acceptReplyFrom=anyone 是端点显式配置才开的放行（缺省 target-only 不放大）
+    expect(
+      routeInboundReply(input({
+        correlation: withOrigin,
+        endpoint: { ...resumeEp, acceptReplyFrom: 'anyone' },
+        sender: groupMember,
+      })),
+    ).toEqual({
+      kind: 'resume-origin', messageRef: 'msg-1', endpointId: 'endpoint-1', originSessionId: 'sess-origin',
+    });
   });
 
   it('锚点命中但端点缺失 → inbox 留痕 endpoint-missing（不猜去向）', () => {

@@ -27,7 +27,7 @@ interface EndpointRecordInput {
   rateLimit?: { perHour?: number; perDay?: number };
   rateWindow?: { hourKey: number; hourCount: number; dayKey: number; dayCount: number };
   /** 回复路由策略（arch/outbound-messaging.md §5；registry 校验归一后必带） */
-  replyPolicy: 'inbox' | 'trigger';
+  replyPolicy: 'inbox' | 'trigger' | 'resume-origin';
   /** 回复者身份口径（同上归一必带） */
   acceptReplyFrom: 'target-only' | 'anyone';
   pairing:
@@ -49,7 +49,7 @@ export interface EndpointSummary {
   enabled: boolean;
   rateLimit: { perHour?: number; perDay?: number } | null;
   /** 回复路由策略（arch/outbound-messaging.md §5；缺省 inbox 由 registry 归一） */
-  replyPolicy: 'inbox' | 'trigger';
+  replyPolicy: 'inbox' | 'trigger' | 'resume-origin';
   /** 回复者身份口径（缺省 target-only） */
   acceptReplyFrom: 'target-only' | 'anyone';
   pairing: {

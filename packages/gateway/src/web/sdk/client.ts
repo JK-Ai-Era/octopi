@@ -423,7 +423,7 @@ export interface EndpointInputDto {
   target: string;
   rateLimit?: { perHour?: number; perDay?: number };
   /** 回复路由策略（arch/outbound-messaging.md §5；缺省 inbox） */
-  replyPolicy?: 'inbox' | 'trigger';
+  replyPolicy?: 'inbox' | 'trigger' | 'resume-origin';
   /** 回复者身份口径（缺省 target-only） */
   acceptReplyFrom?: 'target-only' | 'anyone';
   enabled?: boolean;

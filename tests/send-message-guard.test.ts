@@ -19,6 +19,7 @@ import { EndpointService } from '@octopi-agent/engine/harness/activation/notific
 import { OutboundLog } from '@octopi-agent/engine/harness/activation/notifications/outbound-log.js';
 import { ReplyLog, newReplyRef } from '@octopi-agent/engine/harness/activation/notifications/reply-log.js';
 import { PendingQuestionStore } from '@octopi-agent/engine/harness/activation/notifications/pending-questions.js';
+import { DEFAULT_TENANT_ID } from '@octopi-agent/core/types.js';
 
 let dir: string;
 
@@ -78,6 +79,7 @@ function setup(
       | {
           outcome: 'dispatch';
           dispatchSessionId: string;
+          overrideAgentId?: string;
           content: string;
           triggerMetadata?: Record<string, unknown>;
           commitReplyLog?: (dispatchOk: boolean) => void;
@@ -91,7 +93,28 @@ function setup(
       ) => Promise<Record<string, unknown>>;
     };
     conversationSessions: Map<string, string>;
-    store: { save(sessionId: string, data: unknown): Promise<void> };
+    started: boolean;
+    runtime: {
+      listAgents(): Array<{ agentId: string }>;
+      registerAgent(spec: unknown): void;
+      hasActiveRun(): boolean;
+      dispatch(
+        trigger: { agentId?: string; sessionId?: string },
+        opts?: unknown,
+      ): Promise<{ status: string; results?: unknown[] }>;
+    };
+    handleInboundMessage(msg: Record<string, unknown>): Promise<void>;
+    resolveSessionAgent(
+      sessionId: string,
+      expectedTenant: string,
+    ): Promise<
+      | { ok: true; agent: { id: string } }
+      | { ok: false; reason: 'no-origin-session' | 'origin-load-failed' | 'tenant-mismatch' }
+    >;
+    store: {
+      save(sessionId: string, data: unknown): Promise<void>;
+      load(sessionId: string): Promise<unknown>;
+    };
     sendViaEndpoint: (
       endpointId: string,
       content: string,
@@ -424,6 +447,127 @@ describe('applyReplyRouting 裁决消费（批 B-2）', () => {
     const { g } = setup(sendWithReceipt());
     const routed = await g.applyReplyRouting(msgFixture({}), 'sess-chat', '今天天气？');
     expect(routed).toEqual({ outcome: 'dispatch', dispatchSessionId: 'sess-chat', content: '今天天气？' });
+  });
+
+  it('resume-origin（批 C）：回复派发回源头会话、会话自己的 agent 续跑；commit 落账 resumed', async () => {
+    const { g, replyLog } = setup(sendWithReceipt());
+    const created = g.endpointRegistry.create({
+      id: 'endpoint-ro', name: 'R', channel: 'feishu', target: 'me@corp.com',
+      replyPolicy: 'resume-origin',
+    });
+    g.endpointRegistry.update('endpoint-ro', (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }), created.hash);
+    await g.store.save('sess-origin', { primaryAgentId: 'assistant', messages: [] });
+    const sent = await g.sendViaEndpoint('endpoint-ro', '忙吗？', { kind: 'tool', sentBySessionId: 'sess-origin' });
+    const routed = await g.applyReplyRouting(
+      msgFixture({ senderId: 'me@corp.com', conversationId: 'me@corp.com', replyTo: { messageId: sent.providerMessageId } }),
+      'sess-chat',
+      '不忙',
+    );
+    if (routed.outcome !== 'dispatch') throw new Error('expected dispatch');
+    expect(routed.dispatchSessionId).toBe('sess-origin'); // 目标=源头会话，不是"当前"
+    expect(routed.overrideAgentId).toBe('assistant'); // 会话自己的 agent 续跑不换脑
+    expect(routed.content).toContain('不忙');
+    expect((routed.triggerMetadata as { reply?: Record<string, unknown> }).reply).toMatchObject({
+      messageRef: sent.ref,
+      sentBySessionId: 'sess-origin',
+    });
+    routed.commitReplyLog?.(true);
+    expect(replyLog.list({ includeConsumed: true }).entries[0]).toMatchObject({
+      disposition: 'resumed',
+      resumeSessionId: 'sess-origin',
+    });
+  });
+
+  it('resume-origin 账面诚实：dispatch 失败 → resume-failed；源头会话不可寻 → no-origin-session 不复活', async () => {
+    const { g, replyLog } = setup(sendWithReceipt());
+    const created = g.endpointRegistry.create({
+      id: 'endpoint-ro', name: 'R', channel: 'feishu', target: 'me@corp.com',
+      replyPolicy: 'resume-origin',
+    });
+    g.endpointRegistry.update('endpoint-ro', (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }), created.hash);
+    // ① 会话存在但 dispatch 失败：不假记 resumed
+    await g.store.save('sess-origin', { primaryAgentId: 'assistant', messages: [] });
+    const s1 = await g.sendViaEndpoint('endpoint-ro', '问1', { kind: 'tool', sentBySessionId: 'sess-origin' });
+    const r1 = await g.applyReplyRouting(
+      msgFixture({ senderId: 'me@corp.com', conversationId: 'me@corp.com', replyTo: { messageId: s1.providerMessageId } }),
+      'sess-chat', '答1',
+    );
+    if (r1.outcome !== 'dispatch') throw new Error('expected dispatch');
+    r1.commitReplyLog?.(false);
+    expect(replyLog.list({ includeConsumed: true }).entries[0]).toMatchObject({
+      disposition: 'inbox', reason: 'resume-failed',
+    });
+    // ② 源头会话不存在（已删）：显式 no-origin-session，不复活空会话
+    const s2 = await g.sendViaEndpoint('endpoint-ro', '问2', { kind: 'tool', sentBySessionId: 'sess-deleted' });
+    const r2 = await g.applyReplyRouting(
+      msgFixture({ senderId: 'me@corp.com', conversationId: 'me@corp.com', replyTo: { messageId: s2.providerMessageId } }),
+      'sess-chat', '答2',
+    );
+    expect(r2).toEqual({ outcome: 'consume' });
+    // list() 新在前——s2 刚落账的条目在 [0]
+    expect(replyLog.list({ includeConsumed: true }).entries[0]).toMatchObject({
+      disposition: 'inbox', reason: 'no-origin-session',
+    });
+    // ③ 租户不符（review M3 闸）：会话租户 ≠ 渠道租户 → tenant-mismatch，不跨租户注入
+    await g.store.save('sess-xtenant', { primaryAgentId: 'assistant', tenantId: 'tenant-x', messages: [] });
+    const s3 = await g.sendViaEndpoint('endpoint-ro', '问3', { kind: 'tool', sentBySessionId: 'sess-xtenant' });
+    const r3 = await g.applyReplyRouting(
+      msgFixture({ senderId: 'me@corp.com', conversationId: 'me@corp.com', replyTo: { messageId: s3.providerMessageId } }),
+      'sess-chat', '答3',
+    );
+    expect(r3).toEqual({ outcome: 'consume' });
+    expect(replyLog.list({ includeConsumed: true }).entries[0]).toMatchObject({
+      disposition: 'inbox', reason: 'tenant-mismatch',
+    });
+  });
+
+  it('M2 接线钉：handleInboundMessage 全链消费 overrideAgentId（源头 agent 续跑不换脑）', async () => {
+    const { g, replyLog } = setup(sendWithReceipt());
+    const created = g.endpointRegistry.create({
+      id: 'endpoint-ro', name: 'R', channel: 'feishu', target: 'me@corp.com',
+      replyPolicy: 'resume-origin',
+    });
+    g.endpointRegistry.update('endpoint-ro', (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }), created.hash);
+    await g.store.save('sess-origin', { primaryAgentId: 'assistant', messages: [] });
+    const sent = await g.sendViaEndpoint('endpoint-ro', '忙吗？', { kind: 'tool', sentBySessionId: 'sess-origin' });
+    // fake runtime 记录 dispatch 入参（= dispatchChannelMessage 实际消费的接线面）
+    const dispatched: Array<{ agentId?: string; sessionId?: string }> = [];
+    g.runtime = {
+      listAgents: () => [],
+      registerAgent: () => {},
+      hasActiveRun: () => false,
+      dispatch: async (trigger) => {
+        dispatched.push({ agentId: trigger.agentId, sessionId: trigger.sessionId });
+        return { status: 'completed', results: [] };
+      },
+    };
+    g.started = true;
+    await g.handleInboundMessage(msgFixture({
+      senderId: 'me@corp.com', conversationId: 'me@corp.com',
+      replyTo: { messageId: sent.providerMessageId },
+    }));
+    // 接线断言（review M2）：Trigger 走源头会话 + 源头会话自己的 agent，不是对话绑定面
+    expect(dispatched).toEqual([{ agentId: 'assistant', sessionId: 'sess-origin' }]);
+    expect(replyLog.list({ includeConsumed: true }).entries[0]).toMatchObject({
+      disposition: 'resumed', resumeSessionId: 'sess-origin',
+    });
+  });
+
+  it('resolveSessionAgent fail-closed（review L1/L6）：加载失败区别于缺失；agent 未注册不误配', async () => {
+    const { g } = setup(sendWithReceipt());
+    await g.store.save('sess-ghost', { primaryAgentId: 'ghost', messages: [] });
+    await g.store.save('sess-ok', { primaryAgentId: 'assistant', messages: [] });
+    // agent 未注册 → no-origin-session（不误配给别的 agent）
+    expect(await g.resolveSessionAgent('sess-ghost', DEFAULT_TENANT_ID)).toEqual({ ok: false, reason: 'no-origin-session' });
+    // 会话缺失 → no-origin-session
+    expect(await g.resolveSessionAgent('sess-missing', DEFAULT_TENANT_ID)).toEqual({ ok: false, reason: 'no-origin-session' });
+    // 加载失败 → origin-load-failed（review L1：不冒充「会话不存在」）
+    const originalLoad = g.store.load.bind(g.store);
+    g.store.load = async () => { throw new Error('io'); };
+    expect(await g.resolveSessionAgent('sess-ok', DEFAULT_TENANT_ID)).toEqual({ ok: false, reason: 'origin-load-failed' });
+    g.store.load = originalLoad;
+    // 正常：会话自己的 agent
+    expect(await g.resolveSessionAgent('sess-ok', DEFAULT_TENANT_ID)).toMatchObject({ ok: true, agent: { id: 'assistant' } });
   });
 });
 

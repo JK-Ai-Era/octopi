@@ -6,6 +6,43 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.153.0 (2026-12-17)
+
+### Added
+
+- **批 C `resume-origin` 回复路由**（`arch/outbound-messaging.md` §5；大哥 2026-12-17
+  重开 v2 提前实施）：端点 `replyPolicy="resume-origin"` 全量生效——沿 messageRef
+  唤醒**源头会话**续跑（`sentBySessionId`，不是回复到达时的"当前"会话），
+  **会话自己的 agent 续跑不换脑**（`overrideAgentId` 贯通 dispatch/插件裁决/广播/
+  晚到回复全部消费点，review M1）。内容锚点行与 trigger 同源（`replyDispatchPayload`
+  共享，平行值对称）；ReplyLog 新 `resumed` 去向 + `resumeSessionId`。
+- **resume-origin fail-closed 三显式去向**：源头会话/agent 不可寻 →
+  `no-origin-session`（不复活空会话）；会话加载失败 → `origin-load-failed`
+  （review L1：不冒充"不存在"）；会话租户 ≠ 渠道租户 → `tenant-mismatch`
+  （review M3：与 `read_replies` 租户收口同口径的跨租户注入闸）。
+- WebUI：回复策略下拉三值（"回到发起会话续跑"）+ 收件箱 `resumed` 词条与
+  machine reason 直显（review L7：未续跑原因不再吞成"收件箱"）。
+
+### Fixed
+
+- 压制序对 resume-origin 同样生效：L1 认领优先、late-reply/await-degraded 强制
+  inbox 覆盖策略、target-only 身份闸（含群聊 conversationId==target 护栏）；
+  `acceptReplyFrom:"anyone"` 显式放行（有钉）。
+- `EndpointReplyPolicy` 联合单源（types.ts 定义 + reply-router re-export + gateway
+  引用，review L3）；endpoint-summary/SDK 保持刻意镜像边界。
+- 测试真锁（review M2/M6）：`handleInboundMessage` 全链接线钉（fake runtime 断言
+  Trigger 走源头会话 + 源头 agent）、`resolveSessionAgent` 三分支钉、租户闸集成钉、
+  群聊护栏钉。
+
+### Notes
+
+- give-ups（§8 新增）：resume 多轮续跑不绑定对话（后续无锚点消息仍走对话默认会话，
+  待拍板）；发送侧跨租户缺口（`sendViaEndpoint` 无端点-会话租户闸，批 A 既有，
+  `open-problems.md` OP-MSG-1 残留）；附件跨会话可读性（trigger 同病）；历史
+  reason `policy-not-implemented` 只写值残留（读侧透传）。
+
+---
+
 ## v0.152.0 (2026-12-17)
 
 ### Added

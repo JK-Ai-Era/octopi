@@ -1,6 +1,6 @@
 /**
  * 出站消息面（arch/outbound-messaging.md，批 A 发送面）：
- * ① 端点 replyPolicy/acceptReplyFrom 校验归一（resume-origin 显式拒）；
+ * ① 端点 replyPolicy/acceptReplyFrom 校验归一（三值全量生效，批 C）；
  * ② OutboundLog 出站记录（messageRef 锚点 + 发送历史，损坏行 fail-loud）；
  * ③ send_message 执行器（executeMessageToolAction 入参闸 + 结果形状）。
  */
@@ -50,13 +50,13 @@ describe('端点 replyPolicy/acceptReplyFrom 校验归一', () => {
     expect(ep.acceptReplyFrom).toBe('anyone');
   });
 
-  it('resume-origin 显式拒（not_implemented v2 后置，不静默回落）', () => {
-    expect(() =>
-      validateEndpointDefinition({ ...BASE_RAW, replyPolicy: 'resume-origin' }, 'endpoint-a', 1),
-    ).toThrow(EndpointValidationError);
-    expect(() =>
-      validateEndpointDefinition({ ...BASE_RAW, replyPolicy: 'resume-origin' }, 'endpoint-a', 1),
-    ).toThrow(/not_implemented/);
+  it('resume-origin 已放行（批 C，v2 重开）——归一保留不回落', () => {
+    const ep = validateEndpointDefinition(
+      { ...BASE_RAW, replyPolicy: 'resume-origin' },
+      'endpoint-a',
+      1,
+    );
+    expect(ep.replyPolicy).toBe('resume-origin');
   });
 
   it('非法值拒（fail-loud）', () => {
@@ -283,7 +283,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
 });
 
 describe('registry.create 穿透新字段（review H2 钉）', () => {
-  it('create 带 replyPolicy/acceptReplyFrom 落盘读回保留；resume-origin 在 create 面同样被拒', () => {
+  it('create 带 replyPolicy/acceptReplyFrom 落盘读回保留（含 resume-origin 三值）', () => {
     const registry = new EndpointRegistry(join(dir, 'notifications-create'));
     const created = registry.create({
       id: 'endpoint-a',
@@ -298,16 +298,15 @@ describe('registry.create 穿透新字段（review H2 钉）', () => {
     // 落盘面读回同样保留——create raw 未丢字段（曾静默回落默认值，review H2）
     expect(registry.read('endpoint-a')?.endpoint.replyPolicy).toBe('trigger');
     expect(registry.read('endpoint-a')?.endpoint.acceptReplyFrom).toBe('anyone');
-    // resume-origin：create 面必须走 not_implemented 拒绝，绝不静默回落 inbox
-    expect(() =>
-      registry.create({
-        id: 'endpoint-b',
-        name: 'B',
-        channel: 'feishu',
-        target: 'oc_2',
-        replyPolicy: 'resume-origin' as never,
-      }),
-    ).toThrow(/not_implemented/);
-    expect(registry.read('endpoint-b')).toBeNull();
+    // resume-origin：create 面放行（批 C）并原样保留，绝不静默回落 inbox
+    const resumed = registry.create({
+      id: 'endpoint-b',
+      name: 'B',
+      channel: 'feishu',
+      target: 'oc_2',
+      replyPolicy: 'resume-origin',
+    });
+    expect(resumed.endpoint.replyPolicy).toBe('resume-origin');
+    expect(registry.read('endpoint-b')?.endpoint.replyPolicy).toBe('resume-origin');
   });
 });

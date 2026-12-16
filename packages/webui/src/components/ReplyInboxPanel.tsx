@@ -24,7 +24,7 @@ export interface ReplyInboxClient {
       content: string;
       contentRedacted?: boolean;
       correlation: { method: string; messageRef?: string };
-      disposition: 'claimed' | 'triggered' | 'inbox';
+      disposition: 'claimed' | 'triggered' | 'resumed' | 'inbox';
       attribution: 'target' | 'non-target';
       reason?: string;
     }>;
@@ -35,6 +35,7 @@ export interface ReplyInboxClient {
 function dispositionLabel(d: string, t: ReturnType<typeof useT>): string {
   if (d === 'claimed') return t('integrations.replies.claimed');
   if (d === 'triggered') return t('integrations.replies.triggered');
+  if (d === 'resumed') return t('integrations.replies.resumed');
   return t('integrations.replies.inbox');
 }
 
@@ -93,6 +94,8 @@ export function ReplyInboxPanel({ client }: { client: ReplyInboxClient }): React
                 <strong>{r.senderLabel ?? r.channel}</strong>
                 <span className="integration-item-sub">{new Date(r.at).toLocaleString()}</span>
                 <span className="integration-item-sub">{dispositionLabel(r.disposition, t)}</span>
+                {/* 账面诚实（review L7）：未续跑/未认领的 machine reason 不能吞成「收件箱」 */}
+                {r.reason ? <span className="integration-item-sub">({r.reason})</span> : null}
                 <span className="integration-item-sub">
                   {r.attribution === 'target' ? t('integrations.replies.target') : t('integrations.replies.nonTarget')}
                 </span>

@@ -1518,12 +1518,20 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                       onChange={(e) =>
                         setDraft({
                           ...draft,
-                          replyPolicy: e.target.value === 'trigger' ? 'trigger' : 'inbox',
+                          replyPolicy:
+                            e.target.value === 'resume-origin'
+                              ? 'resume-origin'
+                              : e.target.value === 'trigger'
+                                ? 'trigger'
+                                : 'inbox',
                         })
                       }
                     >
                       <option value="inbox">{t('integrations.form.replyPolicyInbox')}</option>
                       <option value="trigger">{t('integrations.form.replyPolicyTrigger')}</option>
+                      <option value="resume-origin">
+                        {t('integrations.form.replyPolicyResume')}
+                      </option>
                     </select>
                   </label>
                   <label>

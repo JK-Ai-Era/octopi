@@ -8,9 +8,11 @@
  *     → 认领（`reply-anchor`）——await 的回复只进工具结果槽，**不受端点
  *     replyPolicy 收窄**（§4 注入面排序，恒可用）；但**身份口径照常生效**
  *     （§7：target-only 下非本人不得认领——收窄注入面不是放开身份闸）；
- *  2. **端点策略**（锚中出站记录时）：`inbox` → 落收件箱；`trigger` → 新 run
- *     （acceptReplyFrom=target-only 时非目标本人 → 收件箱标非本人）；
- *     `resume-origin` → v2 未实现，**显式**落收件箱留痕 policy-not-implemented；
+ *  2. **端点策略**（锚中出站记录时）：`inbox` → 落收件箱；`trigger` → 新 run；
+ *     `resume-origin` → 沿 messageRef 唤醒**源头会话**续跑（`sentBySessionId`——
+ *     不是回复到达时的"当前"会话；源头缺失 → 显式落收件箱 `no-origin-session`，
+ *     不猜目标）；acceptReplyFrom=target-only 时非目标本人 → 收件箱标非本人
+ *     （三种策略同一身份闸）；
  *  3. **显式锚点失配/歧义** → `unlinked` 进收件箱可见（§2/§7 红线：显式引用是
  *     确定性意图——失配不猜、不落 L2 透传、不落 L3 认领）；
  *  4. **L2 主权透传**：无锚点且本对话有主权会话 → 走既有消息流（继续聊）；
@@ -25,7 +27,10 @@
 import type { ReplyCorrelation } from './reply-correlator.js';
 import type { PendingQuestion } from './pending-questions.js';
 
-export type EndpointReplyPolicy = 'inbox' | 'trigger' | 'resume-origin';
+// 单源（review L3）：回复策略联合只在 types.ts 定义一次，消费面 re-export——
+// 存储/校验/路由三处不得各自手写字面量（值漂移即路由与存储口径分叉）
+import type { EndpointReplyPolicy } from './types.js';
+export type { EndpointReplyPolicy };
 export type EndpointAcceptReplyFrom = 'target-only' | 'anyone';
 
 /**
@@ -71,6 +76,13 @@ export type ReplyRouteDecision =
   | { kind: 'claim-pending'; questionId: string; via: 'reply-anchor' | 'auto-attributed' }
   | { kind: 'trigger-run'; messageRef: string; endpointId: string }
   | {
+      kind: 'resume-origin';
+      messageRef: string;
+      endpointId: string;
+      /** 源头会话（`OutboundLogEntry.sentBySessionId`，裁决时已确认非空） */
+      originSessionId: string;
+    }
+  | {
       kind: 'inbox';
       reason:
         | 'policy-inbox'
@@ -78,7 +90,7 @@ export type ReplyRouteDecision =
         | 'unlinked'
         | 'late-reply'
         | 'await-degraded'
-        | 'policy-not-implemented'
+        | 'no-origin-session'
         | 'endpoint-missing';
       attribution: 'target' | 'non-target';
     }
@@ -146,8 +158,19 @@ export function routeInboundReply(input: ReplyRouteInput): ReplyRouteDecision {
         return { kind: 'inbox', reason: 'await-degraded', attribution };
       }
       if (endpoint.replyPolicy === 'resume-origin') {
-        // v2 明确后置（§5）：配置校验已拒此值；防御面也绝不静默回落——显式落收件箱留痕
-        return { kind: 'inbox', reason: 'policy-not-implemented', attribution };
+        // §5 resume-origin：沿 messageRef 唤醒**源头会话**续跑（不是"当前"）。
+        // 源头缺失（job/test 发送没有发起会话）→ 显式 inbox 留痕，不猜目标——
+        // 注入面最大的策略绝不落启发式
+        const originSessionId = (correlation.entry?.sentBySessionId ?? '').trim();
+        if (originSessionId === '') {
+          return { kind: 'inbox', reason: 'no-origin-session', attribution };
+        }
+        return {
+          kind: 'resume-origin',
+          messageRef: ref,
+          endpointId: endpoint.id,
+          originSessionId,
+        };
       }
       if (endpoint.replyPolicy === 'trigger') {
         return { kind: 'trigger-run', messageRef: ref, endpointId: endpoint.id };

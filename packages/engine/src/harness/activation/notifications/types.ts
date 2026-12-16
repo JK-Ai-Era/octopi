@@ -21,9 +21,9 @@ export interface EndpointRateLimit {
  * 回复路由策略（arch/outbound-messaging.md §5，人配安全姿态）：
  * - `inbox`（缺省）：回复只进收件箱，不进任何 session
  * - `trigger`：回复作为入站激活事件驱动新一轮 run（新 session）
- * - `resume-origin`：**v2 后置**——校验显式拒（not_implemented），不装懂
+ * - `resume-origin`：沿 messageRef 唤醒源头会话续跑（消费面 = reply-router 同名联合）
  */
-export type EndpointReplyPolicy = 'inbox' | 'trigger';
+export type EndpointReplyPolicy = 'inbox' | 'trigger' | 'resume-origin';
 
 /**
  * 回复者身份口径（arch/outbound-messaging.md §5）：
@@ -237,17 +237,16 @@ export function validateEndpointDefinition(
     };
   }
   const pairing = validatePairing(raw.pairing ?? { state: 'unpaired' });
-  // 回复策略（arch/outbound-messaging.md §5）：缺省归一为显式值；
-  // 'resume-origin' v2 后置——显式拒（not_implemented），不装懂不静默回落
+  // 回复策略（arch/outbound-messaging.md §5）：缺省归一为显式值；三值全量生效
+  //（resume-origin v2 重开 2026-12-17——身份闸成熟后按 §5 实施）
   const rawReplyPolicy = raw.replyPolicy ?? 'inbox';
-  if (rawReplyPolicy === 'resume-origin') {
+  if (
+    rawReplyPolicy !== 'inbox' &&
+    rawReplyPolicy !== 'trigger' &&
+    rawReplyPolicy !== 'resume-origin'
+  ) {
     throw new EndpointValidationError(
-      'replyPolicy "resume-origin" is not_implemented: deferred to v2 (arch/outbound-messaging.md §5) — use inbox | trigger',
-    );
-  }
-  if (rawReplyPolicy !== 'inbox' && rawReplyPolicy !== 'trigger') {
-    throw new EndpointValidationError(
-      `replyPolicy must be inbox | trigger, got "${String(rawReplyPolicy)}"`,
+      `replyPolicy must be inbox | trigger | resume-origin, got "${String(rawReplyPolicy)}"`,
     );
   }
   const replyPolicy = rawReplyPolicy;

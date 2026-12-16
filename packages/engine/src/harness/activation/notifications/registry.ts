@@ -174,7 +174,7 @@ export class EndpointRegistry {
       updatedAt: now,
       ...(input.rateLimit === undefined ? {} : { rateLimit: input.rateLimit }),
       // 回复策略字段必须随 raw 进 validate——这里丢字段会让 create 静默回落默认值、
-      // 并绕过 resume-origin 的 not_implemented 拒绝（review H2）
+      // 并绕过校验（review H2：字段必须过 validateEndpointDefinition 归一）
       ...(input.replyPolicy === undefined ? {} : { replyPolicy: input.replyPolicy }),
       ...(input.acceptReplyFrom === undefined ? {} : { acceptReplyFrom: input.acceptReplyFrom }),
     };

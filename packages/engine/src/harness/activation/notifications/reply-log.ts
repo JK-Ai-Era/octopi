@@ -1,7 +1,7 @@
 /**
  * ReplyLog — 回复落账（arch/outbound-messaging.md §5：unlinked 可见收件箱）
  *
- * append-only JSONL（0600）：每条入站回复都留痕一条（claimed / triggered /
+ * append-only JSONL（0600）：每条入站回复都留痕一条（claimed / triggered / resumed /
  * inbox 全量），disposition 区分去向。「宁可 unlinked 可见，不猜」的可见性
  * 面：关联失败的回复也在册，管理面与 read_replies 都能看到。
  */
@@ -33,7 +33,7 @@ export interface ReplyLogView {
   content: string;
   contentRedacted?: boolean;
   correlation: { method: ReplyCorrelationMethod; messageRef?: string };
-  disposition: 'claimed' | 'triggered' | 'inbox';
+  disposition: 'claimed' | 'triggered' | 'resumed' | 'inbox';
   attribution: 'target' | 'non-target';
   reason?: string;
 }
@@ -82,24 +82,30 @@ export interface ReplyLogEntry {
   correlation: { method: ReplyCorrelationMethod; messageRef?: string };
   /** 关联到的出站端点（关联未命中时无） */
   endpointId?: string;
-  /** 去向：pending 认领 / trigger 新 run / 收件箱 */
-  disposition: 'claimed' | 'triggered' | 'inbox';
+  /** 去向：pending 认领 / trigger 新 run / resume 源头会话 / 收件箱 */
+  disposition: 'claimed' | 'triggered' | 'resumed' | 'inbox';
   /** 身份口径（acceptReplyFrom 消费面） */
   attribution: 'target' | 'non-target';
   /** disposition=claimed 时的认领信息 */
   claim?: { questionId: string; via: 'reply-anchor' | 'auto-attributed' };
-  /** disposition=inbox 时的可见原因（fail-visible 留痕） */
+  /** disposition=inbox 时的可见原因（fail-visible 留痕）。历史条目可能带只写旧值
+   *  `policy-not-implemented`（v0.150–v0.152）——读侧按字符串透传不校验（review L2） */
   reason?:
     | 'policy-inbox'
     | 'non-target'
     | 'unlinked'
     | 'late-reply'
     | 'await-degraded'
-    | 'policy-not-implemented'
+    | 'no-origin-session'
+    | 'origin-load-failed'
+    | 'tenant-mismatch'
     | 'endpoint-missing'
-    | 'trigger-failed';
+    | 'trigger-failed'
+    | 'resume-failed';
   /** trigger run 的会话（disposition=triggered） */
   triggerSessionId?: string;
+  /** resume run 的会话（disposition=resumed，源头会话） */
+  resumeSessionId?: string;
   /** 归属租户（渠道 bot 归属锚；缺省视作 default——读侧 tenantGateAllows 统一裁决） */
   tenantId?: string;
 }
@@ -111,7 +117,7 @@ export interface ReplyLogFilter {
   channel?: string;
   /** 租户读闸（tenantGateAllows 同源语义：无租户行可见；仅限此租户 + default） */
   tenantId?: string;
-  /** true = 连 claimed/triggered 一起列（默认只列 inbox 可拉取面） */
+  /** true = 连 claimed/triggered/resumed 一起列（默认只列 inbox 可拉取面） */
   includeConsumed?: boolean;
   since?: number;
   limit?: number;
