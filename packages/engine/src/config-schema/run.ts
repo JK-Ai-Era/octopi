@@ -92,19 +92,6 @@ export const AgentRuntimeJsonConfigSchema = z.object({
   coalesceWindowMs: z.number().min(0).optional(),
   expectedMaxConcurrentRuns: z.number().positive().optional(),
   coalesceBufferLimit: z.number().positive().optional(),
-  schedule: z
-    .array(
-      z.object({
-        agentId: z.string().min(1),
-        sessionId: z.string().optional(),
-        intervalMs: z.number().positive().optional(),
-        cron: z.string().optional(),
-        content: z.string().min(1),
-        coalesceKey: z.string().optional(),
-        runOnStart: z.boolean().optional(),
-      }),
-    )
-    .optional(),
   escalate: z
     .object({
       defaultAgentId: z.string().optional(),

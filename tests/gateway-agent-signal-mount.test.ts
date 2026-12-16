@@ -132,6 +132,17 @@ function wireDelegationLazy(gateway: Gateway): Promise<{ notifyWired: boolean } 
 }
 
 describe('Gateway agentSignal 挂载三态', () => {
+  it('v0.155.0 锚：configureAgentRuntime 不再挂载 ScheduleSource（agentRuntime.schedule 兼容层已删净）', async () => {
+    const gateway = await makeGateway();
+    await gateway.start();
+    await gateway.configureAgentRuntime({});
+    // schedule 参数已从签名删除（TS 编译面）；此钉反射内部 sources 防「重新加分支不改测试」的静默回归
+    const sources = (
+      gateway.getAgentRuntime() as unknown as { sources: Map<string, { type: string }> }
+    ).sources;
+    expect([...sources.values()].map((s) => s.type)).not.toContain('schedule');
+  });
+
   it('agentSignal: true → 显式挂载，委派通知端到端送达父 dispatcher', async () => {
     const gateway = await makeGateway();
     await gateway.start();

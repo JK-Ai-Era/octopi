@@ -524,7 +524,7 @@ export interface RunGuardJsonConfig {
  * AgentRuntimeJsonConfig — long-lived 激活宿主（arch/agent-runtime.md）
  *
  * 消息路径始终经 Runtime dispatch。
- * Schedule/Escalate 等 Source：**配置块存在才挂载**；不要则不写该块（无 enabled 总开关）。
+ * Escalate/AgentSignal 等 Source：**配置块存在才挂载**；不要则不写该块（无 enabled 总开关）。
  */
 export interface AgentRuntimeJsonConfig {
   /** 默认合批窗口 ms（建议 300–500） */
@@ -533,19 +533,6 @@ export interface AgentRuntimeJsonConfig {
   coalesceBufferLimit?: number;
   /** 期望最大并发 Run（仅观测/告警；硬闸归 SessionGate） */
   expectedMaxConcurrentRuns?: number;
-  /** 定时触发；每条 job 绑定 agentId */
-  schedule?: Array<{
-    agentId: string;
-    sessionId?: string;
-    /** 与 cron 二选一 */
-    intervalMs?: number;
-    /** 简化 cron：分 时 日 月 周；非法表达式跳过 */
-    cron?: string;
-    /** 注入内容（system note） */
-    content: string;
-    coalesceKey?: string;
-    runOnStart?: boolean;
-  }>;
   /**
    * 子系统 escalate → 唤醒主 Agent。
    * 需与 Subsystem 使用同一 EventBus（Gateway 已接 gatewayBus）。
@@ -996,7 +983,7 @@ export interface HarnessConfig {
   runGuard?: RunGuardJsonConfig;
   /** 模型调用 watchdog 超时（modelCall 段） */
   modelCall?: ModelCallConfig;
-  /** 激活宿主（long-lived；Schedule/Escalate 等） */
+  /** 激活宿主（long-lived；Escalate/AgentSignal 等） */
   agentRuntime?: AgentRuntimeJsonConfig;
   /** SessionSchedule 预算与兜底 tick */
   schedules?: SchedulesJsonConfig;

@@ -1195,25 +1195,16 @@ export class Gateway {
     this.config.levels = levels;
   }
 
-  /** 激活宿主（Schedule/Escalate 等 Source 挂载用） */
+  /** 激活宿主（Escalate/AgentSignal 等 Source 挂载用） */
   getAgentRuntime(): AgentRuntime {
     return this.runtime;
   }
 
   /**
-   * 按配置挂载 Runtime Sources（Schedule / Escalate）。
+   * 按配置挂载 Runtime Sources（Escalate / AgentSignal）。
    * 应在 start() 之前调用；与 gatewayBus 同源。
    */
   async configureAgentRuntime(cfg: {
-    schedule?: Array<{
-      agentId: string;
-      sessionId?: string;
-      intervalMs?: number;
-      cron?: string;
-      content: string;
-      coalesceKey?: string;
-      runOnStart?: boolean;
-    }>;
     escalate?: { defaultAgentId?: string; eventType?: string | string[] };
     /**
      * 挂载 AgentSignalSource（agent_signal 通知）三态：
@@ -1222,29 +1213,6 @@ export class Gateway {
      */
     agentSignal?: boolean;
   }): Promise<void> {
-    if (cfg.schedule && cfg.schedule.length > 0) {
-      // 只读兼容（arch/jobs.md §2.4）：旧 agentRuntime.schedule 继续执行，但配置面已由
-      // jobs/ 接管；启动告警引导迁移，不自动改写用户配置文件。
-      console.warn(
-        `[Gateway] agentRuntime.schedule (${cfg.schedule.length} job(s)) is legacy — managed jobs live in ~/.octopi/jobs/ (WebUI "定时任务"); please migrate`,
-      );
-      const { ScheduleSource } = await import('@octopi-agent/engine/harness/activation/sources/schedule.js');
-      this.runtime.addSource(
-        new ScheduleSource({
-          jobs: cfg.schedule.map((job) => ({
-            agentId: job.agentId,
-            sessionId: job.sessionId,
-            intervalMs: job.intervalMs,
-            cron: job.cron,
-            coalesceKey: job.coalesceKey,
-            runOnStart: job.runOnStart,
-            payload: { kind: 'system_note', content: job.content },
-            metadata: { source: 'config.schedule' },
-          })),
-        }),
-      );
-      console.log(`[Gateway] AgentRuntime ScheduleSource: ${cfg.schedule.length} job(s)`);
-    }
     if (cfg.escalate) {
       const { EscalateBridge } = await import(
         '@octopi-agent/engine/harness/activation/sources/escalate-bridge.js'

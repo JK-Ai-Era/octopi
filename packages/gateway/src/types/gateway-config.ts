@@ -88,7 +88,7 @@ export interface GatewayConfig {
   /** 回退链单节点非流式整响应上限，毫秒（缺省 240000） */
   modelCallFallbackChatAttemptMs?: number;  /**
    * 激活宿主构造参数（coalesce 窗口在 new AgentRuntime 时固定）。
-   * Schedule/Escalate 由 daemon 经 configureAgentRuntime 挂载。
+   * Escalate/AgentSignal 由 daemon 经 configureAgentRuntime 挂载。
    */
   agentRuntime?: {
     coalesceWindowMs?: number;

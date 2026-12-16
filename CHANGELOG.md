@@ -6,6 +6,20 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.155.0 (2026-12-17)
+
+### Changed (BREAKING)
+
+- **旧 `agentRuntime.schedule` 兼容层删净**（大哥拍板「可删」，废弃路径收口）：
+  schema `agentRuntime.schedule` 键与 gateway 兼容加载分支（只读执行 + 启动告警）
+  全部删除——**旧配置不再执行**。存量 `octopi.json` 残留走配置未知键政策（启动
+  告警不阻断，不自动改写用户文件），任务请在 WebUI「定时任务」重建为
+  `~/.octopi/jobs/` 文件。`ScheduleSource` 组件本体保留（公开导出的通用
+  TriggerSource），仅移除配置驱动的挂载入口。文档同步：`arch/jobs.md` §2.4、
+  `docs/jobs.md`/`docs/jobs.zh.md` Migration 段（中英同改）。
+
+---
+
 ## v0.154.0 (2026-12-17)
 
 ### Changed (BREAKING)

@@ -69,8 +69,10 @@ next-3-fires preview.
 
 ## Migration
 
-The legacy `agentRuntime.schedule` list in `octopi.json` is still executed
-(read-only compatibility) with a startup warning; migrate those entries into
-`~/.octopi/jobs/` files (WebUI form or hand-written JSON).
+The legacy `agentRuntime.schedule` list has been **removed** (2026-12-17): the
+config key is gone and legacy entries are no longer executed. Any leftover in
+`octopi.json` surfaces as an unknown-key startup warning (nothing is rewritten
+automatically); recreate those jobs as `~/.octopi/jobs/` files (WebUI form or
+hand-written JSON).
 
 See also: [Session schedules](session-schedules.md) (session-scoped, agent-initiated timers).

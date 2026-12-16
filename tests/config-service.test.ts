@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { FileConfigService } from '../src/config-service.js';
 import { ConfigConflictError } from '../packages/engine/src/config-admin/port.js';
 import { detectUnknownConfigKeys, assertNoUnknownConfigKeys } from '../src/config-schema/unknown-keys.js';
+import { OctopiConfigSchema } from '../src/config-schema/index.js';
 
 /** 最小合法配置（过 OctopiConfigSchema 校验） */
 function minimalConfig(): Record<string, unknown> {
@@ -182,6 +183,22 @@ describe('unknown config keys（防 Zod strip 吞 typo）', () => {
     };
     const unknown = detectUnknownConfigKeys(raw);
     expect(unknown).toContain('session.idleExpireMs');
+  });
+
+  it('v0.155.0 agentRuntime.schedule 兼容层删净：残留键变未知键且 schema strip（不执行）', () => {
+    const raw = {
+      ...minimalConfig(),
+      agentRuntime: {
+        schedule: [{ agentId: 'assistant', intervalMs: 60000, content: 'tick' }],
+      },
+    };
+    // 告警面：命中未知键政策（启动只告警不阻断）——引导迁移到 ~/.octopi/jobs/
+    const unknown = detectUnknownConfigKeys(raw);
+    expect(unknown).toContain('agentRuntime.schedule');
+    // 执行面：schema strip 该键——旧配置不再产生任何定时执行路径
+    const parsed = OctopiConfigSchema.safeParse(raw);
+    expect(parsed.success).toBe(true);
+    expect((parsed.data as { agentRuntime?: Record<string, unknown> }).agentRuntime?.schedule).toBeUndefined();
   });
 
   it('assertNoUnknownConfigKeys：typo 拒绝（写路径 fail-loud）', () => {

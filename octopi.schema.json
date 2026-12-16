@@ -1169,42 +1169,6 @@
           "type": "number",
           "exclusiveMinimum": 0
         },
-        "schedule": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "agentId": {
-                "type": "string",
-                "minLength": 1
-              },
-              "sessionId": {
-                "type": "string"
-              },
-              "intervalMs": {
-                "type": "number",
-                "exclusiveMinimum": 0
-              },
-              "cron": {
-                "type": "string"
-              },
-              "content": {
-                "type": "string",
-                "minLength": 1
-              },
-              "coalesceKey": {
-                "type": "string"
-              },
-              "runOnStart": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "agentId",
-              "content"
-            ]
-          }
-        },
         "escalate": {
           "type": "object",
           "properties": {

@@ -56,7 +56,8 @@ Agent 可管理自己的任务：`job_list`、`job_get`、`job_create`、`job_up
 
 ## 迁移
 
-`octopi.json` 里旧的 `agentRuntime.schedule` 仍会被执行（只读兼容）并在启动时告警；
-请把这些条目迁到 `~/.octopi/jobs/` 文件（WebUI 表单或手写 JSON）。
+旧的 `agentRuntime.schedule` 配置**已删除**（2026-12-17）：配置键不复存在，旧条目不再执行。
+`octopi.json` 里的残留会触发未知键启动告警（不会自动改写你的配置文件）；请把这些条目
+重建为 `~/.octopi/jobs/` 文件（WebUI 表单或手写 JSON）。
 
 另见：[会话日程](session-schedules.zh.md)（会话级、Agent 自发起的定时器）。

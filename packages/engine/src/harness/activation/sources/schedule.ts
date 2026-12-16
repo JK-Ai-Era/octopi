@@ -3,6 +3,9 @@
  *
  * 禁止 import orchestration/TaskScheduler（arch/agent-runtime.md §7）。
  * emit 非阻塞：到点只产 Trigger，不 await dispatch。
+ *
+ * 状态（v0.155.0）：配置挂载入口（agentRuntime.schedule）已删净——本 Source
+ * 作为通用 TriggerSource 公开保留（公共导出面），仅 API 构造；无内部调用方。
  * 时间数学走 `core/primitives/cron.ts`；本文件只负责 arm/unarm 与产 Trigger。
  */
 
