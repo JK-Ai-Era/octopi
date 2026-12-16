@@ -26,6 +26,9 @@ export function channelMessageToTrigger(
   agentId: string,
   sessionId: string,
   tenantId?: string,
+  /** 调用方附加 trigger 元数据——**收窄为 reply 一族**（review L4：Record 散开可覆盖
+   *  source/attachments 等核心键；跨层契约不给放大能力） */
+  extraMetadata?: Pick<NonNullable<Trigger['metadata']>, 'reply'>,
 ): Trigger {
   const modelOverride = msg.metadata?.model;
   // 消息级思考档位（UI 临时调档）：客户端可控，白名单校验后透传；非法值显式降级为不管理
@@ -72,6 +75,7 @@ export function channelMessageToTrigger(
       ...(Array.isArray(attachRefs) && attachRefs.length > 0
         ? { attachments: attachRefs as import('@octopi-agent/engine/harness/activation/types.js').TriggerAttachmentRef[] }
         : {}),
+      ...(extraMetadata ?? {}),
     },
   };
 }
@@ -83,6 +87,8 @@ export function channelMessageToTrigger(
 export async function dispatchChannelMessage(
   options: ChannelMessageSourceOptions & {
     msg: ChannelMessage;
+    /** 附加 trigger 元数据（回复关联 metadata.reply 等；批 B-2；收窄 reply 一族） */
+    triggerMetadata?: Pick<NonNullable<import('@octopi-agent/engine/harness/activation/types.js').Trigger['metadata']>, 'reply'>;
     onEvent?: Parameters<AgentRuntime['dispatch']>[1] extends infer O
       ? O extends { onEvent?: infer F }
         ? F
@@ -90,7 +96,7 @@ export async function dispatchChannelMessage(
       : never;
   },
 ): Promise<ReturnType<AgentRuntime['dispatch']>> {
-  const { runtime, msg, resolveAgentId, resolveSessionId, onEvent, tenantId } = options;
+  const { runtime, msg, resolveAgentId, resolveSessionId, onEvent, tenantId, triggerMetadata } = options;
   const agentId = resolveAgentId(msg);
   if (!agentId) {
     // 回执契约 = 恒发一次（liveness）；no_agent 的实际结果由上层 error/静默路径处理
@@ -99,7 +105,7 @@ export async function dispatchChannelMessage(
     return { status: 'skipped', reason: 'no_agent' as const };
   }
   const sessionId = resolveSessionId(msg);
-  const trigger = channelMessageToTrigger(msg, agentId, sessionId, tenantId);
+  const trigger = channelMessageToTrigger(msg, agentId, sessionId, tenantId, triggerMetadata);
   // 单一入口：dispatch 内部 offer；活跃 Run 接收即回执（早于 Run 结束）。
   // 拒绝/早退路径（runtime_stopped 等）也要回执一次（liveness），错误走 error 通道。
   let delivered = false;

@@ -1823,6 +1823,40 @@ export class WebApiRouter {
         }
       }
 
+      // ── 回复收件箱（arch/outbound-messaging.md §5「管理面可见」；读口径同端点：
+      //    未认证脱敏正文（私信内容与会话同敏），损坏行错误上浮）──
+      const repliesMatch = relativePath.match(/^\/notifications\/replies$/);
+      if (repliesMatch && method === 'GET') {
+        try {
+          const endpointId = url.searchParams.get('endpointId');
+          const ref = url.searchParams.get('ref');
+          // limit 透传（review L1：SDK/面板发的 limit 不许被静默忽略）；非法值 400
+          const rawLimit = url.searchParams.get('limit');
+          const limit = rawLimit === null ? 50 : Number(rawLimit);
+          if (!Number.isInteger(limit) || limit <= 0 || limit > 200) {
+            return this.json(res, 400, {
+              ok: false,
+              error: `invalid_limit: ${String(rawLimit)} (expected integer 1..200)`,
+            });
+          }
+          const data = await this.gateway.listNotificationReplies(
+            {
+              ...(endpointId ? { endpointId } : {}),
+              ...(ref ? { ref } : {}),
+              includeConsumed: url.searchParams.get('includeConsumed') === 'true',
+              limit,
+            },
+            { redactContent: !this.approverIdentity },
+          );
+          return this.json(res, 200, { ok: true, data });
+        } catch (err) {
+          return this.json(res, 503, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
       // ── 通知端点（arch/notification-endpoints.md §3.2；写操作走认证闸（A2 口径））──
       const endpointsMatch = relativePath.match(/^\/notifications\/endpoints$/);
       if (endpointsMatch && method === 'GET') {

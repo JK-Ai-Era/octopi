@@ -137,6 +137,8 @@ import type {
 import { InProcessSessionLock } from '@octopi-agent/engine/harness/run/concurrency/session-lease.js';
 import { RunAssembly, toolApprovalToRequestInput, approvalOutcomeToHitlAskResult } from './run-assembly.js';
 import { dispatchChannelMessage } from '@octopi-agent/engine/integration/agent-runtime/channel-message-source.js';
+import { correlateReply } from '@octopi-agent/engine/harness/activation/notifications/reply-correlator.js';
+import { routeInboundReply, isTargetSender, SOVEREIGNTY_IDLE_MS } from '@octopi-agent/engine/harness/activation/notifications/reply-router.js';
 import { SessionAclService } from '@octopi-agent/engine/harness/governance/session-acl/service.js';
 import type { HitlDecision, MemoryEffectJournal, ToolFileEffects } from '@octopi-agent/core/types/tools.js';
 import { defaultHitlCache } from '@octopi-agent/engine/harness/governance/human-in-the-loop/decision-cache.js';
@@ -644,6 +646,14 @@ export class Gateway {
   /** 通知端点服务（配对码发信 + 发送限速；arch/notification-endpoints.md §3.1/§3） */
   private endpointService?: import('@octopi-agent/engine/harness/activation/notifications/service.js').EndpointService;
   private outboundLog?: import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLog;
+  /** 回复落账（批 B-2）：unlinked 可见收件箱 + 全量去向留痕（notifications/replies.jsonl） */
+  private replyLog?: import('@octopi-agent/engine/harness/activation/notifications/reply-log.js').ReplyLog;
+  /** 挂起问题存储（批 B-2 最小面；B-3 awaitReply 时序消费）：单飞约束 + first-wins
+   *（注意与 ask_user 的 pendingQuestions Map（OP-RG-6 控制台待答）分轨——双传输共享
+   * 语义但存储面独立，见 arch/outbound-messaging.md §4） */
+  private replyPendingQuestions?: import('@octopi-agent/engine/harness/activation/notifications/pending-questions.js').PendingQuestionStore;
+  /** 回复记录引用生成（与 ReplyLog 同源格式；claim 记账需要先生成后写两处） */
+  private newReplyRef?: () => string;
   /** 租户与定义面（arch/multi-tenancy.md，Q12）：registry.db 进程内单例 */
   private registry?: import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService;
   /** registry 托管 agent 运行时桥（T2）：家当物化 + 定义换装；宿主注入（daemon，start 前） */
@@ -1399,6 +1409,17 @@ export class Gateway {
         '@octopi-agent/engine/harness/activation/notifications/outbound-log.js'
       );
       this.outboundLog = new OutboundLog(join(getOctopiHome(), 'notifications', 'outbound.jsonl'));
+      // 回复落账 + 挂起问题（arch/outbound-messaging.md §3/§5，批 B-2）：
+      // unlinked 可见收件箱（replies.jsonl）与 await 挂起面（单飞约束）。
+      const { ReplyLog, newReplyRef } = await import(
+        '@octopi-agent/engine/harness/activation/notifications/reply-log.js'
+      );
+      const { PendingQuestionStore } = await import(
+        '@octopi-agent/engine/harness/activation/notifications/pending-questions.js'
+      );
+      this.replyLog = new ReplyLog(join(getOctopiHome(), 'notifications', 'replies.jsonl'));
+      this.replyPendingQuestions = new PendingQuestionStore();
+      this.newReplyRef = newReplyRef;
       // 渠道实例分类器（端点指向护栏）：单源工厂 createChannelKindResolver（store 读取
       // + isBuiltinChannel 判据）——builtin 控制台渠道（http 接入面）不是外发渠道，
       // 不挂通知端点；声明不可读 fail-closed 转域错误。
@@ -5283,6 +5304,211 @@ export class Gateway {
     }
   }
 
+  /**
+   * 回复路由（批 B-2，arch/outbound-messaging.md §3/§5）：入站消息归属裁决与消费。
+   * 三层：L1 锚点认领 > 端点策略 > L2 主权透传 > L3 唯一挂起（auto-attributed）。
+   *
+   * @param msg - 入站消息（replyTo 锚点由 adapter 提取）
+   * @param sessionKey - 本对话会话键（L2 主权判定基准）
+   * @param body - 回复正文（命令处理后的内容）
+   * @returns consume = 已认领/入收件箱（不再走消息流）；dispatch = 按参数继续派发
+   */
+  private async applyReplyRouting(
+    msg: ChannelMessage,
+    sessionKey: string,
+    body: string,
+  ): Promise<
+    | { outcome: 'consume' }
+    | {
+        outcome: 'dispatch';
+        dispatchSessionId: string;
+        content: string;
+        triggerMetadata?: Pick<
+          NonNullable<import('@octopi-agent/engine/harness/activation/types.js').Trigger['metadata']>,
+          'reply'
+        >;
+        /** trigger 去向的延迟落账（review M5：dispatch 结果已知才记账——失败
+         *  如实记 inbox/trigger-failed，不假记 triggered） */
+        commitReplyLog?: (dispatchOk: boolean) => void;
+      }
+  > {
+    const replyLog = this.requireReplyLog();
+    const pending = this.requirePendingQuestions();
+    // L2 主权判定：本对话会话最近有交互（SOVEREIGNTY_IDLE_MS 内）= 用户正在聊。
+    // 后台/任务出站不夺主权（§3）——主权只看对话自身的最近交互。
+    // catch 吞 store.load 抛错（IO/损坏）：**失败**按有主权处理（fail-safe——宁可
+    // 让消息走对话流也不误推进 L3 认领，review M9），并留痕不静默；「会话不存在」
+    // 是另一态（无主权），不与失败混同。
+    let sessionLoadFailed = false;
+    const existing = await this.store.load(sessionKey).catch((err: unknown) => {
+      sessionLoadFailed = true;
+      console.warn(`[Gateway] reply-routing: session load failed (${sessionKey}): ${err instanceof Error ? err.message : String(err)}; treating conversation as sovereign (fail-safe)`);
+      return null;
+    });
+    const history = existing?.messages ?? [];
+    const lastAt = history.length > 0 ? (history[history.length - 1]?.timestamp ?? 0) : 0;
+    const hasSovereignSession = sessionLoadFailed || lastAt >= Date.now() - SOVEREIGNTY_IDLE_MS;
+
+    // 关联（§2 两级匹配）；ctx.at 用本地时钟（reply-correlator M1 契约）
+    const correlation: import('@octopi-agent/engine/harness/activation/notifications/reply-correlator.js').ReplyCorrelation =
+      msg.replyTo
+        ? correlateReply(
+            { channel: msg.channel, conversationId: msg.conversationId, at: Date.now() },
+            msg.replyTo,
+            this.requireOutboundLog().list().entries,
+          )
+        : { method: 'unlinked' };
+
+    // 端点解析（关联命中时）：策略 + 身份口径消费面
+    let endpoint: import('@octopi-agent/engine/harness/activation/notifications/reply-router.js').ReplyRouteEndpoint | undefined;
+    let anchor: import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLogEntry | undefined;
+    if (correlation.method !== 'unlinked' && correlation.entry) {
+      anchor = correlation.entry;
+      const record = this.endpointRegistry?.read(anchor.endpointId) ?? null;
+      if (record) {
+        endpoint = {
+          id: anchor.endpointId,
+          target: record.endpoint.target,
+          replyPolicy: record.endpoint.replyPolicy ?? 'inbox',
+          acceptReplyFrom: record.endpoint.acceptReplyFrom ?? 'target-only',
+        };
+      }
+    }
+
+    const sender: import('@octopi-agent/engine/harness/activation/notifications/reply-router.js').ReplyRouteSender = {
+      senderId: msg.senderId,
+      conversationId: msg.conversationId,
+      ...((msg.metadata as { chatType?: unknown } | undefined)?.chatType === 'group'
+        ? { isGroupChat: true }
+        : {}),
+    };
+    const decision = routeInboundReply({
+      correlation,
+      ...(msg.replyTo ? { hint: msg.replyTo } : {}),
+      ...(endpoint ? { endpoint } : {}),
+      sender,
+      pendingForConversation: pending.pendingFor(msg.channel, msg.conversationId),
+      hasSovereignSession,
+    });
+
+    // 归因（review M4）：端点目标 > 锚点出站会话 > 本消息会话（L3/无锚点场景）；
+    // inbox 裁决直接用路由器归因（与身份闸同判据，日志与裁决不打架）
+    const attribution: 'target' | 'non-target' =
+      decision.kind === 'inbox'
+        ? decision.attribution
+        : isTargetSender(sender, endpoint?.target ?? anchor?.conversationId ?? msg.conversationId)
+          ? 'target'
+          : 'non-target';
+    const base = {
+      channel: msg.channel,
+      conversationId: msg.conversationId,
+      senderId: msg.senderId,
+      ...(msg.senderName ? { senderLabel: msg.senderName } : {}),
+      content: body,
+      ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
+      correlation: {
+        method: correlation.method,
+        ...(correlation.ref ? { messageRef: correlation.ref } : {}),
+      },
+      ...(anchor ? { endpointId: anchor.endpointId } : {}),
+      attribution,
+      // 归属租户 = 渠道 bot 归属锚（读侧 tenantGateAllows 统一裁决；缺省 default）
+      ...(this.channelTenants.get(msg.channel) ? { tenantId: this.channelTenants.get(msg.channel) } : {}),
+    };
+
+    switch (decision.kind) {
+      case 'claim-pending': {
+        // first-wins：先抢认领（引用需先生成——认领与落账两处同源，review M3：
+        // replyRef 必须就是落账 ref，否则挂起答案回查不到留痕记录）
+        const replyRef = this.requireNewReplyRef()();
+        const claimed = pending.claim(decision.questionId, {
+          content: body,
+          via: decision.via,
+          replyRef,
+        });
+        if (!claimed) {
+          // 竞态迟到（已被先到回复认领）：late-reply 如实落收件箱，不丢
+          replyLog.append({ ...base, disposition: 'inbox', reason: 'late-reply' });
+          return { outcome: 'consume' };
+        }
+        replyLog.append({
+          ref: replyRef,
+          ...base,
+          disposition: 'claimed',
+          claim: { questionId: decision.questionId, via: decision.via },
+        });
+        return { outcome: 'consume' };
+      }
+      case 'inbox': {
+        replyLog.append({ ...base, disposition: 'inbox', reason: decision.reason });
+        return { outcome: 'consume' };
+      }
+      case 'trigger-run': {
+        // §5 trigger：新会话 + 关联元数据「对消息 X 的回复，来自任务 Y」。
+        // 模型可见面 = 内容锚点行（确定性事实：原消息摘录，非猜测摘要）；
+        // metadata.reply 走记账（compiler 透传）。落账延迟到 dispatch 结果
+        // 已知（review M5：dispatch 失败不得假记 triggered）。
+        const taskLabel = anchor?.sentByTaskId ? `，任务 ${anchor.sentByTaskId}` : '';
+        const kindLabel =
+          anchor?.kind === 'job-notify' ? '任务通知' : anchor?.kind === 'test' ? '测试发送' : '工具发送';
+        const excerpt = (anchor?.content ?? '').replace(/\s+/g, ' ').slice(0, 200);
+        const dispatchSessionId = `${sessionKey}:reply:${randomUUID().slice(0, 8)}`;
+        return {
+          outcome: 'dispatch',
+          dispatchSessionId,
+          content: `〔对消息 ${decision.messageRef} 的回复（${kindLabel}${taskLabel}）；原消息：${excerpt}〕\n${body}`,
+          triggerMetadata: {
+            reply: {
+              messageRef: decision.messageRef,
+              method: correlation.method,
+              endpointId: decision.endpointId,
+              ...(anchor?.kind ? { kind: anchor.kind } : {}),
+              ...(anchor?.sentBySessionId ? { sentBySessionId: anchor.sentBySessionId } : {}),
+              ...(anchor?.sentByTaskId ? { sentByTaskId: anchor.sentByTaskId } : {}),
+            },
+          },
+          commitReplyLog: (dispatchOk: boolean): void => {
+            replyLog.append(
+              dispatchOk
+                ? { ...base, disposition: 'triggered', triggerSessionId: dispatchSessionId }
+                : { ...base, disposition: 'inbox', reason: 'trigger-failed' },
+            );
+          },
+        };
+      }
+      case 'passthrough':
+        return { outcome: 'dispatch', dispatchSessionId: sessionKey, content: body };
+    }
+  }
+
+  /** ReplyLog 访问器（未挂载 fail-loud，不装空日志） */
+  private requireReplyLog(): NonNullable<
+    import('@octopi-agent/engine/harness/activation/notifications/reply-log.js').ReplyLog
+  > {
+    if (!this.replyLog) {
+      throw new Error('reply_log_unavailable: ReplyLog is not initialized');
+    }
+    return this.replyLog;
+  }
+
+  /** PendingQuestionStore 访问器（未挂载 fail-loud） */
+  private requirePendingQuestions(): NonNullable<
+    import('@octopi-agent/engine/harness/activation/notifications/pending-questions.js').PendingQuestionStore
+  > {
+    if (!this.replyPendingQuestions) {
+      throw new Error('pending_questions_unavailable: PendingQuestionStore is not initialized');
+    }
+    return this.replyPendingQuestions;
+  }
+
+  /** 回复引用生成器访问器（未挂载 fail-loud；格式与 ReplyLog 同源） */
+  private requireNewReplyRef(): () => string {
+    if (!this.newReplyRef) {
+      throw new Error('reply_log_unavailable: reply ref generator is not initialized');
+    }
+    return this.newReplyRef;
+  }
+
   /** OutboundLog 访问器（未挂载 fail-loud，不装空日志） */
   private requireOutboundLog(): NonNullable<
     import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLog
@@ -5545,7 +5771,7 @@ export class Gateway {
     this.requireJobService().markAllNotificationsRead();
   }
 
-  /** send_message 工具执行器依赖（arch/outbound-messaging.md §1）：桥到 sendViaEndpoint 单源发送链 */
+  /** send_message/read_replies 工具执行器依赖（arch/outbound-messaging.md §1/§5）：桥到 sendViaEndpoint 单源发送链 + 回复收件箱 */
   private messageToolDeps(): import(
     '@octopi-agent/engine/harness/activation/notifications/tools.js'
   ).MessageToolDeps {
@@ -5555,6 +5781,56 @@ export class Gateway {
           kind: 'tool',
           ...(opts.sentBySessionId === undefined ? {} : { sentBySessionId: opts.sentBySessionId }),
         }),
+      // 回复收件箱读面（review H3：按调用会话租户收口——tenantGateAllows 同源闸；
+      // review L2：损坏行错误随行上浮，工具面与管理面同套可见性纪律）
+      readReplies: async (filter, actor) => {
+        const { toReplyLogView } = await import(
+          '@octopi-agent/engine/harness/activation/notifications/reply-log.js'
+        );
+        // 调用方租户：会话归属租户（SessionMeta.tenantId 单源投影，缺省 default）
+        const actorSession = await this.store.load(actor.sessionId).catch(() => null);
+        const actorTenant = actorSession?.meta?.tenantId ?? DEFAULT_TENANT_ID;
+        const { entries, errors } = this.requireReplyLog().list({
+          ...(filter.ref === undefined ? {} : { ref: filter.ref }),
+          ...(filter.endpointId === undefined ? {} : { endpointId: filter.endpointId }),
+          ...(filter.includeConsumed === undefined ? {} : { includeConsumed: filter.includeConsumed }),
+          ...(filter.limit === undefined ? {} : { limit: filter.limit }),
+          tenantId: actorTenant,
+        });
+        return {
+          replies: entries.map((e) => toReplyLogView(e)),
+          errors,
+        };
+      },
+    };
+  }
+
+  /**
+   * 管理面回复收件箱读面（arch/outbound-messaging.md §5「管理面可见」）。
+   * 未认证读取 redactContent（正文/展示名不出）——私信内容与会话同敏。
+   *
+   * @param filter - 过滤（同 ReplyLog.list）
+   * @param opts - `redactContent`：未认证读取
+   * @returns 回复展示面 + 损坏行错误（上浮不吞）
+   */
+  async listNotificationReplies(
+    filter: {
+      ref?: string;
+      endpointId?: string;
+      channel?: string;
+      includeConsumed?: boolean;
+      since?: number;
+      limit?: number;
+    },
+    opts?: { redactContent?: boolean },
+  ): Promise<{ replies: unknown[]; errors: string[] }> {
+    const { toReplyLogView } = await import(
+      '@octopi-agent/engine/harness/activation/notifications/reply-log.js'
+    );
+    const { entries, errors } = this.requireReplyLog().list(filter);
+    return {
+      replies: entries.map((e) => toReplyLogView(e, opts)),
+      errors,
     };
   }
 
@@ -8033,6 +8309,12 @@ export class Gateway {
     // 3. 确保 Runtime 已注册远程执行腿（构建/挂载在 run 实例进程内懒建 get-or-mount）
     this.ensureRuntimeAgent(agent);
 
+    // 3. 回复路由（批 B-2，arch/outbound-messaging.md §3/§5）：L1 锚点认领 /
+    // 端点策略消费 / L2 主权透传 / L3 唯一挂起。consume = 已认领或入收件箱
+    //（消息不再走消息流）；dispatch = 按裁决参数继续派发（透传或 trigger 新 run）。
+    const routed = await this.applyReplyRouting(msg, sessionKey, inboundContent);
+    if (routed.outcome === 'consume') return;
+
     // 4–5. 经激活宿主执行（模型 A）；onEvent 做流式广播（不变量 #6）
     let finalContent = '';
     // continued（插话进活跃 Run）：回复晚于 dispatch 返回，由事件转发触发晚到发送（评审 F3）
@@ -8063,14 +8345,15 @@ export class Gateway {
       runtime: this.runtime,
       msg: {
         ...msg,
-        content: inboundContent,
+        content: routed.content,
         metadata: { ...(msg.metadata ?? {}), ...attachMetadata },
         onDelivery: (delivery) => {
           if (delivery === 'continued' || delivery === 'followup') continuedDelivery = true;
         },
       },
       resolveAgentId: () => agent.id,
-      resolveSessionId: () => sessionKey,
+      resolveSessionId: () => routed.dispatchSessionId,
+      ...(routed.triggerMetadata ? { triggerMetadata: routed.triggerMetadata } : {}),
       // §9.1-6：触发源租户 = bot 归属锚（新会话归属种子；已有会话以会话归属为准）
       ...(this.channelTenants.get(msg.channel) === undefined
         ? {}
@@ -8090,7 +8373,7 @@ export class Gateway {
               // continued/retryScheduled 的回答晚于 dispatch 返回：恰好发一次（评审 F3/MAJ-2）
               if ((continuedDelivery || lateReplyExpected) && !continuedReplySent && finalContent) {
                 continuedReplySent = true;
-                void this.sendLateChannelReply(msg, sessionKey, agent.id, finalContent);
+                void this.sendLateChannelReply(msg, routed.dispatchSessionId, agent.id, finalContent);
               }
             }
           }
@@ -8099,6 +8382,10 @@ export class Gateway {
         // 抛异常路径的 engine.error 不进事件流（onEvent 看不到），在此设哨兵会漏
       },
     });
+
+    // trigger 去向延迟落账（review M5）：dispatch 结果已知才记账——failed/skipped
+    // 如实记 inbox/trigger-failed，不假记 triggered
+    routed.commitReplyLog?.(dispatchResult.status !== 'failed' && dispatchResult.status !== 'skipped');
 
     if (dispatchResult.status === 'failed') {
       const err =
@@ -8128,7 +8415,7 @@ export class Gateway {
       }
     } else {
       // 会话标题：snippet 兜底 / 信号足够时小模型摘要（异步，不阻塞回复）
-      this.scheduleSessionTitleUpdate(sessionKey);
+      this.scheduleSessionTitleUpdate(routed.dispatchSessionId);
     }
 
     // 6. Plugin: message_sending Vote; no content mutation channel.
@@ -8140,7 +8427,7 @@ export class Gateway {
     };
 
     const sendVote = await this.pluginManager.getHookPort().vote('message_sending', {
-      sessionId: sessionKey,
+      sessionId: routed.dispatchSessionId,
       agentId: agent.id,
       principal: { actorId: msg.senderId, actorType: 'user' },
       reply: channelReply,
@@ -8156,7 +8443,7 @@ export class Gateway {
     // 复用 broadcastCommandTurnEnd 的事件形状（fromCommand 仅被 store 消费为「清 streaming
     // 置 idle」）；合成终态不落转录属已登记债务（重载会话后该拒因仅存于渠道回执）。
     if (synthesizedNotice) {
-      this.broadcastCommandTurnEnd(sessionKey, synthesizedNotice, 'text', agent.id);
+      this.broadcastCommandTurnEnd(routed.dispatchSessionId, synthesizedNotice, 'text', agent.id);
     }
 
     // 7. 发送回复（continued 的回复由晚到通道恰好发一次，这里不重复）
@@ -8165,11 +8452,11 @@ export class Gateway {
       try {
         await adapter.send(channelReply);
         await this.pluginManager.getHookPort().observe('message_sent', {
-          sessionId: sessionKey, agentId: agent.id, reply: channelReply, success: true,
+          sessionId: routed.dispatchSessionId, agentId: agent.id, reply: channelReply, success: true,
         });
       } catch (error) {
         await this.pluginManager.getHookPort().observe('message_sent', {
-          sessionId: sessionKey, agentId: agent.id, reply: channelReply, success: false,
+          sessionId: routed.dispatchSessionId, agentId: agent.id, reply: channelReply, success: false,
           error: error instanceof Error ? error.message : String(error),
         });
         throw error;

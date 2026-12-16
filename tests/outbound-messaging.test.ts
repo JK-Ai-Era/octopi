@@ -142,6 +142,7 @@ describe('OutboundLog 出站记录', () => {
 
 describe('executeMessageToolAction（send_message 执行器）', () => {
   const actor = { agentId: 'default', sessionId: 'sess-1' };
+  const emptyRead = async () => ({ replies: [], errors: [] as string[] });
 
   it('成功：返回 { messageRef, delivered }，deps 收到 trim 后入参+归属', async () => {
     const send = vi.fn(async (endpointId: string, content: string, opts: { sentBySessionId?: string }) => {
@@ -154,21 +155,21 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
       'send',
       { endpoint: '  endpoint-a  ', content: '你好' },
       actor,
-      { send },
+      { send, readReplies: emptyRead },
     )) as { messageRef: string; delivered: boolean };
     expect(result).toEqual({ messageRef: 'msg-123', delivered: true });
   });
 
   it('入参闸：缺 endpoint/content 或空串 fail-loud', async () => {
     const send = vi.fn(async () => ({ ref: 'x' }));
-    await expect(executeMessageToolAction('send', { content: 'hi' }, actor, { send })).rejects.toThrow(
+    await expect(executeMessageToolAction('send', { content: 'hi' }, actor, { send, readReplies: emptyRead })).rejects.toThrow(
       /endpoint is required/,
     );
     await expect(
-      executeMessageToolAction('send', { endpoint: ' ', content: 'hi' }, actor, { send }),
+      executeMessageToolAction('send', { endpoint: ' ', content: 'hi' }, actor, { send, readReplies: emptyRead }),
     ).rejects.toThrow(/endpoint is required/);
     await expect(
-      executeMessageToolAction('send', { endpoint: 'endpoint-a', content: '' }, actor, { send }),
+      executeMessageToolAction('send', { endpoint: 'endpoint-a', content: '' }, actor, { send, readReplies: emptyRead }),
     ).rejects.toThrow(/content is required/);
     expect(send).not.toHaveBeenCalled();
   });
@@ -180,7 +181,7 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
         'send',
         { endpoint: 'endpoint-a', content: 'hi' },
         { agentId: 'a', sessionId: '' },
-        { send },
+        { send, readReplies: emptyRead },
       ),
     ).rejects.toThrow(/missing sessionId/);
     expect(send).not.toHaveBeenCalled();
@@ -188,28 +189,62 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
 
   it('非法 action 拒；发送链错误原样上抛（不吞不假成功）', async () => {
     await expect(
-      executeMessageToolAction('delete' as never, {}, actor, { send: async () => ({ ref: 'x' }) }),
+      executeMessageToolAction('delete' as never, {}, actor, {
+        send: async () => ({ ref: 'x' }),
+        readReplies: emptyRead,
+      }),
     ).rejects.toThrow(/message_tool_invalid_action/);
     await expect(
       executeMessageToolAction('send', { endpoint: 'endpoint-a', content: 'hi' }, actor, {
         send: async () => {
           throw new Error('endpoint_unpaired: x');
         },
+        readReplies: emptyRead,
       }),
     ).rejects.toThrow(/endpoint_unpaired/);
   });
 
-  it('createMessageToolDefinitions：send_message 单工具，handler 经 bridge', async () => {
+  it('read_replies：过滤参数透传 + 返回 { replies, total, errors }', async () => {
+    const readReplies = vi.fn(async (filter: Record<string, unknown>) => {
+      expect(filter).toEqual({ ref: 'msg-1', endpointId: 'e1', includeConsumed: true, limit: 5 });
+      return { replies: [{ ref: 'rep-1' }], errors: ['corrupt line 3 skipped'] };
+    }) as unknown as import('../packages/engine/src/harness/activation/notifications/tools.js').MessageToolDeps['readReplies'];
+    const got = (await executeMessageToolAction(
+      'read_replies',
+      { ref: ' msg-1 ', endpointId: ' e1 ', includeConsumed: true, limit: 5 },
+      actor,
+      { send: async () => ({ ref: 'x' }), readReplies },
+    )) as { replies: unknown[]; total: number; errors: string[] };
+    // errors 随行上浮（review L2：损坏行不静默吞）
+    expect(got).toEqual({ replies: [{ ref: 'rep-1' }], total: 1, errors: ['corrupt line 3 skipped'] });
+  });
+
+  it('read_replies：入参闸（非法 ref/endpointId/limit/includeConsumed fail-loud，不透传半吊子过滤）', async () => {
+    const readReplies = vi.fn(async () => ({ replies: [], errors: [] }));
+    const deps = { send: async () => ({ ref: 'x' }), readReplies };
+    await expect(executeMessageToolAction('read_replies', { ref: '  ' }, actor, deps)).rejects.toThrow(/ref/);
+    await expect(executeMessageToolAction('read_replies', { endpointId: 7 }, actor, deps)).rejects.toThrow(/endpointId/);
+    await expect(executeMessageToolAction('read_replies', { limit: 0 }, actor, deps)).rejects.toThrow(/limit/);
+    await expect(executeMessageToolAction('read_replies', { limit: 1.5 }, actor, deps)).rejects.toThrow(/limit/);
+    // review L3："true"/1 不静默当 false——布尔语义只认布尔
+    await expect(executeMessageToolAction('read_replies', { includeConsumed: 'true' }, actor, deps)).rejects.toThrow(/includeConsumed/);
+    await expect(executeMessageToolAction('read_replies', { includeConsumed: 1 }, actor, deps)).rejects.toThrow(/includeConsumed/);
+    expect(readReplies).not.toHaveBeenCalled();
+  });
+
+  it('createMessageToolDefinitions：send_message + read_replies 双工具，handler 经 bridge', async () => {
     const call = vi.fn(async () => ({ messageRef: 'm1', delivered: true }));
     const tools = createMessageToolDefinitions({ call });
-    expect(tools).toHaveLength(1);
+    expect(tools.map((t) => t.definition.name)).toEqual(['send_message', 'read_replies']);
     const tool = tools[0]!;
-    expect(tool.definition.name).toBe('send_message');
     expect(tool.definition.parameters.endpoint?.required).toBe(true);
     expect(tool.definition.parameters.content?.required).toBe(true);
     const result = await tool.handler({ endpoint: 'endpoint-a', content: 'hi' }, {} as never);
     expect(result).toEqual({ messageRef: 'm1', delivered: true });
     expect(call).toHaveBeenCalledWith('send', { endpoint: 'endpoint-a', content: 'hi' }, expect.anything());
+    // read_replies 也经同一桥（action 词位区分）
+    await tools[1]!.handler({ ref: 'msg-1' }, {} as never);
+    expect(call).toHaveBeenCalledWith('read_replies', { ref: 'msg-1' }, expect.anything());
   });
 });
 

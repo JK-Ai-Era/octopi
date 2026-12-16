@@ -62,6 +62,16 @@ export interface Trigger {
     attachments?: TriggerAttachmentRef[];
     /** 引擎合成的默认指令（空正文+附件） */
     syntheticInstruction?: boolean;
+    /** 回复关联留痕（批 B-2，arch/outbound-messaging.md §5）：trigger 归因「对消息 X 的回复」
+     *  结构化事实（编译进 Message.metadata.reply 记账；模型可见面走内容锚点行） */
+    reply?: {
+      messageRef: string;
+      method: string;
+      endpointId: string;
+      kind?: string;
+      sentBySessionId?: string;
+      sentByTaskId?: string;
+    };
   };
 }
 

@@ -1170,7 +1170,7 @@ export class RunHost implements RunBackend {
    * @returns 执行结果
    */
   callMessageTool(
-    action: 'send',
+    action: import('../activation/notifications/tools.js').MessageToolAction,
     args: Record<string, unknown>,
     context: { sessionId: string; agentId: string; abortSignal?: AbortSignal },
   ): Promise<unknown> {

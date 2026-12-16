@@ -6,6 +6,49 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.151.0 (2026-12-16)
+
+### Added
+
+- **批 B-2 回复路由与收件箱**（`arch/outbound-messaging.md` §3/§5）：
+  - **三层裁决 `reply-router`**：L1 锚点认领（pending question 先于端点策略）>
+    端点策略（inbox/trigger；resume-origin 显式拒）> L2 主权透传 >
+    L3 唯一挂起 auto-attributed。**显式锚点失配 = unlinked 进收件箱可见**——
+    不落 L2 透传、不落 L3 认领（review H1）；**身份口径（acceptReplyFrom，
+    缺省 target-only）对认领面同样生效**（review H2）。
+  - **ReplyLog**（`notifications/replies.jsonl`，0600/目录 0700）：回复全量去向
+    留痕（claimed/triggered/inbox）+ `unlinked` 可见性面；`toReplyLogView`
+    脱敏单源映射（工具面/管理面同形状）；损坏行错误只报行号（review M1）；
+    并列排序后落账优先；租户读闸（`tenantGateAllows` 同源，review H3）。
+  - **PendingQuestionStore**（单飞约束 + first-wins 认领；批 B-3 await 时序消费）。
+  - **`read_replies` 工具**：按 messageRef/端点拉取收件箱（默认只列未消费面；
+    includeConsumed 看全量）；入参严格闸；errors 随行上浮；按调用会话租户收口。
+  - **管理面收件箱**：`GET /notifications/replies`（未认证 redactContent：
+    正文/展示名不出）+ `OctopiClient.listNotificationReplies` + WebUI
+    `ReplyInboxPanel`（加载态不假空、错误上浮）。
+  - gateway `applyReplyRouting`：replyPolicy/acceptReplyFrom 消费 + trigger
+    新会话（`${sessionKey}:reply:*`）+ 内容锚点行（确定性事实：原消息摘录+
+    任务锚「来自任务 Y」）+ `metadata.reply` 结构化留痕；收尾归因（晚到回复/
+    标题/发送裁决/合成终态）统一走新会话键。
+
+### Fixed
+
+- trigger 去向延迟落账（review M5）：dispatch 结果已知才记账——失败如实
+  `inbox/trigger-failed`，不假记 `triggered`。
+- claim 的 replyRef 与落账 ref 同源（review M3：挂起答案可回查留痕记录）。
+- L3/端点缺失场景的归因不再恒记 non-target（review M4：按问题归属对话判）。
+- 主权判定 fail-safe（review M9）：会话**加载失败**按有主权处理（不误推进 L3
+  认领）；「会话不存在」是另一态（无主权）。
+- `extraMetadata` 收窄为 `reply` 一族（review L4：跨层契约不给覆盖核心键的能力）；
+  `PluginChannelAdapterLike` 等 SPI 声明同步；`limit` 查询参数透传（review L1）；
+  `includeConsumed` 布尔严格闸（review L3）。
+
+### Give-ups (arch/outbound-messaging.md §8)
+
+- 挂起问题存储为 gateway 进程内存态：重启丢挂起/跨进程不共享（B-3 超时兜底）。
+
+---
+
 ## v0.150.1 (2026-12-16)
 
 ### Added

@@ -411,6 +411,10 @@ export interface ChannelInstanceWriteResultDto {
 /** 通知端点公共投影 DTO（= gateway `EndpointSummary` 类型别名：形状漂移即编译错误，review #12） */
 export type EndpointSummaryDto = import('../../gateway/endpoint-summary.js').EndpointSummary;
 
+/** 回复收件箱投影 DTO（= engine `ReplyLogView` 类型别名：形状漂移即编译错误，同 review #12 口径） */
+export type NotificationReplyDto =
+  import('@octopi-agent/engine/harness/activation/notifications/reply-log.js').ReplyLogView;
+
 /** 新建/更新端点输入 */
 export interface EndpointInputDto {
   id?: string;
@@ -1992,6 +1996,28 @@ export class OctopiClient {
       {},
     );
     return data?.data as { name: string; state: string; detail?: string };
+  }
+
+  /** 回复收件箱（arch/outbound-messaging.md §5「管理面可见」）：回复记录只读投影。
+   *  未认证时 contentRedacted=true（正文/展示名不出）；errors = 损坏行上浮（不静默消失）。 */
+  async listNotificationReplies(opts?: {
+    endpointId?: string;
+    ref?: string;
+    includeConsumed?: boolean;
+    limit?: number;
+  }): Promise<{ replies: NotificationReplyDto[]; errors: string[] }> {
+    const params = new URLSearchParams();
+    if (opts?.endpointId) params.set('endpointId', opts.endpointId);
+    if (opts?.ref) params.set('ref', opts.ref);
+    if (opts?.includeConsumed) params.set('includeConsumed', 'true');
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    const data = await this.getJson(`/notifications/replies${qs === '' ? '' : `?${qs}`}`);
+    const view = data?.data as { replies?: unknown; errors?: unknown } | undefined;
+    if (!view || !Array.isArray(view.replies) || !Array.isArray(view.errors)) {
+      throw new Error('notification_replies_invalid: malformed response from /notifications/replies');
+    }
+    return view as { replies: NotificationReplyDto[]; errors: string[] };
   }
 
   /** 端点列表（通知选择器 / 集成页数据源）；响应缺 data.endpoints 时 fail-loud（不静默当空）。

@@ -17,6 +17,8 @@ import type { AgentDefinition } from '@octopi-agent/engine/harness/shared/types/
 import { EndpointRegistry } from '@octopi-agent/engine/harness/activation/notifications/registry.js';
 import { EndpointService } from '@octopi-agent/engine/harness/activation/notifications/service.js';
 import { OutboundLog } from '@octopi-agent/engine/harness/activation/notifications/outbound-log.js';
+import { ReplyLog, newReplyRef } from '@octopi-agent/engine/harness/activation/notifications/reply-log.js';
+import { PendingQuestionStore } from '@octopi-agent/engine/harness/activation/notifications/pending-questions.js';
 
 let dir: string;
 
@@ -56,11 +58,30 @@ function setup(
   const outboundLog = new OutboundLog(join(dir, 'notifications', 'outbound.jsonl'));
   const endpointService = new EndpointService(registry, async () => undefined);
   const channels: FakeChannels = new Map([['feishu', { send }]]);
+  const replyLog = new ReplyLog(join(dir, 'notifications', 'replies.jsonl'));
+  const replyPending = new PendingQuestionStore();
   const g = gateway as unknown as {
     endpointRegistry: EndpointRegistry;
     endpointService: EndpointService;
     outboundLog: OutboundLog;
     channels: FakeChannels;
+    replyLog: ReplyLog;
+    replyPendingQuestions: PendingQuestionStore;
+    newReplyRef: () => string;
+    applyReplyRouting: (
+      msg: Record<string, unknown>,
+      sessionKey: string,
+      body: string,
+    ) => Promise<
+      | { outcome: 'consume' }
+      | {
+          outcome: 'dispatch';
+          dispatchSessionId: string;
+          content: string;
+          triggerMetadata?: Record<string, unknown>;
+          commitReplyLog?: (dispatchOk: boolean) => void;
+        }
+    >;
     sendViaEndpoint: (
       endpointId: string,
       content: string,
@@ -71,7 +92,10 @@ function setup(
   g.endpointService = endpointService;
   g.outboundLog = outboundLog;
   g.channels = channels;
-  return { gateway, g, registry, outboundLog, send };
+  g.replyLog = replyLog;
+  g.replyPendingQuestions = replyPending;
+  g.newReplyRef = newReplyRef;
+  return { gateway, g, registry, outboundLog, replyLog, replyPending, send };
 }
 
 function addEndpoint(
@@ -240,5 +264,155 @@ describe('message_tool_call 全链（review M2d/H1 集成面）', () => {
     ).outcome;
     expect(outcome.ok).toBe(true);
     expect(outcome.result?.messageRef).toMatch(/^msg-/);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// applyReplyRouting 集成钉（批 B-2，arch/outbound-messaging.md §3/§5）：
+// 真实 Gateway + 真实 ReplyLog/PendingQuestionStore/EndpointRegistry 走裁决消费。
+// ─────────────────────────────────────────────────────────────
+
+function msgFixture(over: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: 'm-1',
+    channel: 'feishu',
+    senderId: 'ou_user',
+    senderName: '大哥',
+    content: '好的',
+    conversationId: 'oc_1',
+    timestamp: Date.now(),
+    ...over,
+  };
+}
+
+/** 唯一回执的 fake 发送（L1 锚点逐条可辨） */
+function sendWithReceipt() {
+  let n = 0;
+  return vi.fn(async () => ({ providerMessageId: `om-${++n}` }));
+}
+
+describe('applyReplyRouting 裁决消费（批 B-2）', () => {
+  it('L1 锚点认领 pending：先于端点策略；store answered + 落账 claimed；replyRef 与落账 ref 同源', async () => {
+    const { g, replyLog, replyPending } = setup(sendWithReceipt());
+    addEndpoint(g.endpointRegistry, 'endpoint-r', {});
+    const sent = await g.sendViaEndpoint('endpoint-r', '问题：选哪个？', { kind: 'tool' });
+    const q = replyPending.register({
+      channel: 'feishu',
+      conversationId: 'oc_1',
+      messageRef: sent.ref,
+      prompt: '选哪个？',
+    });
+    const routed = await g.applyReplyRouting(
+      // 目标本人（senderId 同端点目标）；非本人会被身份闸拦（见 H2 钉）
+      msgFixture({ senderId: 'me@corp.com', replyTo: { messageId: sent.providerMessageId } }),
+      'sess-chat',
+      '选 A',
+    );
+    expect(routed).toEqual({ outcome: 'consume' });
+    expect(replyPending.get(q.questionId)?.answer).toMatchObject({ content: '选 A', via: 'reply-anchor' });
+    const logged = replyLog.list({ includeConsumed: true }).entries;
+    expect(logged[0]?.disposition).toBe('claimed');
+    expect(logged[0]?.correlation.messageRef).toBe(sent.ref);
+    // M3 钉：挂起答案回查的 replyRef 必须就是落账记录的 ref
+    expect(replyPending.get(q.questionId)?.answer?.replyRef).toBe(logged[0]?.ref);
+  });
+
+  it('inbox 策略：consume 落账（policy-inbox）；trigger 策略：新会话+内容锚点行+metadata.reply', async () => {
+    const { g, replyLog } = setup(sendWithReceipt());
+    // inbox 策略（目标本人回复 → 策略拦截进收件箱）
+    addEndpoint(g.endpointRegistry, 'endpoint-in', {});
+    const s1 = await g.sendViaEndpoint('endpoint-in', '通知 X', { kind: 'tool' });
+    const r1 = await g.applyReplyRouting(
+      msgFixture({ conversationId: 'me@corp.com', replyTo: { messageId: s1.providerMessageId } }),
+      'sess-chat',
+      '收到',
+    );
+    expect(r1).toEqual({ outcome: 'consume' });
+    expect(replyLog.list().entries[0]).toMatchObject({ disposition: 'inbox', reason: 'policy-inbox', attribution: 'target' });
+    // trigger 策略（job-notify 带任务锚——M6：「来自任务 Y」进锚点行与元数据）
+    const created = g.endpointRegistry.create({
+      id: 'endpoint-tr',
+      name: 'T',
+      channel: 'feishu',
+      target: 'oc_1',
+      replyPolicy: 'trigger',
+    });
+    g.endpointRegistry.update('endpoint-tr', (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }), created.hash);
+    const s2 = await g.sendViaEndpoint('endpoint-tr', '任务结果：42', { kind: 'job-notify', sentByTaskId: 'job-42' });
+    const r2 = await g.applyReplyRouting(
+      msgFixture({ conversationId: 'oc_1', replyTo: { messageId: s2.providerMessageId } }),
+      'sess-chat',
+      '太棒了',
+    );
+    expect(r2.outcome).toBe('dispatch');
+    if (r2.outcome !== 'dispatch') throw new Error('unreachable');
+    expect(r2.dispatchSessionId).toMatch(/^sess-chat:reply:/); // 新会话，不夺主权键
+    expect(r2.content).toContain('任务结果：42'); // 模型可见面：原消息锚点（确定性事实）
+    expect(r2.content).toContain('job-42'); // M6：来自任务 Y
+    expect(r2.content).toContain('太棒了');
+    expect(r2.triggerMetadata?.reply).toMatchObject({ messageRef: s2.ref, endpointId: 'endpoint-tr', sentByTaskId: 'job-42' });
+    // M5 钉：dispatch 结果已知才记账——commit 后才出现 triggered
+    expect(replyLog.list({ includeConsumed: true }).entries.some((e) => e.disposition === 'triggered')).toBe(false);
+    r2.commitReplyLog?.(true);
+    expect(replyLog.list({ includeConsumed: true }).entries[0]?.disposition).toBe('triggered');
+  });
+
+  it('M5：dispatch 失败不假记 triggered——如实 inbox/trigger-failed 可见', async () => {
+    const { g, replyLog } = setup(sendWithReceipt());
+    const created = g.endpointRegistry.create({
+      id: 'endpoint-f',
+      name: 'F',
+      channel: 'feishu',
+      target: 'oc_1',
+      replyPolicy: 'trigger',
+    });
+    g.endpointRegistry.update('endpoint-f', (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }), created.hash);
+    const s = await g.sendViaEndpoint('endpoint-f', '问：？', { kind: 'tool' });
+    const r = await g.applyReplyRouting(
+      msgFixture({ conversationId: 'oc_1', replyTo: { messageId: s.providerMessageId } }),
+      'sess-chat',
+      '答',
+    );
+    if (r.outcome !== 'dispatch') throw new Error('expected trigger-run');
+    r.commitReplyLog?.(false);
+    expect(replyLog.list({ includeConsumed: true }).entries[0]).toMatchObject({
+      disposition: 'inbox',
+      reason: 'trigger-failed',
+    });
+  });
+
+  it('L3 唯一挂起 auto-attributed：无锚点+对话空闲+恰一个 pending；非本人 → inbox non-target', async () => {
+    const { g, replyLog, replyPending } = setup(sendWithReceipt());
+    const q = replyPending.register({ channel: 'feishu', conversationId: 'oc_1', messageRef: 'msg-x', prompt: 'p' });
+    // 对话空闲：sessionKey 无历史（InMemorySessionStore 空）
+    const routed = await g.applyReplyRouting(msgFixture({}), 'sess-fresh', '就选 B');
+    expect(routed).toEqual({ outcome: 'consume' });
+    expect(replyPending.get(q.questionId)?.answer).toMatchObject({ via: 'auto-attributed' });
+    // M4 钉：L3 认领的归因必须按问题归属对话判（不再恒记 non-target）
+    expect(replyLog.list({ includeConsumed: true }).entries[0]).toMatchObject({
+      disposition: 'claimed',
+      claim: { questionId: q.questionId, via: 'auto-attributed' },
+      attribution: 'target',
+    });
+    // 非目标本人（群成员）+ target-only → inbox 标非本人
+    addEndpoint(g.endpointRegistry, 'endpoint-n', {});
+    const s = await g.sendViaEndpoint('endpoint-n', '问：？', { kind: 'tool' });
+    const r2 = await g.applyReplyRouting(
+      msgFixture({
+        senderId: 'ou_member',
+        metadata: { chatType: 'group' },
+        replyTo: { messageId: s.providerMessageId },
+      }),
+      'sess-fresh',
+      '我来答',
+    );
+    expect(r2).toEqual({ outcome: 'consume' });
+    expect(replyLog.list().entries[0]).toMatchObject({ disposition: 'inbox', reason: 'non-target', attribution: 'non-target' });
+  });
+
+  it('无锚点无挂起 → passthrough（L2/普通消息走既有消息流）', async () => {
+    const { g } = setup(sendWithReceipt());
+    const routed = await g.applyReplyRouting(msgFixture({}), 'sess-chat', '今天天气？');
+    expect(routed).toEqual({ outcome: 'dispatch', dispatchSessionId: 'sess-chat', content: '今天天气？' });
   });
 });

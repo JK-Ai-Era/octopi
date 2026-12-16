@@ -69,6 +69,9 @@ function compileOne(trigger: Trigger): Message {
     ...(trigger.metadata?.syntheticInstruction
       ? { syntheticInstruction: true }
       : {}),
+    // 回复关联留痕（批 B-2）：trigger 元数据 metadata.reply 原样进消息记账
+    //（模型可见面走内容锚点行——metadata 只做审计，不冒充模型上下文）
+    ...(trigger.metadata?.reply ? { reply: trigger.metadata.reply } : {}),
   };
 
   const base = { timestamp, metadata };

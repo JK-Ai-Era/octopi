@@ -304,7 +304,8 @@ export type RunHostNotify =
       callId: string;
       sessionId: string;
       agentId: string;
-      action: 'send';
+      /** 消息工具动作词位（send_message / read_replies；tools.MessageToolAction 同步） */
+      action: 'send' | 'read_replies';
       args: Record<string, unknown>;
     }
   /** out-of-run 会话事件（compact 进度、ClientToolHost 会话事件等；gateway 转 WS/store） */

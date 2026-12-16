@@ -23,6 +23,7 @@ import {
 import { resolveDefaultBase } from '../gateway-base';
 import { getConsoleKey, getRegistryToken } from '../console-key';
 import { useT } from '../i18n/react';
+import { ReplyInboxPanel } from './ReplyInboxPanel';
 import { SchemaForm, schemaFormFields } from './SchemaForm';
 
 /** 发送记录条目（audit/notifications.jsonl 投影；read-only）——别名 SDK DTO 防漂移 */
@@ -1640,6 +1641,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
           </div>
         </div>
       )}
+      {/* ── 回复收件箱（arch/outbound-messaging.md §5：unlinked 可见面；只读）── */}
+      <ReplyInboxPanel client={client} />
     </div>
   );
 }

@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   deleteChannelInstance: vi.fn(),
   checkChannelInstance: vi.fn(),
   listNotificationAuditLog: vi.fn(),
+  listNotificationReplies: vi.fn(),
 }));
 
 // jsdom 无 canvas：qrcode 的 toDataURL 用 canvas 渲染——mock 掉渲染面（扫码目标
@@ -58,6 +59,7 @@ vi.mock('@octopi-agent/gateway/web/sdk/client', () => ({
     deleteChannelInstance = mocks.deleteChannelInstance;
     checkChannelInstance = mocks.checkChannelInstance;
     listNotificationAuditLog = mocks.listNotificationAuditLog;
+    listNotificationReplies = mocks.listNotificationReplies;
   },
 }));
 
@@ -101,6 +103,7 @@ describe('IntegrationsWorkspace', () => {
     mocks.listChannelInstances.mockResolvedValue({ channels: [], hash: 'h0' });
     mocks.listNotificationEndpoints.mockResolvedValue({ endpoints: [], errors: [] });
     mocks.listNotificationAuditLog.mockResolvedValue([]);
+    mocks.listNotificationReplies.mockResolvedValue({ replies: [], errors: [] });
   });
 
   it('Master-Detail：选中实例渲染其端点（组件自取数据路径）', async () => {
