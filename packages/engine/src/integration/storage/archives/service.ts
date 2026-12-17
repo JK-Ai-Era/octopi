@@ -348,7 +348,8 @@ export class SessionArchiveService {
     // 幻影 sealing 行并改写组 id（P2 自动冷归档重复提名实测出的破坏路径）
     if (this.registry.get(sessionId)) {
       throw new Error(
-        `entry_exists: "${sessionId}" already sealed (archived/trashed); refusing to re-seal`,
+        `entry_exists: "${sessionId}" already sealed (archived/trashed); refusing to re-seal — ` +
+          `restore or purge the sealed copy first, or run \`octopi doctor --fix\` to resolve the collision`,
       );
     }
     // 0b. 意图先落账（崩溃矩阵依据）
@@ -568,7 +569,8 @@ export class SessionArchiveService {
       if (member.phase === 'restoring') continue; // 崩溃续传：热库半程数据属于本次恢复
       if (await this.opts.store.load(member.sessionId)) {
         throw new Error(
-          `session_id_conflict: a live session "${member.sessionId}" exists; cannot restore the sealed copy onto it`,
+          `session_id_conflict: a live session "${member.sessionId}" exists; cannot restore the sealed copy onto it — ` +
+            `delete the live session first, or purge the sealed copy (restore-as-copy is not supported yet)`,
         );
       }
     }
@@ -765,9 +767,19 @@ export class SessionArchiveService {
     await rm(this.stagingDir(sessionId), { recursive: true, force: true });
     await rm(this.sidecarPath(sessionId), { force: true });
     await rm(this.restoreStagingDir(sessionId), { recursive: true, force: true });
-    await rm(this.dumpDir(sessionId), { recursive: true, force: true });
-    await rm(join(this.opts.sessionsDir, `${sessionId}.events.jsonl`), { force: true });
-    await rmdirQuiet(join(this.opts.sessionsDir, this.base(sessionId)));
+    // 撞 id 活会话防御（2026-12-17 事故形态）：封存行的「热库残余」路径（dump /
+    // events / 附属目录）可能已被同 id 的在世会话重用——purge 只销毁封存行自己的
+    // 东西，绝不碰在世会话数据（宁留残余不误删，明示警告）
+    const hot = await this.opts.store.load(sessionId);
+    if (hot) {
+      warnings.push(
+        `archive: purge of "${sessionId}" kept hot-store remnants (events/attachments/dump) — a live session with this id exists`,
+      );
+    } else {
+      await rm(this.dumpDir(sessionId), { recursive: true, force: true });
+      await rm(join(this.opts.sessionsDir, `${sessionId}.events.jsonl`), { force: true });
+      await rmdirQuiet(join(this.opts.sessionsDir, this.base(sessionId)));
+    }
     this.registry.remove(sessionId);
     return warnings;
   }
@@ -782,6 +794,17 @@ export class SessionArchiveService {
    */
   list(state?: ArchiveState): ArchiveEntryInfo[] {
     return this.registry.list(state).map(toEntryInfo);
+  }
+
+  /**
+   * 按 sessionId 查单条封存行（任意状态）。
+   *
+   * @param sessionId - 会话 id
+   * @returns 封存条目（无则 undefined）
+   */
+  find(sessionId: string): ArchiveEntryInfo | undefined {
+    const row = this.registry.get(sessionId);
+    return row ? toEntryInfo(row) : undefined;
   }
 
   // ── reconcile ──

@@ -347,6 +347,25 @@ describe('purge（彻底删除）', () => {
     expect(existsSync(join(archivesDir, 'sessions', 'p.tar.gz'))).toBe(true);
     expect(service.list()).toHaveLength(2);
   });
+
+  it('撞 id 防御：同 id 活会话在世时 purge 不碰其热库数据（events/附件/dump 保留）', async () => {
+    await makeSession('k');
+    await service.seal({ sessionId: 'k', state: 'trashed', sealedBy: 'trash' });
+    // 事故形态：同 id 活会话复活落盘（历史 admission 无互斥时代）——热库路径已是活会话数据
+    await makeSession('k', { withDump: true });
+    await writeFile(join(sessionsDir, 'k.events.jsonl'), '{"e":1}');
+    const { purged, warnings } = await service.purge('k');
+    expect(purged).toEqual(['k']);
+    // 封存行自己的东西销毁
+    expect(existsSync(join(archivesDir, 'sessions', 'k.tar.gz'))).toBe(false);
+    expect(service.list()).toHaveLength(0);
+    // 活会话热库数据分毫不动
+    expect(existsSync(join(sessionsDir, 'k.jsonl'))).toBe(true);
+    expect(existsSync(join(sessionsDir, 'k', 'attachments', 'a.bin'))).toBe(true);
+    expect(existsSync(join(sessionsDir, 'k.events.jsonl'))).toBe(true);
+    expect(existsSync(join(wireDumpDir, 'k'))).toBe(true);
+    expect(warnings.some((w) => w.includes('live session'))).toBe(true);
+  });
 });
 
 describe('级联组（spawnBy）', () => {

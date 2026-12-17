@@ -6,6 +6,32 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.155.0 (2026-12-17)
+
+### Fixed
+
+- **Session ids are never reused after sealing (fixes the delete/archive/restore
+  deadlock)**: channel keys are deterministic, so deleting a session and receiving the next
+  message from the same peer resurrected a new session under the same id, which collided
+  with its own trash row — `entry_exists` on delete/archive, `session_id_conflict` on
+  restore, permanently wedged. Admission now separates the conversation key from the
+  session instance (`gateway/session-instance.ts`): a live instance continues under its id,
+  and once the key is sealed the next free `键#N` instance is allocated (sealed ids are
+  never reused). Explicit ids are never renumbered and are refused when sealed, being
+  deleted, or using the reserved `#N` suffix form (`session_id_reserved`). Liveness
+  accounting covers file-backed sessions (crash windows with data files but no index
+  entry), so such ids are never re-allocated over.
+- **Deletion admission mutex (narrows OP-WEB-3)**: sealing marks its group in a refcounted
+  `deletingSessions` set (concurrent deletes do not unlock early), admission routes around
+  deleting ids, dispatch re-checks right before the run starts, and a post-seal re-check
+  removes stray late write-backs. The residual window is documented in
+  `arch/open-problems.md` (root fix pending distributed run leases).
+- **`purge` keeps hot-store remnants when a live session shares the id**: purging a sealed
+  row whose id has been resurrected no longer deletes the live session's events log,
+  attachments dir and wire dumps (loud warning instead).
+- **`entry_exists` / `session_id_conflict` errors point at the remedy** (restore, purge, or
+  `octopi doctor --fix`); InMemory store `list()` projection tolerates partial rows.
+
 ## v0.154.4 (2026-12-17)
 
 ### Added

@@ -71,6 +71,13 @@ import { applyUserTitle, maybeUpdateSessionTitle } from './session-title.js';
 import { resolveReviewDelegation } from './skill-lifecycle-host.js';
 import type { StreamingChannelAdapter } from '../protocols/http.js';
 import { projectUserMessageContent } from '../web/conversation/projection.js';
+import { toSessionFileName } from '@octopi-agent/core/session-filename.js';
+import {
+  allocateDerivedSessionId,
+  isDerivedInstanceId,
+  resolveExplicitSessionId,
+  type SessionInstanceLookup,
+} from './session-instance.js';
 import type { Message } from '@octopi-agent/core/types.js';
 import { createHmac, randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
@@ -676,6 +683,29 @@ export class Gateway {
    *  存——活跃度单源 = 会话历史（isSovereignActive），此表只回答「该对话的
    *  主权会话是哪个」。入站消息登记；有界，超限淘汰最旧） */
   private readonly conversationSessions = new Map<string, string>();
+
+  /** 删除/封存进行中的会话 id → 引用计数（OP-WEB-3 准入互斥）：期间不再向同 id 准入，
+   * 防落盘复活。计数而非布尔：并发删除/组重叠封存不得在先结束一方时提前解锁 */
+  private readonly deletingSessions = new Map<string, number>();
+
+  /** 标记删除中（引用计数 +1） */
+  private pinDeleting(ids: Iterable<string>): void {
+    for (const id of ids) this.deletingSessions.set(id, (this.deletingSessions.get(id) ?? 0) + 1);
+  }
+
+  /** 释放删除中标记（引用计数 -1；归零才解锁） */
+  private releaseDeleting(ids: Iterable<string>): void {
+    for (const id of ids) {
+      const n = (this.deletingSessions.get(id) ?? 0) - 1;
+      if (n > 0) this.deletingSessions.set(id, n);
+      else this.deletingSessions.delete(id);
+    }
+  }
+
+  /** 是否删除/封存进行中 */
+  private isDeletingSession(id: string): boolean {
+    return this.deletingSessions.has(id);
+  }
 
   /** 对话定位键（归一单源 normalizeConversationId——忙判定/单飞/L3 同口径，
    *  review L1：大小写与空白不参与比较） */
@@ -2454,8 +2484,11 @@ export class Gateway {
    *
    * @param sessionId - 目标会话
    * @throws Run 在途（session_running: …）——在途封存会让落盘于封存之后的 Run 把会话写回来，必须先停再封。
-   *   残余竞态（已知，见 arch/open-problems.md OP-WEB-3）：守卫与封存之间新准入的 Run 仍可能在封存后
-   *   落盘复活，admission 侧尚无封存互斥；窗口已用封前二次校验收窄，未根除。
+   *   残余竞态（OP-WEB-3 已大幅收窄，2026-12-17）：admission deleting 互斥 + dispatch 前终检 +
+   *   封后复查撤销迟到写回；剩余窄窗（dispatch→Runner 物化）由 active-run 守卫与复查兜底，
+   *   分布式 Lease 根治项见 KNOWN-ISSUES。
+   *   与「会话 id 复用」契约（gateway/session-instance.ts）配套：sealed id 永不复用，
+   *   同键复活走 `键#N` 改号，删除/归档/恢复不再与封存行撞 entry_exists。
    */
   async deleteSession(sessionId: string): Promise<{ sealed: number; purgeAt: number | null }> {
     await this.ensureStore();
@@ -2488,21 +2521,27 @@ export class Gateway {
       // 幂等：删除已不存在的会话视为成功（多端并发删除不互相报错）
       return;
     }
-    if (this.runtime.hasActiveRunForSession(sessionId)) {
-      throw new Error(`session_running: cannot delete "${sessionId}" while a run is active`);
+    // OP-WEB-3 准入互斥（与 sealSessionGroup 同口径）：删除期间同 id 不再准入
+    this.pinDeleting([sessionId]);
+    try {
+      if (this.runtime.hasActiveRunForSession(sessionId)) {
+        throw new Error(`session_running: cannot delete "${sessionId}" while a run is active`);
+      }
+      this.cancelPendingApprovals(sessionId);
+      this.cancelPendingQuestions(sessionId);
+      this.clearHitlSessionCache(sessionId);
+      await this.applySessionClosePolicy(sessionId);
+      this.sessionSchedules?.purgeSession(sessionId);
+      // 删前二次校验，收窄守卫到删除之间的 Run 准入窗口
+      if (this.runtime.hasActiveRunForSession(sessionId)) {
+        throw new Error(`session_running: cannot delete "${sessionId}" while a run is active`);
+      }
+      await this.store.delete(sessionId);
+      // 其他已订阅端同步移除卡片，避免点开已删会话才报错
+      this.broadcastSessionEvent('session.removed', sessionId, {}, session.agentId ?? session.meta.agentId);
+    } finally {
+      this.releaseDeleting([sessionId]);
     }
-    this.cancelPendingApprovals(sessionId);
-    this.cancelPendingQuestions(sessionId);
-    this.clearHitlSessionCache(sessionId);
-    await this.applySessionClosePolicy(sessionId);
-    this.sessionSchedules?.purgeSession(sessionId);
-    // 删前二次校验，收窄守卫到删除之间的 Run 准入窗口
-    if (this.runtime.hasActiveRunForSession(sessionId)) {
-      throw new Error(`session_running: cannot delete "${sessionId}" while a run is active`);
-    }
-    await this.store.delete(sessionId);
-    // 其他已订阅端同步移除卡片，避免点开已删会话才报错
-    this.broadcastSessionEvent('session.removed', sessionId, {}, session.agentId ?? session.meta.agentId);
   }
 
   /** 手动归档会话（永久封存，可恢复；级联组整组）。要求会话在热库。 */
@@ -2655,50 +2694,69 @@ export class Gateway {
     opts: { state: 'archived' | 'trashed'; sealedBy: 'manual' | 'trash' | 'auto' },
   ): Promise<import('@octopi-agent/engine/integration/storage/archives/service.js').SealResult> {
     const group = await this.resolveSealGroup(sessionId);
-    for (const meta of group) {
-      if (this.runtime.hasActiveRunForSession(meta.id)) {
-        throw new Error(`session_running: cannot delete "${meta.id}" while a run is active`);
-      }
-    }
-    for (const meta of group) {
-      this.cancelPendingApprovals(meta.id);
-      this.cancelPendingQuestions(meta.id);
-      this.clearHitlSessionCache(meta.id);
-      await this.applySessionClosePolicy(meta.id);
-    }
-    // 封前二次校验，收窄守卫到封存之间的 Run 准入窗口
-    for (const meta of group) {
-      if (this.runtime.hasActiveRunForSession(meta.id)) {
-        throw new Error(`session_running: cannot delete "${meta.id}" while a run is active`);
-      }
-    }
-    const svc = this.requireArchiveService();
-    const result = await svc.seal({
-      sessionId,
-      state: opts.state,
-      sealedBy: opts.sealedBy,
-      groupSessionIds: group.map((m) => m.id).filter((id) => id !== sessionId),
-    });
-    for (const meta of group) {
-      // 其他已订阅端同步移除卡片，避免点开已删会话才报错
-      this.broadcastSessionEvent('session.removed', meta.id, {}, meta.agentId);
-    }
-    // 归档观测（P4 契约，tests/plugin-hook-session-archive.test.ts）：导出+热库清空后
-    // 才发 session_end(reason=archived)；trashed=删除≠归档不发
-    if (opts.state === 'archived') {
-      for (const entry of result.sealed) {
-        try {
-          await this.pluginManager.getHookPort().observe('session_end', {
-            sessionId: entry.sessionId,
-            agentId: entry.agentId,
-            reason: 'archived',
-          });
-        } catch {
-          // swallow: 观测失败不能撤销已完成的封存（hook adapter 自留失败记录）
+    // OP-WEB-3 准入互斥：封存期间同 id 不再准入（admission 认 deleting 态），
+    // 收窄「守卫与封存之间新准入 Run 落盘复活」窗口
+    this.pinDeleting(group.map((m) => m.id));
+    try {
+      for (const meta of group) {
+        if (this.runtime.hasActiveRunForSession(meta.id)) {
+          throw new Error(`session_running: cannot delete "${meta.id}" while a run is active`);
         }
       }
+      for (const meta of group) {
+        this.cancelPendingApprovals(meta.id);
+        this.cancelPendingQuestions(meta.id);
+        this.clearHitlSessionCache(meta.id);
+        await this.applySessionClosePolicy(meta.id);
+      }
+      // 封前二次校验，收窄守卫到封存之间的 Run 准入窗口
+      for (const meta of group) {
+        if (this.runtime.hasActiveRunForSession(meta.id)) {
+          throw new Error(`session_running: cannot delete "${meta.id}" while a run is active`);
+        }
+      }
+      const svc = this.requireArchiveService();
+      const result = await svc.seal({
+        sessionId,
+        state: opts.state,
+        sealedBy: opts.sealedBy,
+        groupSessionIds: group.map((m) => m.id).filter((id) => id !== sessionId),
+      });
+      for (const meta of group) {
+        // 其他已订阅端同步移除卡片，避免点开已删会话才报错
+        this.broadcastSessionEvent('session.removed', meta.id, {}, meta.agentId);
+      }
+      // 归档观测（P4 契约，tests/plugin-hook-session-archive.test.ts）：导出+热库清空后
+      // 才发 session_end(reason=archived)；trashed=删除≠归档不发
+      if (opts.state === 'archived') {
+        for (const entry of result.sealed) {
+          try {
+            await this.pluginManager.getHookPort().observe('session_end', {
+              sessionId: entry.sessionId,
+              agentId: entry.agentId,
+              reason: 'archived',
+            });
+          } catch {
+            // swallow: 观测失败不能撤销已完成的封存（hook adapter 自留失败记录）
+          }
+        }
+      }
+      // 封后复查（OP-WEB-3 残余收口）：准入互斥后仍可能有封存前已准入的 Run 在
+      // 封存后落盘复活同 id（幽灵会话，会与封存行撞成 entry_exists 死锁）——正常
+      // 路径实例分配已保证不再同 id 重建，此处出现即竞态残余：撤销复活并明示
+      for (const entry of result.sealed) {
+        const resurrected = await this.store.load(entry.sessionId);
+        if (resurrected) {
+          console.warn(
+            `[Gateway] session "${entry.sessionId}" reappeared after seal (admission race); removing the stray write-back`,
+          );
+          await this.store.delete(entry.sessionId);
+        }
+      }
+      return result;
+    } finally {
+      this.releaseDeleting(group.map((m) => m.id));
     }
-    return result;
   }
 
   /**
@@ -4771,6 +4829,24 @@ export class Gateway {
     // MIN-5 归属盖章：显式 tenantId 优先（身份层），否则锚 agent 归属（registry agent
     // = 租户资产；config agent = DEFAULT 存量域）——「跑在 A、归属 default」的错位从源头堵
     const tenantId = (options.tenantId ?? this.agentOwnershipTenant(options.agentId)) as import('@octopi-agent/core/types.js').TenantId;
+    // 封存互斥（sealed id 永不复用，session-instance.ts 契约）：显式 id 命中封存行/
+    // 删除中一律拒绝——显式 id 是实例身份，不走派生键的改号分配；复用会让删除/归档/
+    // 恢复与封存行撞成 entry_exists 死锁。`键#N` 后缀命名空间为分配器保留，
+    // 显式 id 不得占用（否则会被当派生实例续聊/撞号）
+    if (isDerivedInstanceId(sessionId)) {
+      throw new Error(
+        `session_id_reserved: "${sessionId}" uses the reserved #N instance suffix; pick a different id`,
+      );
+    }
+    if (this.isDeletingSession(sessionId)) {
+      throw new Error(`session_deleting: "${sessionId}" is being deleted; create a different id`);
+    }
+    const sealedEntry = this.getArchiveService()?.find(sessionId);
+    if (sealedEntry) {
+      throw new Error(
+        `session_deleted: "${sessionId}" has a sealed copy (state=${sealedEntry.state}); restore it or create a new session id`,
+      );
+    }
     // MAJ-6 存在性闸：已存在的会话绝不覆盖重写（jsonl 整文件重写=清空正文+过户归属）。
     // 同 agent 同归属 = 幂等创建（重试友好，返回既有）；不一致 = fail-loud（防会话劫持）
     const existing = await this.store.load(sessionId);
@@ -5393,13 +5469,13 @@ export class Gateway {
    * 三层：L1 锚点认领 > 端点策略 > L2 主权透传 > L3 唯一挂起（auto-attributed）。
    *
    * @param msg - 入站消息（replyTo 锚点由 adapter 提取）
-   * @param sessionKey - 本对话会话键（L2 主权判定基准）
+   * @param sessionId - 本对话的会话实例 id（键≠实例，admission 已分配；L2 主权判定基准）
    * @param body - 回复正文（命令处理后的内容）
    * @returns consume = 已认领/入收件箱（不再走消息流）；dispatch = 按参数继续派发
    */
   private async applyReplyRouting(
     msg: ChannelMessage,
-    sessionKey: string,
+    sessionId: string,
     body: string,
   ): Promise<
     | { outcome: 'consume' }
@@ -5421,7 +5497,7 @@ export class Gateway {
     const replyLog = this.requireReplyLog();
     const pending = this.requirePendingQuestions();
     // L2 主权判定（单源 isSovereignActive，review H1：与 await 通道忙同一事实源）
-    const hasSovereignSession = await this.isSovereignActive(sessionKey);
+    const hasSovereignSession = await this.isSovereignActive(sessionId);
 
     // 关联（§2 两级匹配）；ctx.at 用本地时钟（reply-correlator M1 契约）
     const correlation: import('@octopi-agent/engine/harness/activation/notifications/reply-correlator.js').ReplyCorrelation =
@@ -5558,7 +5634,7 @@ export class Gateway {
       case 'trigger-run': {
         // §5 trigger：新会话 + 关联元数据「对消息 X 的回复，来自任务 Y」。
         // 落账延迟到 dispatch 结果已知（review M5：dispatch 失败不得假记 triggered）
-        const dispatchSessionId = `${sessionKey}:reply:${randomUUID().slice(0, 8)}`;
+        const dispatchSessionId = `${sessionId}:reply:${randomUUID().slice(0, 8)}`;
         return {
           outcome: 'dispatch',
           dispatchSessionId,
@@ -5602,7 +5678,7 @@ export class Gateway {
         };
       }
       case 'passthrough':
-        return { outcome: 'dispatch', dispatchSessionId: sessionKey, content: body };
+        return { outcome: 'dispatch', dispatchSessionId: sessionId, content: body };
     }
   }
 
@@ -8556,8 +8632,48 @@ export class Gateway {
 
     // 2. Plugin: message_received
     const sessionKey = this.buildSessionKey(agent, msg, resolution.binding);
+    // 会话实例分配（键≠实例，session-instance.ts 单源）：派生键活实例续聊/封存键改号，
+    // sealed id 永不复用（否则删除后同键复活与回收站封存行撞车成三向死锁）；显式 id
+    // 不改号，命中已封存/删除中即拒收并可见（OP-WEB-3：删除中不再准入）
+    const explicitSessionId =
+      resolution.binding?.sessionPolicy === undefined ? clientSessionId : undefined;
+    let sessionId: string;
+    if (explicitSessionId) {
+      // `键#N` 后缀为分配器保留命名空间（isDerivedInstanceId）：显式点名此形态会被
+      // 派生扫描误当实例续聊/撞号，一律拒收
+      if (isDerivedInstanceId(explicitSessionId)) {
+        console.warn(
+          `[Gateway] Inbound rejected: session id "${explicitSessionId}" uses the reserved #N instance suffix`,
+        );
+        this.broadcastCommandTurnEnd(
+          explicitSessionId,
+          '非法会话 ID（#N 后缀为系统保留），请新建会话继续。',
+          'text',
+          agent.id,
+        );
+        return;
+      }
+      const verdict = await resolveExplicitSessionId(explicitSessionId, this.sessionInstanceLookup());
+      if (verdict !== 'ok') {
+        console.warn(
+          `[Gateway] Inbound rejected: session "${explicitSessionId}" is ${verdict === 'deleted' ? 'deleted (sealed copy exists)' : 'being deleted'}`,
+        );
+        this.broadcastCommandTurnEnd(
+          explicitSessionId,
+          verdict === 'deleted'
+            ? '该会话已删除（回收站存有封存副本），请新建会话继续。'
+            : '该会话正在删除中，请稍后新建会话继续。',
+          'text',
+          agent.id,
+        );
+        return;
+      }
+      sessionId = explicitSessionId;
+    } else {
+      sessionId = await allocateDerivedSessionId(sessionKey, this.sessionInstanceLookup());
+    }
     await this.pluginManager.getHookPort().observe('message_received', {
-      sessionId: sessionKey,
+      sessionId,
       agentId: agent.id,
       principal: { actorId: msg.senderId, actorType: 'user' },
       message: msg,
@@ -8568,10 +8684,10 @@ export class Gateway {
     await this.ensureCommandSources();
     let inboundContent = msg.content;
     {
-      const view = this.buildSessionReadView(sessionKey, agent.id);
+      const view = this.buildSessionReadView(sessionId, agent.id);
       // 尽力补全 model（异步读 store）
       try {
-        const session = await this.store.load(sessionKey);
+        const session = await this.store.load(sessionId);
         const modelMeta = session?.metadata?.model as { provider?: string; model?: string } | undefined;
         if (modelMeta?.model) {
           view.model = modelMeta.provider
@@ -8585,7 +8701,7 @@ export class Gateway {
       const principal = { actorId: msg.senderId, actorType: 'user' as const };
       const outcome = await this.commandRouter.execute({
         content: msg.content,
-        sessionId: sessionKey,
+        sessionId,
         agentId: agent.id,
         principal,
         view,
@@ -8599,11 +8715,11 @@ export class Gateway {
           result.sessionOps,
           result,
           principal,
-          sessionKey,
+          sessionId,
           agent.id,
         );
         if (authorized) {
-          await this.applySessionOps(sessionKey, agent.id, result.sessionOps, result);
+          await this.applySessionOps(sessionId, agent.id, result.sessionOps, result);
         }
         if (result.newSessionId) {
           result.display = {
@@ -8611,12 +8727,12 @@ export class Gateway {
             text: `${result.display.text}\nSession: ${result.newSessionId}`,
           };
         }
-        await this.appendCommandDiscourse(sessionKey, agent.id, msg.content, result.display.text, {
+        await this.appendCommandDiscourse(sessionId, agent.id, msg.content, result.display.text, {
           status: result.status,
           command: outcome.definition?.name,
           issueId: result.issueId,
         });
-        this.broadcastCommandResult(sessionKey, {
+        this.broadcastCommandResult(sessionId, {
           status: result.status,
           display: result.display,
           issueId: result.issueId,
@@ -8632,7 +8748,7 @@ export class Gateway {
           // control / client / 错误：不进 Loop。
           // 合成 step.end 作终态；**禁止**带 error:true（Loop 语义会把 UI 打回 waiting）
           this.broadcastCommandTurnEnd(
-            sessionKey,
+            sessionId,
             result.display.text,
             result.display.type,
             agent.id,
@@ -8667,7 +8783,7 @@ export class Gateway {
     // 不承载活跃语义（review H1：答案认领不把对话标忙）
     {
       const key = this.conversationKey(msg.channel, msg.conversationId);
-      this.conversationSessions.set(key, sessionKey);
+      this.conversationSessions.set(key, sessionId);
       if (this.conversationSessions.size > 4096) {
         const oldest = this.conversationSessions.keys().next().value;
         if (oldest !== undefined) this.conversationSessions.delete(oldest);
@@ -8677,7 +8793,7 @@ export class Gateway {
     // 3. 回复路由（批 B-2，arch/outbound-messaging.md §3/§5）：L1 锚点认领 /
     // 端点策略消费 / L2 主权透传 / L3 唯一挂起。consume = 已认领或入收件箱
     //（消息不再走消息流）；dispatch = 按裁决参数继续派发（透传或 trigger 新 run）。
-    const routed = await this.applyReplyRouting(msg, sessionKey, inboundContent);
+    const routed = await this.applyReplyRouting(msg, sessionId, inboundContent);
     if (routed.outcome === 'consume') return;
     // 生效执行 agent（review M1「不换脑」单源）：resume-origin 时 = 源头会话自己的
     // agent，其余去向 = 对话绑定 agent。后续记账/裁决/广播/晚到回复一律用它——
@@ -8700,15 +8816,34 @@ export class Gateway {
     const rawAttachIds = (msg.metadata as { attachmentIds?: unknown } | undefined)?.attachmentIds;
     if (Array.isArray(rawAttachIds) && rawAttachIds.length > 0) {
       try {
-        const refs = await this.resolveAttachmentRefs(sessionKey, rawAttachIds);
+        const refs = await this.resolveAttachmentRefs(sessionId, rawAttachIds);
         if (refs.length > 0) {
           attachMetadata = { attachments: refs };
         }
       } catch (attErr) {
         console.warn(
-          `[Gateway] resolve attachments failed (session=${sessionKey}): ${attErr instanceof Error ? attErr.message : String(attErr)}`,
+          `[Gateway] resolve attachments failed (session=${sessionId}): ${attErr instanceof Error ? attErr.message : String(attErr)}`,
         );
       }
+    }
+    // dispatch 前终检（OP-WEB-3 残余收窄）：分配到此刻之间可能已有删除/封存落定——
+    // 已删/删除中的目标不再派发（Runner 的「加载或创建」会把已封存 id 物化回热库 =
+    // 复活撞 id）。剩余窗口只有本检查到 Runner 物化之间，届时 Run 已被
+    // hasActiveRunForSession 观测、封后复查兜底；分布式 Run lease 仍是根治（KNOWN-ISSUES）
+    if (
+      this.isDeletingSession(routed.dispatchSessionId) ||
+      (await this.sessionInstanceLookup().isSealed(routed.dispatchSessionId))
+    ) {
+      console.warn(
+        `[Gateway] Dispatch refused: session "${routed.dispatchSessionId}" was deleted or is being deleted mid-admission`,
+      );
+      this.broadcastCommandTurnEnd(
+        routed.dispatchSessionId,
+        '会话在处理期间被删除，本条消息未执行；请在新会话中重新发送。',
+        'text',
+        dispatchAgentId,
+      );
+      return;
     }
     const dispatchResult = await dispatchChannelMessage({
       runtime: this.runtime,
@@ -9864,6 +9999,45 @@ export class Gateway {
       default:
         return `${agentId}:main`;
     }
+  }
+
+  /**
+   * 会话实例占用查询（live = 元索引 ∪ 磁盘文件名册 / 归档注册表=sealed / deleting=删除中）。
+   * live 口径必须覆盖崩溃窗口的「有文件无索引」会话（jsonl.ts：索引最多缺条目、load 仍可读
+   * 文件）——只看索引会把这类会话当空闲 id 重用（写进已存在的会话）。名册按调用一次快照
+   * （一次索引读 + 一次目录扫描），候选 id 以已知形态精确匹配。
+   */
+  private sessionInstanceLookup(): SessionInstanceLookup {
+    let roster: { ids: Set<string>; stems: Set<string> } | undefined;
+    return {
+      isLive: async (id) => {
+        roster ??= await this.collectLiveRoster();
+        return roster.ids.has(id) || roster.stems.has(toSessionFileName(id));
+      },
+      isSealed: async (id) => this.getArchiveService()?.find(id) !== undefined,
+      isDeleting: (id) => this.isDeletingSession(id),
+    };
+  }
+
+  /** 热库在世名册：元索引 id ∪ 磁盘 jsonl/state 文件名干（toSessionFileName 形态） */
+  private async collectLiveRoster(): Promise<{ ids: Set<string>; stems: Set<string> }> {
+    const ids = new Set((await this.store.list()).map((m) => m.id));
+    const stems = new Set<string>();
+    const raw = this.rawStore as { sessionsDir?: string } | undefined;
+    const sessionsDir = raw?.sessionsDir ?? join(getOctopiHome(), 'sessions');
+    try {
+      const { readdir } = await import('node:fs/promises');
+      for (const name of await readdir(sessionsDir)) {
+        if (name.endsWith('.state.json')) {
+          stems.add(name.slice(0, -'.state.json'.length));
+        } else if (name.endsWith('.jsonl') && !name.endsWith('.events.jsonl')) {
+          stems.add(name.slice(0, -'.jsonl'.length));
+        }
+      }
+    } catch {
+      // sessions/ 不可读：名册退化为索引口径（存储健康另有检查面；不静默吞为「空」）
+    }
+    return { ids, stems };
   }
 
   private static isTerminalWsEvent(type: string): boolean {

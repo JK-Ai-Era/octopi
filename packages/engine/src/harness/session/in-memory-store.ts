@@ -14,12 +14,14 @@ import { readTitleState, sessionMatchesAgent } from '@octopi-agent/core/types/se
 import type { SessionData } from './types.js';
 
 function toIndexPick(s: SessionData): SessionAgentMatchPick & { agentId: string } {
+  // 投影容缺：meta 是派生投影面，单行残缺（历史夹具/半截数据）不得炸掉整个 list()
+  const meta = s.meta ?? ({} as SessionMeta);
   return {
-    agentId: s.agentId ?? s.meta.agentId,
-    primaryAgentId: s.primaryAgentId ?? s.meta.primaryAgentId,
-    preferredAgentId: s.preferredAgentId ?? s.meta.preferredAgentId,
+    agentId: s.agentId ?? meta.agentId,
+    primaryAgentId: s.primaryAgentId ?? meta.primaryAgentId,
+    preferredAgentId: s.preferredAgentId ?? meta.preferredAgentId,
     participantAgentIds:
-      s.meta.participantAgentIds ??
+      meta.participantAgentIds ??
       (s.participants ?? []).map((p) => p.agentId),
   };
 }
@@ -99,16 +101,16 @@ export class InMemorySessionStore implements SessionStore<SessionData> {
       // 历史缺省视作 DEFAULT_TENANT_ID（与 JsonlSessionStore.list 同规则，共享常量保证）
       .filter((s) => (filter?.tenantId ? (s.tenantId ?? DEFAULT_TENANT_ID) === filter.tenantId : true))
       .map((s) => ({
-        ...s.meta,
+        ...(s.meta ?? {}),
         tenantId: s.tenantId,
-        primaryAgentId: s.primaryAgentId ?? s.meta.primaryAgentId,
-        preferredAgentId: s.preferredAgentId ?? s.meta.preferredAgentId,
+        primaryAgentId: s.primaryAgentId ?? s.meta?.primaryAgentId,
+        preferredAgentId: s.preferredAgentId ?? s.meta?.preferredAgentId,
         participantAgentIds: toIndexPick(s).participantAgentIds,
         // 与 JsonlSessionStore.buildIndexEntry 同规则：置顶权威在 metadata.pinnedAt
         pinnedAt:
           typeof s.metadata?.pinnedAt === 'number' && Number.isFinite(s.metadata.pinnedAt)
             ? s.metadata.pinnedAt
-            : s.meta.pinnedAt,
+            : s.meta?.pinnedAt,
         // 与 JsonlSessionStore.buildIndexEntry 同规则：委派来源投影（D7）
         spawnBy: s.spawnBy,
         // 与 JsonlSessionStore.buildIndexEntry 同规则：定时任务会话投影（arch/jobs.md §3.2）

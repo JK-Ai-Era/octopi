@@ -131,8 +131,25 @@ async function setup(
   g.replyLog = replyLog;
   g.replyPendingQuestions = replyPending;
   g.newReplyRef = newReplyRef;
-  // 发送租户闸的缺省发送者（生产工具发送必带 actor 会话，此处播种其存在）
-  await g.store.save('sess-1', { primaryAgentId: 'assistant', messages: [] });
+  // 发送租户闸的缺省发送者（生产工具发送必带 actor 会话，此处播种其存在）。
+  // 形状须为合法 SessionData：admission 的实例分配会 store.list() 投影元数据
+  await g.store.save('sess-1', {
+    id: 'sess-1',
+    agentId: 'assistant',
+    primaryAgentId: 'assistant',
+    messages: [],
+    meta: {
+      id: 'sess-1',
+      agentId: 'assistant',
+      tenantId: 'default',
+      status: 'idle',
+      createdAt: 1,
+      lastInteractionAt: 1,
+      updatedAt: 1,
+    },
+    metadata: {},
+    tasks: [],
+  } as never);
   // 发送租户闸的 job 归属查询面（生产=JobService）：缺省 fake 按 ownership 容缺 default
   g.jobService = { get: (id: string) => ({ job: { id }, hash: 'h' }) };
   return { gateway, g, registry, outboundLog, replyLog, replyPending, send, sessionStore };
