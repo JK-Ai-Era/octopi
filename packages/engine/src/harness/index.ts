@@ -462,6 +462,19 @@ export {
   scoreKeywordFields,
 } from './memory/index.js';
 
+// ── Model clients（rerank 精排） ──
+export {
+  createRerankProvider,
+  type RerankProvider,
+  type RerankResultItem,
+  type RerankConfig,
+} from './capabilities/model-clients/rerank.js';
+export {
+  createRerankProviderFromModels,
+  isRerankEnabled,
+  resolveRerankEndpoint,
+} from './capabilities/model-clients/rerank-from-models.js';
+
 // ── Memory 领域类型 ──
 export type { MemoryType, MemoryEntry, MemoryQuery, MemoryStats, MemoryStore } from './memory/types.js';
 export type {

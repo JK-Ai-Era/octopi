@@ -178,8 +178,30 @@ Data plane: `OCTOPI_HOME/knowledge/` (`knowledge.db` = sole Service write; holds
 | **Any production scale** | **sqlite-vec required** | KNN; `stats.sqliteVec=1` |
 
 - **hybrid by default**: FTS/keywords collect candidates → vector rerank; pure full-store vector search is not the default path.
+- **optional cross-encoder rerank** (`models.rerank`): when configured, fused candidates are re-ranked by a rerank model before truncation. When absent or on rerank failure the fused order stands (explicit degrade — retrieval never fails because of rerank). Rerank scores are **batch-ordinal only** (some providers return raw logits): use for ordering, never as thresholds.
 - **Health check**: `GET …/knowledge/stats` includes `sqliteVec` (0/1) and the `embeddings` count.
 - **True ANN (HNSW)**: optional backend (`VectorIndex` abstraction); introduce at million scale only when extensions are unavailable — do not force it on a JS full scan.
+
+Provider config (`models` in `octopi.json`; one shared slot each, consumed by knowledge/memory alike). llama.cpp one-port multi-model example (bge-m3 + bge-reranker):
+
+```jsonc
+{
+  "models": {
+    "embedding": { "type": "openai", "baseUrl": "http://127.0.0.1:18380/v1",
+                   "model": "bge-m3", "dimensions": 1024, "apiKey": "${LLAMACPP_API_KEY}" },
+    "rerank":    { "type": "cohere", "baseUrl": "http://127.0.0.1:18380",
+                   "model": "bge-reranker", "path": "/v1/rerank", "apiKey": "${LLAMACPP_API_KEY}" }
+  }
+}
+```
+
+Ollama embedding endpoints (legacy single vs batch):
+
+```jsonc
+"embedding": { "type": "ollama", "model": "bge-m3" }                              // /api/embeddings (single)
+"embedding": { "type": "http", "baseUrl": "http://localhost:11434", "path": "/api/embed",
+               "model": "bge-m3", "request": { "inputField": "input", "embeddingsPath": "embeddings" } }  // batch
+```
 
 ---
 

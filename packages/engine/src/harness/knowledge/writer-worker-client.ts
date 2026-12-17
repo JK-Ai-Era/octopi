@@ -39,10 +39,7 @@ export interface WorkerWriteStartOptions {
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
   /** 跨租户共享闸（B-5）：允许创建 visibility='public' 项目 */
   allowPublic?: boolean;
-  embeddingModels?: {
-    providers?: Record<string, unknown>;
-    embedding?: unknown;
-  } | null;
+  models?: import('./boot-config.js').KnowledgeBootModels | null;
   embed?: KnowledgeBootEmbed | null;
   /** Ingest 调参（knowledge.load / index.queue / index.files） */
   ingest?: KnowledgeBootIngest | null;
@@ -136,7 +133,7 @@ export class WorkerWriteService implements KnowledgeWriteService {
         documentConfig: opts.documentConfig ?? null,
         sqliteVec: opts.sqliteVec,
         allowPublic: opts.allowPublic,
-        embeddingModels: opts.embeddingModels ?? null,
+        models: opts.models ?? null,
         embed: opts.embed ?? null,
         ingest: opts.ingest ?? null,
         autoDescribe: opts.autoDescribe,

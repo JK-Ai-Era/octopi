@@ -217,7 +217,7 @@ domains:
       宪法横切 Collaboration 提升为正式产品域（2026-09-26 产品拍板）。
 
 # ---------------------------------------------------------------------------
-# 横切能力（3）— 不计入产品域
+# 横切能力（4）— 不计入产品域
 # ---------------------------------------------------------------------------
 capabilities:
   - id: observability
@@ -241,6 +241,13 @@ capabilities:
     modules:
       - capabilities/document
     notes: 跨域 Document 抽取 Port（session/knowledge/tools；documents.*）
+
+  - id: model-clients
+    name_zh: 模型客户端
+    name_en: Model Clients
+    modules:
+      - capabilities/model-clients
+    notes: 非对话模型客户端 Port（knowledge/memory 等共用；现含 rerank 精排，systemone 决策与 embedding 收编后续并入；models.rerank / models.decision）
 
 # ---------------------------------------------------------------------------
 # 层基建（4）— 不计入产品域
@@ -327,6 +334,9 @@ module_catalog:
 
   # Cross-domain harness capability (Document extract Port)
   - { id: capabilities/document, domain: document-extract, kind: capability }
+
+  # Cross-domain harness capability (Model clients: rerank precision ranking)
+  - { id: capabilities/model-clients, domain: model-clients, kind: capability }
 
   # Extension
   - { id: extension/plugin-ecosystem, domain: extension }

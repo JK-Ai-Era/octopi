@@ -40,7 +40,7 @@ export interface KnowledgeServeOptions {
   tokens: KnowledgeServiceToken[];
   autoRegisterPrincipals?: boolean;
   documentConfig?: import('../capabilities/document/factory.js').DocumentCapabilityConfig | null;
-  /** 测试 stub（闭包无法进 Worker）；生产用 embeddingModels */
+  /** 测试 stub（闭包无法进 Worker）；生产用 models */
   testEmbeddingStub?: boolean;
   embed?: KnowledgeBootEmbed | null;
   /** Ingest 调参（knowledge.load / index.queue / index.files） */
@@ -52,10 +52,7 @@ export interface KnowledgeServeOptions {
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
   /** 跨租户共享闸（B-5）：允许创建 visibility='public' 项目 */
   allowPublic?: boolean;
-  embeddingModels?: {
-    providers?: Record<string, unknown>;
-    embedding?: unknown;
-  } | null;
+  models?: import('./boot-config.js').KnowledgeBootModels | null;
 }
 
 export interface KnowledgeServeHandle {
@@ -82,7 +79,7 @@ async function startQueryWorker(opts: {
   dbPath: string;
   role: QueryWorkerRole;
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
-  embeddingModels?: KnowledgeServeOptions['embeddingModels'];
+  models?: KnowledgeServeOptions['models'];
   /** 向量化开关（embed.enabled=false 时检索侧不建 embedding provider，不外发 query embed） */
   embed?: KnowledgeBootEmbed | null;
   retriever?: KnowledgeBootRetriever | null;
@@ -92,7 +89,7 @@ async function startQueryWorker(opts: {
     dbPath: opts.dbPath,
     mode: 'worker',
     role: opts.role,
-    embeddingModels: opts.embeddingModels ?? null,
+    models: opts.models ?? null,
     embed: opts.embed ?? null,
     retriever: opts.retriever ?? null,
     sqliteVec: opts.sqliteVec,
@@ -119,7 +116,7 @@ export async function startKnowledgeService(
       autoRegisterPrincipals: opts.autoRegisterPrincipals ?? true,
       documentConfig: opts.documentConfig ?? null,
       sqliteVec: opts.sqliteVec,
-      embeddingModels: opts.embeddingModels ?? null,
+      models: opts.models ?? null,
       embed: opts.embed ?? null,
       ingest: opts.ingest ?? null,
       retriever: opts.retriever ?? null,
@@ -166,7 +163,7 @@ export async function startKnowledgeService(
           dbPath: opts.dbPath,
           role: 'meta',
           sqliteVec: opts.sqliteVec,
-          embeddingModels: opts.embeddingModels,
+          models: opts.models,
           embed: opts.embed,
           retriever: opts.retriever,
         }),
@@ -174,7 +171,7 @@ export async function startKnowledgeService(
           dbPath: opts.dbPath,
           role: 'search',
           sqliteVec: opts.sqliteVec,
-          embeddingModels: opts.embeddingModels,
+          models: opts.models,
           embed: opts.embed,
           retriever: opts.retriever,
         }),

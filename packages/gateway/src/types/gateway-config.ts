@@ -149,6 +149,8 @@ export interface GatewayConfig {
   browser?: import('@octopi-agent/engine/config.js').HarnessConfig['browser'];
   /** models.embedding — 向量检索配置（memory 等共用） */
   embedding?: import('@octopi-agent/engine/config.js').EmbeddingModelConfig;
+  /** models.rerank — 重排配置（knowledge/memory 共用） */
+  rerank?: import('@octopi-agent/engine/config.js').RerankModelConfig;
   /** models.providers — 供 embedding 继承 baseUrl/apiKey */
   modelProviders?: Record<string, import('@octopi-agent/engine/config.js').ModelProviderConfig>;
   /** models.level — 模型分级名（WebUI 模型目录） */

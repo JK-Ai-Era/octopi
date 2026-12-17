@@ -24,10 +24,7 @@ interface QueryBoot {
   dbPath: string;
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
   role?: QueryWorkerRole;
-  embeddingModels?: {
-    providers?: Record<string, unknown>;
-    embedding?: unknown;
-  } | null;
+  models?: import('./boot-config.js').KnowledgeBootModels | null;
   /** 检索调参（knowledge.keywordWeight / autoInject / hint / index.hybridKeyword） */
   retriever?: KnowledgeBootRetriever | null;
   /** 向量化开关（embed.enabled=false 时不建 embedding provider，不外发 query embed） */
@@ -146,15 +143,23 @@ async function main(): Promise<void> {
 
   let embeddingProvider: unknown = null;
   // embed.enabled=false：纯关键词索引——检索侧不建 provider，query 不外发 embed（与写侧 resolveEmbedding 同判）
-  if (boot.embeddingModels && boot.embed?.enabled !== false) {
+  if (boot.models && boot.embed?.enabled !== false) {
     const { resolveEmbeddingRuntime } = await import(
       '../memory/sqlite/embedding-from-models.js'
     );
     const runtime = resolveEmbeddingRuntime(
-      boot.embeddingModels as Parameters<typeof resolveEmbeddingRuntime>[0],
+      boot.models as Parameters<typeof resolveEmbeddingRuntime>[0],
     );
     embeddingProvider = runtime?.provider ?? null;
   }
+
+  // 精排可选：配置损坏经 tryCreate 显式告警降级，检索退融合排序（与 engine-thread 同判）
+  const { tryCreateRerankProviderFromModels } = await import(
+    '../capabilities/model-clients/rerank-from-models.js'
+  );
+  const rerankProvider = tryCreateRerankProviderFromModels(
+    boot.models as Parameters<typeof tryCreateRerankProviderFromModels>[0],
+  );
 
   const sources = new KnowledgeSourceStore(db);
   const index = new KnowledgeIndexStore(db, { embeddingProvider: embeddingProvider as never });
@@ -162,6 +167,7 @@ async function main(): Promise<void> {
     sourceStore: sources,
     indexStore: index,
     embeddingProvider: embeddingProvider as never,
+    rerankProvider,
     ...(boot.retriever ?? {}),
   });
   const svc = new LocalKnowledgeQueryService({

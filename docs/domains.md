@@ -13,7 +13,7 @@
 |----|------|------|--------|
 | **Product Domain** | Bounded context: one language per domain, independently replaceable | **10** | External intro, this doc |
 | **Module** | Implementation unit `packages/engine/src/harness/<dir>/` | 20–30, may change | `domains.yaml`, CI |
-| **Capability / Foundation** | Cross-cutting shared capabilities, layer vocabulary | 7 (capabilities 3 + foundations 4) | Catalog `kind`, **not counted as domains** |
+| **Capability / Foundation** | Cross-cutting shared capabilities, layer vocabulary | 8 (capabilities 4 + foundations 4) | Catalog `kind`, **not counted as domains** |
 
 **Domain ≠ directory.** Creating a directory does not make a domain; facades, vocabularies, and cross-cuts do not count.
 
@@ -190,6 +190,7 @@ Eight layers × Scope cross product (I4). Compact **algorithm** lives in capabil
 | Capability | observability | `observer` `diagnostics` | Debug/metrics/issues; compliance Audit lives in Session |
 | Capability | summary-compact | `context/capabilities` | Shared summary/compression algorithms (Context assembly only) |
 | Capability | document-extract | `capabilities/document` | Cross-domain Document extract Port (session/knowledge/tools; `documents.*`) |
+| Capability | model-clients | `capabilities/model-clients` | Non-chat model client Ports (knowledge/memory shared; rerank now, systemone/embedding later; `models.rerank`/`models.decision`) |
 | Foundation | events | `events` | Event vocabulary |
 | Foundation | types | `types` | Layer-shared types |
 | Foundation | harness-entry | `index.ts` | Layer-wide exports |
@@ -231,3 +232,4 @@ Eight layers × Scope cross product (I4). Compact **algorithm** lives in capabil
 | 2026-09-26 | Initial version: 10 product domains (Memory/Knowledge separate; Collaboration independent and counted); catalog `domains.yaml` |
 | 2026-10-12 | Catalog registered `session/attachments` `activation/sources` `context/constitution` `memory/sqlite`; document-extract counted as cross-cut capability (capabilities 3 + foundations 3); tool-effect folded into execution-environment; removed stale orphan notes; directory catalog CI landed (`tests/architecture/domains-catalog.test.ts`) |
 | 2026-12-14 | Catalog registered `activation/notifications` (notification endpoint registry + pairing authorization, email-integration P1; see `arch/notification-endpoints.md`) |
+| 2026-12-18 | Catalog registered `capabilities/model-clients` (rerank precision-ranking Port, `models.rerank`; see `arch/decision-embedding-rerank.md`); model-clients counted as cross-cut capability (capabilities 4) |

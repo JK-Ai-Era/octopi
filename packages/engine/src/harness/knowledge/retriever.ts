@@ -2,6 +2,7 @@
  * KnowledgeRetriever — hybrid 检索 + auto-ground 降级（P3）
  */
 
+import type { RerankProvider } from '../capabilities/model-clients/rerank.js';
 import type { EmbeddingProvider } from '../memory/sqlite/embedding.js';
 import {
   hasEnoughQuerySignal,
@@ -42,6 +43,8 @@ export interface HybridSearchResult {
   sourceIds: import('./types.js').KnowledgeSourceId[];
   /** 向量后端（百万级应为 sqlite-vec） */
   vectorBackend?: 'sqlite-vec' | 'js-bucket' | 'disabled';
+  /** 精排生效标记：true = 首序由 rerank 决定（尾部未覆盖候选按融合序补尾；score 仍是融合分）；false/缺省 = 融合排序 */
+  usedRerank?: boolean;
 }
 
 export interface AutoGroundDecision {
@@ -65,6 +68,8 @@ export interface KnowledgeRetrieverOptions {
   sourceStore: KnowledgeSourceStore;
   indexStore: KnowledgeIndexStore;
   embeddingProvider?: EmbeddingProvider | null;
+  /** 精排（可选）：融合候选后重排；未配置 = 融合排序 */
+  rerankProvider?: RerankProvider | null;
   /** hybrid 权重：keyword 相对（默认 0.45） */
   keywordWeight?: number;
   /** auto-inject 最低分（默认 0.72；绝对相关度空间） */
@@ -90,6 +95,7 @@ export class KnowledgeRetriever {
   private readonly sources: KnowledgeSourceStore;
   private readonly index: KnowledgeIndexStore;
   private readonly embedding: EmbeddingProvider | null;
+  private readonly rerank: RerankProvider | null;
   private readonly keywordWeight: number;
   private readonly injectMinScore: number;
   private readonly hintMinScore: number;
@@ -102,6 +108,7 @@ export class KnowledgeRetriever {
     this.sources = options.sourceStore;
     this.index = options.indexStore;
     this.embedding = options.embeddingProvider ?? null;
+    this.rerank = options.rerankProvider ?? null;
     this.keywordWeight = options.keywordWeight ?? 0.45;
     this.injectMinScore = options.injectMinScore ?? 0.72;
     this.hintMinScore = options.hintMinScore ?? 0.5;
@@ -205,15 +212,53 @@ export class KnowledgeRetriever {
       vectorWeight: vecW,
     });
 
+    // 精排（可选）：只改顺序不改分——score 仍是融合分（autoGround 分档地板不动）；
+    // rerank 分数批内语义不一（logit / [0,1]）不并入 score。首序由 rerank 决定，
+    // 协议子集/尾部未覆盖候选按融合序补尾（usedRerank=true 语义即「首序由精排决定」）。
+    let hits = fused;
+    let usedRerank = false;
+    if (this.rerank && fused.length > 1) {
+      let ranked: { index: number; score: number }[] | null = null;
+      try {
+        // topN 省略 = provider 配置默认生效（服务端取 top N，其余由下方补尾）
+        ranked = await this.rerank.rerank(query, fused.map((h) => h.text));
+      } catch (err) {
+        // 吞的仅是「重排服务调用失败」：精排是可选增强，检索不因它失败。
+        // 降级显式可见（warn + usedRerank=false）；本地排序逻辑在 try 之外，编程错照常抛。
+        console.warn(
+          '[knowledge] rerank degraded to fused order:',
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      if (ranked && ranked.length > 0) {
+        const seen = new Set<number>();
+        const ordered: typeof fused = [];
+        for (const r of ranked) {
+          if (!Number.isInteger(r.index) || r.index < 0 || r.index >= fused.length || seen.has(r.index)) {
+            continue;
+          }
+          seen.add(r.index);
+          ordered.push(fused[r.index]!);
+        }
+        // 协议子集/重复/非法条目：剩余候选按融合序补尾，保证不丢 hit
+        for (let i = 0; i < fused.length; i++) {
+          if (!seen.has(i)) ordered.push(fused[i]!);
+        }
+        hits = ordered;
+        usedRerank = true;
+      }
+    }
+
     const coverage = this.coverageFor(sourceIds);
     return {
-      hits: fused.slice(0, limit),
+      hits: hits.slice(0, limit),
       usedVector,
       keywordHits: keywordHits.length,
       vectorHits: vectorHits.length,
       coverage,
       sourceIds,
       vectorBackend,
+      usedRerank,
     };
   }
 

@@ -88,6 +88,15 @@ describe('buildKnowledgeServiceBootFile (hop lock)', () => {
     });
     expect(boot.retriever).toEqual({ keywordWeight: 0.6 });
     expect(boot.autoDescribe).toBe(false);
+    // models 子集（providers/embedding/rerank）原样过 hop（假接线回归锁：配了必须到 Worker）
+    const models = {
+      providers: { llamacpp: { baseUrl: 'http://127.0.0.1:18380' } },
+      embedding: { provider: 'llamacpp', model: 'bge-m3', dimensions: 1024 },
+      rerank: { provider: 'llamacpp', model: 'bge-reranker' },
+    };
+    expect(
+      buildKnowledgeServiceBootFile({ dbPath: '/tmp/kn.db', tokens: [], models }).models,
+    ).toEqual(models);
     // sqlite-vec 选项原样过 hop（历史 bug 形态：逐跳改写/丢失派生参数）
     expect(
       buildKnowledgeServiceBootFile({ dbPath: '/tmp/kn.db', tokens: [], sqliteVec: { require: true } })

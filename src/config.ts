@@ -347,6 +347,7 @@ export function toGatewayConfig(config: NormalizedHarnessConfig): GatewayConfig 
     modelCallFallbackDegradeTtlMs: config.modelCall?.fallbackDegradeTtlMs,
     modelCallFallbackChatAttemptMs: config.modelCall?.fallbackChatAttemptMs,
     embedding: config.models?.embedding,
+    rerank: config.models?.rerank,
     modelProviders: config.models?.providers,
     levels: config.levelMap ?? (config.models as ModelsConfig | undefined)?.level,
     hitlWebhook: gatewayOverride?.hitlWebhook,

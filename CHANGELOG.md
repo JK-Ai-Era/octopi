@@ -6,6 +6,41 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.156.0 (2026-12-18)
+
+### feat(models): rerank provider + models.rerank config (knowledge hybrid precision ranking)
+
+- **models.rerank**（新配置节点，鉴权语义镜像 models.embedding）：协议方言
+  `cohere|voyage|tei|http` + `provider` 引用继承 baseUrl/apiKey（显式 `apiKey:""` = 无鉴权）
+  + `request` 全字段映射（queryField/documentsField/topNField/modelField/resultsPath/indexField/
+  scoreField/extraBody）+ `topN`/`timeoutMs`。Zod 与 `octopi.schema.json` 同步；suite→gateway
+  顶层映射扩为四路（providers/level/embedding/rerank，映射守卫测试同步锁）。
+- **HttpRerankProvider**（新 capability 模块 `harness/capabilities/model-clients/`）：业界三方言
+  预设——cohere（llama.cpp/vLLM/Jina/Cohere：`documents`+`top_n`→`results`）、voyage
+  （`top_k`→`data` 信封）、tei（`texts`，裸数组 `[{index,score}]`，不发 model/topN）——加 `http`
+  全映射兜底；每预设发干净请求（不双写字段，防严格校验 server 拒绝），响应归一 `{index, score}`
+  降序。**分数契约**：score 仅单次调用批内可比（llama.cpp bge-reranker 为原始 logit，可为负），
+  只可排序、不可作阈值/跨批比较，客户端不伪造归一化。启用但缺 baseUrl **fail-loud**（无规范
+  缺省主机；静默降级会造就「配了不生效」假接线）。
+- **KnowledgeRetriever 精排**：融合候选后重排，**只改顺序不改融合分**（autoGround 分档地板不动）；
+  `HybridSearchResult.usedRerank` 显式标记；重排调用失败降级回融合序（usedRerank=false），检索
+  不因精排故障失败；协议子集/非法下标按融合序补尾不丢 hit；单候选池不发起无意义调用。
+- 测试：`rerank-provider.test.ts`（方言请求形状/信封归一/logit 契约/fail-loud/鉴权继承 10 例）、
+  `knowledge-retriever-rerank.test.ts`（重排生效/分数不动/失败降级/补尾/单候选 5 例）。
+
+### refactor(knowledge): consolidate boot models threading (embeddingModels → models)
+
+- knowledge boot 链逐层内联复制的 `embeddingModels` 结构类型（11 处 `{providers?, embedding?}`）
+  收编为单一真相源 `KnowledgeBootModels`（`boot-config.ts`；providers/embedding/rerank），字段
+  改名 `models`（内部 API；gateway KnowledgeStartOpts/测试同步）。rerank 配置随同一通道进
+  Worker，Worker 内重建 provider（与 embedding 同判）。
+- 假接线回归锁：`buildKnowledgeServiceBootFile` hop 锁测试补 models（含 rerank）过桥断言；
+  rerank 创建期配置错只吞该错并显式 warn（服务不崩，检索退融合排序）。
+- 后续（按 arch/decision-embedding-rerank.md）：memory hybrid 精排接入、models.decision
+  （System One 决策客户端）P2。
+
+---
+
 ## v0.155.4 (2026-12-17)
 
 ### feat(webui): sidebar agent cards show each agent's running-session count

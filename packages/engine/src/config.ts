@@ -912,6 +912,66 @@ export interface EmbeddingModelConfig {
   sqliteVecExtensionPath?: string;
 }
 
+/** Rerank API 协议方言 */
+export type RerankApiType = 'cohere' | 'voyage' | 'tei' | 'http';
+
+/** Rerank HTTP 请求/响应字段映射（type=http 或覆盖预设默认） */
+export interface RerankHttpMappingConfig {
+  /** 请求体查询字段（各预设缺省 `query`） */
+  queryField?: string;
+  /** 请求体文档列表字段（cohere/voyage=`documents`，tei=`texts`） */
+  documentsField?: string;
+  /** 请求体返回条数字段（cohere=`top_n`，voyage=`top_k`）；空字符串 = 不发送（tei 缺省） */
+  topNField?: string;
+  /** 请求体模型字段；空字符串 = 不发送（tei 缺省不发送） */
+  modelField?: string;
+  /** 响应结果数组路径：`results` / `data`；空字符串 = 根即数组（tei） */
+  resultsPath?: string;
+  /** 结果条目下标字段，默认 `index` */
+  indexField?: string;
+  /** 结果条目分数字段：`relevance_score` / `score` */
+  scoreField?: string;
+  /** 附加到请求体的静态字段 */
+  extraBody?: Record<string, unknown>;
+}
+
+/**
+ * Rerank 模型配置（models.rerank）
+ *
+ * 放在 models 节点下：knowledge / memory 等可共用同一重排服务。
+ * 未配置（或 enabled=false）时检索维持现有向量/关键词排序。
+ *
+ * 鉴权语义与 {@link EmbeddingModelConfig} 一致：
+ * - `apiKey` 为 `""`：强制无鉴权（即使 provider 有 key）
+ * - `apiKey` 未写出且配置了 `provider`：继承该 provider 的 apiKey
+ * - 两者都没有：无鉴权
+ */
+export interface RerankModelConfig {
+  /** 显式关闭（缺省视为开启；仅当节点存在时才启用重排） */
+  enabled?: boolean;
+  /** 协议方言；缺省 cohere（llama.cpp/vLLM/Jina/Cohere 共用） */
+  type?: RerankApiType;
+  /** 引用 models.providers 的 key，继承 baseUrl；apiKey 仅在未写出时继承 */
+  provider?: string;
+  /** 模型名（如 bge-reranker / rerank-v3.5） */
+  model: string;
+  baseUrl?: string;
+  /** API Key；"" 或省略 = 不发送鉴权（适合内网/无鉴权远程） */
+  apiKey?: string;
+  apiKeyHeader?: string;
+  apiKeyPrefix?: string;
+  /** 请求 path；缺省 cohere/voyage=/v1/rerank，tei=/rerank */
+  path?: string;
+  /** 额外请求头 */
+  headers?: Record<string, string>;
+  /** 通用 HTTP 字段映射（覆盖预设默认） */
+  request?: RerankHttpMappingConfig;
+  /** 精排返回条数上限（服务端取 top N，其余候选由调用方按融合序补尾）；调用方可覆盖 */
+  topN?: number;
+  /** 请求超时 ms */
+  timeoutMs?: number;
+}
+
 /** 新格式的 models 配置 */
 export interface ModelsConfig {
   /** Provider 映射（key = provider 名称） */
@@ -920,6 +980,8 @@ export interface ModelsConfig {
   level?: LevelMap;
   /** Embedding 模型配置（可选；多处可复用） */
   embedding?: EmbeddingModelConfig;
+  /** Rerank 模型配置（可选；knowledge/memory 共用） */
+  rerank?: RerankModelConfig;
 }
 
 

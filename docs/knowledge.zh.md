@@ -179,8 +179,30 @@ Freshness
 | **任意规模生产** | **sqlite-vec 必开** | KNN；`stats.sqliteVec=1` |
 
 - **hybrid 默认**：FTS/关键词先收候选 → 向量 rerank；纯向量全库检索不作默认路径。
+- **可选 cross-encoder 精排**（`models.rerank`）：配置后，融合候选在截断前经重排模型精排；未配置或重排失败时维持融合序（显式降级——检索不因精排故障而失败）。重排分数**仅批内可比**（部分 provider 返回原始 logit）：只可用于排序，不可当阈值。
 - **健康检查**：`GET …/knowledge/stats` 含 `sqliteVec`（0/1）、`embeddings` 数量。
 - **真 ANN（HNSW）**：可选后端（`VectorIndex` 抽象）；百万级无扩展时再引入，勿在 JS 全扫上硬扛。
+
+Provider 配置（`octopi.json` 的 `models` 段；每类一个共享槽位，knowledge/memory 共用）。llama.cpp 单端口多模型示例（bge-m3 + bge-reranker）：
+
+```jsonc
+{
+  "models": {
+    "embedding": { "type": "openai", "baseUrl": "http://127.0.0.1:18380/v1",
+                   "model": "bge-m3", "dimensions": 1024, "apiKey": "${LLAMACPP_API_KEY}" },
+    "rerank":    { "type": "cohere", "baseUrl": "http://127.0.0.1:18380",
+                   "model": "bge-reranker", "path": "/v1/rerank", "apiKey": "${LLAMACPP_API_KEY}" }
+  }
+}
+```
+
+Ollama 向量端点（旧单条 / 新批量）：
+
+```jsonc
+"embedding": { "type": "ollama", "model": "bge-m3" }                              // /api/embeddings（单条）
+"embedding": { "type": "http", "baseUrl": "http://localhost:11434", "path": "/api/embed",
+               "model": "bge-m3", "request": { "inputField": "input", "embeddingsPath": "embeddings" } }  // 批量
+```
 
 ---
 

@@ -94,17 +94,14 @@ export class WorkerQueryService implements KnowledgeQueryService {
   /**
    * 启动 Query Worker。
    *
-   * @param opts - dbPath / embeddingModels（provider 闭包不跨线程，Worker 内重建）
+   * @param opts - dbPath / models（provider 闭包不跨线程，Worker 内重建）
    */
   static async start(opts: {
     dbPath: string;
     sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
     queryTimeoutMs?: number;
     role?: QueryWorkerRole;
-    embeddingModels?: {
-      providers?: Record<string, unknown>;
-      embedding?: unknown;
-    } | null;
+    models?: import('./boot-config.js').KnowledgeBootModels | null;
     /** 向量化开关（embed.enabled=false 时不建 embedding provider） */
     embed?: KnowledgeBootEmbed | null;
     /** 检索调参（透传进 Worker 的 KnowledgeRetriever） */
@@ -114,7 +111,7 @@ export class WorkerQueryService implements KnowledgeQueryService {
       workerData: {
         dbPath: opts.dbPath,
         sqliteVec: opts.sqliteVec,
-        embeddingModels: opts.embeddingModels ?? null,
+        models: opts.models ?? null,
         role: opts.role ?? 'all',
         embed: opts.embed ?? null,
         retriever: opts.retriever ?? null,

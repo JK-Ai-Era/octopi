@@ -94,10 +94,54 @@ const EmbeddingModelConfigSchema = z.object({
   sqliteVecExtensionPath: z.string().min(1).optional(),
 });
 
+const RerankHttpMappingSchema = z.object({
+  queryField: z.string().min(1).optional(),
+  documentsField: z.string().min(1).optional(),
+  /** 空字符串 = 不发送（tei 缺省） */
+  topNField: z.string().optional(),
+  /** 空字符串 = 不发送（tei 缺省） */
+  modelField: z.string().optional(),
+  /** 响应结果数组路径：`results` / `data`；空字符串 = 根即数组（tei） */
+  resultsPath: z.string().optional(),
+  indexField: z.string().min(1).optional(),
+  scoreField: z.string().min(1).optional(),
+  extraBody: z.record(z.string(), z.unknown()).optional(),
+});
+
+/**
+ * Rerank 模型配置（models.rerank）
+ *
+ * 放在 models 节点下：knowledge / memory 等可共用同一重排服务。
+ * 未配置（或 enabled=false）时检索维持现有向量/关键词排序。
+ */
+const RerankModelConfigSchema = z.object({
+  /** 显式关闭（缺省视为开启；仅当节点存在时才启用重排） */
+  enabled: z.boolean().optional(),
+  /** 协议方言；缺省 cohere（llama.cpp/vLLM/Jina/Cohere 共用） */
+  type: z.enum(['cohere', 'voyage', 'tei', 'http']).optional(),
+  /** 引用 models.providers 中的 key，继承 baseUrl；apiKey 仅在未写出时继承 */
+  provider: z.string().min(1).optional(),
+  /** 模型名（如 bge-reranker / rerank-v3.5） */
+  model: z.string().min(1),
+  baseUrl: z.string().min(1).optional(),
+  /** API Key；显式 "" = 强制无鉴权；未写出且配了 provider 时继承 provider 的 apiKey；否则不发鉴权头 */
+  apiKey: z.string().optional(),
+  apiKeyHeader: z.string().optional(),
+  apiKeyPrefix: z.string().optional(),
+  /** 请求 path；缺省 cohere/voyage=/v1/rerank，tei=/rerank */
+  path: z.string().min(1).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  request: RerankHttpMappingSchema.optional(),
+  /** 精排返回条数上限（服务端取 top N，其余候选由调用方按融合序补尾）；调用方可覆盖 */
+  topN: z.number().int().positive().optional(),
+  timeoutMs: z.number().int().positive().optional(),
+});
+
 export const ModelsConfigSchema = z.object({
   providers: z.record(z.string(), ModelProviderConfigSchema),
   level: z.record(z.string(), LevelConfigSchema).optional(),
   embedding: EmbeddingModelConfigSchema.optional(),
+  rerank: RerankModelConfigSchema.optional(),
 });
 
 export const ModelDefinitionSchema = z.object({
@@ -119,5 +163,6 @@ export const DefaultsSchema = z.object({
 });
 
 export const EmbeddingModelConfigSchemaExport = EmbeddingModelConfigSchema;
+export const RerankModelConfigSchemaExport = RerankModelConfigSchema;
 export const ModelProviderConfigSchemaExport = ModelProviderConfigSchema;
 export const ModelCapabilitySchemaExport = ModelCapabilitySchema;

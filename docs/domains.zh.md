@@ -13,7 +13,7 @@
 |----|------|------|--------|
 | **产品域 Domain** | 限界上下文：一域一语言、可独立替换 | **10** | 对外介绍、本文 |
 | **模块 Module** | `packages/engine/src/harness/<dir>/` 实现单元 | 20–30，会增减 | `domains.yaml`、CI |
-| **能力 / 基建** | 横切公用能力、层词表 | 7（能力 3 + 基建 4） | 清单 `kind`，**不计入域数** |
+| **能力 / 基建** | 横切公用能力、层词表 | 8（能力 4 + 基建 4） | 清单 `kind`，**不计入域数** |
 
 **域 ≠ 目录。** 新建目录不自动成域；门面、词表、横切不算域。
 
@@ -190,6 +190,7 @@
 | Capability | observability | `observer` `diagnostics` | 调试/指标/Issue；合规 Audit 在 Session |
 | Capability | summary-compact | `context/capabilities` | 摘要/压缩公用算法（Context 组装专用） |
 | Capability | document-extract | `capabilities/document` | 跨域 Document 抽取 Port（session/knowledge/tools；`documents.*`） |
+| Capability | model-clients | `capabilities/model-clients` | 非对话模型客户端 Port（knowledge/memory 共用；现含 rerank 精排，systemone/embedding 后续并入；`models.rerank`/`models.decision`） |
 | Foundation | events | `events` | 事件词表 |
 | Foundation | types | `types` | 层共享类型 |
 | Foundation | harness-entry | `index.ts` | 层统一导出 |
@@ -231,3 +232,4 @@
 | 2026-09-26 | 初版：10 产品域（Memory/Knowledge 分立；Collaboration 独立且计入）；清单 `domains.yaml` |
 | 2026-10-12 | 清单补登 `session/attachments` `activation/sources` `context/constitution` `memory/sqlite`；document-extract 计入横切能力（能力 3 + 基建 3）；tool-effect 并入 execution-environment 落账；移除过期孤儿注记；目录清单 CI 校验落地（`tests/architecture/domains-catalog.test.ts`） |
 | 2026-12-14 | 清单补登 `activation/notifications`（通知端点注册表 + 配对码授权，邮件内置化 P1；见 `arch/notification-endpoints.md`） |
+| 2026-12-18 | 清单补登 `capabilities/model-clients`（rerank 精排 Port，`models.rerank`；见 `arch/decision-embedding-rerank.md`）；model-clients 计入横切能力（能力 4） |

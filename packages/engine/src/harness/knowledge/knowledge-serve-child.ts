@@ -30,10 +30,7 @@ interface BootFile {
   /** 跨租户共享闸（B-5）：允许创建 visibility='public' 项目 */
   allowPublic?: boolean;
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
-  embeddingModels?: {
-    providers?: Record<string, unknown>;
-    embedding?: Record<string, unknown>;
-  } | null;
+  models?: import('./boot-config.js').KnowledgeBootModels | null;
 }
 
 function sendToParent(msg: Record<string, unknown>): void {
@@ -72,7 +69,7 @@ async function main(): Promise<void> {
     tokens: boot.tokens,
     autoRegisterPrincipals: true,
     documentConfig: boot.documentConfig ?? null,
-    embeddingModels: boot.embeddingModels ?? null,
+    models: boot.models ?? null,
     embed: boot.embed ?? null,
     ingest: boot.ingest ?? null,
     retriever: boot.retriever ?? null,

@@ -32,6 +32,7 @@ export async function createLocalKnowledgeStack(opts: {
   tokens: KnowledgeServiceToken[];
   autoRegisterPrincipals?: boolean;
   embeddingProvider?: import('../memory/sqlite/embedding.js').EmbeddingProvider | null;
+  rerankProvider?: import('../capabilities/model-clients/rerank.js').RerankProvider | null;
   testEmbeddingStub?: boolean;
 }): Promise<LocalKnowledgeStack> {
   const db = await KnowledgeDatabase.create({ dbPath: opts.dbPath ?? ':memory:' });
@@ -58,6 +59,7 @@ export async function createLocalKnowledgeStack(opts: {
     sourceStore: sources,
     indexStore: index,
     embeddingProvider: embeddingProvider as never,
+    rerankProvider: opts.rerankProvider ?? null,
   });
   const query = new LocalKnowledgeQueryService({
     db,

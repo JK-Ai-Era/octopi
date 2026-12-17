@@ -37,10 +37,7 @@ export interface KnowledgeServiceProcessOptions {
   /** 跨租户共享闸（B-5）：允许创建 visibility='public' 项目；缺省 false（fail-closed） */
   allowPublic?: boolean;
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
-  embeddingModels?: {
-    providers?: Record<string, unknown>;
-    embedding?: unknown;
-  } | null;
+  models?: import('./boot-config.js').KnowledgeBootModels | null;
   startTimeoutMs?: number;
 }
 
@@ -59,7 +56,7 @@ export interface KnowledgeServiceProcessHandle {
 /**
  * 组装 boot 文件内容 — Gateway 调参面 → Service 子进程的唯一交接面（纯函数，可单测锁 hop）。
  *
- * @param opts - 进程启动选项（与 startKnowledgeService 同构 + embeddingModels）
+ * @param opts - 进程启动选项（与 startKnowledgeService 同构 + models）
  * @returns boot JSON 对象（与 knowledge-serve-child 的 BootFile 同构）
  */
 export function buildKnowledgeServiceBootFile(
@@ -77,14 +74,14 @@ export function buildKnowledgeServiceBootFile(
     autoDescribe: opts.autoDescribe,
     allowPublic: opts.allowPublic,
     sqliteVec: opts.sqliteVec,
-    embeddingModels: opts.embeddingModels ?? null,
+    models: opts.models ?? null,
   };
 }
 
 /**
  * 在独立子进程启动 Knowledge HTTP Service。
  *
- * @param opts - 与 startKnowledgeService 同构 + embeddingModels（子进程内重建 provider）
+ * @param opts - 与 startKnowledgeService 同构 + models（子进程内重建 provider）
  * @returns child + 端口 + stop
  */
 export async function startKnowledgeServiceProcess(

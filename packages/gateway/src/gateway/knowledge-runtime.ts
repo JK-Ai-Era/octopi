@@ -55,11 +55,8 @@ export interface KnowledgeStartOpts {
   gatewayId?: string;
   tenantId?: string;
   documentConfig?: import('@octopi-agent/engine/harness/capabilities/document/factory.js').DocumentCapabilityConfig | null;
-  /** models.providers + models.embedding（子进程 resolveEmbeddingRuntime） */
-  embeddingModels?: {
-    providers?: Record<string, unknown>;
-    embedding?: unknown;
-  } | null;
+  /** models.providers + models.embedding/rerank（子进程内重建 provider；KnowledgeBootModels） */
+  models?: import('@octopi-agent/engine/harness/knowledge/boot-config.js').KnowledgeBootModels | null;
   embed?: KnowledgeBootEmbed;
   /** Ingest 调参（knowledge.load / index.queue / index.files） */
   ingest?: KnowledgeBootIngest;
@@ -116,7 +113,7 @@ export class GatewayKnowledgeRuntime {
    * @param opts.gatewayId - 本 Gateway 身份（token 一致）
    * @param opts.dataDir - manageLocal 时的 OCTOPI_HOME/knowledge
    * @param opts.documentConfig - documents.*（与 Gateway 抽取同源）
-   * @param opts.embeddingModels - models.*（子进程内重建 EmbeddingProvider）
+   * @param opts.models - models.*（子进程内重建 EmbeddingProvider）
    * @param opts.embed - embed 批/限速/密钥策略（仅 manageLocal；远程 Service 由其自身部署配置）
    * @param opts.ingest - Ingest 调参（knowledge.load / index.queue / index.files；仅 manageLocal）
    * @param opts.retriever - 检索调参（knowledge.keywordWeight / autoInject / hint；仅 manageLocal）
@@ -234,7 +231,7 @@ export class GatewayKnowledgeRuntime {
         ingest: boot.opts.ingest ?? undefined,
         retriever: boot.opts.retriever ?? undefined,
         autoDescribe: boot.opts.autoDescribe,
-        embeddingModels: boot.opts.embeddingModels ?? null,
+        models: boot.opts.models ?? null,
         // connectTimeoutMs = 连接建立等待（fork→ready 握手）；远程模式无独立连接阶段，请求由 timeoutMs 约束
         ...(boot.cfg?.connectTimeoutMs != null ? { startTimeoutMs: boot.cfg.connectTimeoutMs } : {}),
         sqliteVec: boot.opts.sqliteVec,

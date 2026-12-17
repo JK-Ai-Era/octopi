@@ -32,10 +32,7 @@ interface EngineBoot {
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
   /** 文件库生产：纯读在主线程 Meta/Search Worker */
   skipQueryWorker?: boolean;
-  embeddingModels?: {
-    providers?: Record<string, unknown>;
-    embedding?: unknown;
-  } | null;
+  models?: import('./boot-config.js').KnowledgeBootModels | null;
   embed?: KnowledgeBootEmbed | null;
   /** Ingest 调参（knowledge.load / index.queue / index.files） */
   ingest?: KnowledgeBootIngest | null;
@@ -163,12 +160,12 @@ function stubEmbeddingProvider() {
 
 async function resolveEmbedding(boot: EngineBoot): Promise<unknown> {
   if (boot.testEmbeddingStub) return stubEmbeddingProvider();
-  if (boot.embeddingModels && boot.embed?.enabled !== false) {
+  if (boot.models && boot.embed?.enabled !== false) {
     const { resolveEmbeddingRuntime } = await import(
       '../memory/sqlite/embedding-from-models.js'
     );
     const runtime = resolveEmbeddingRuntime(
-      boot.embeddingModels as Parameters<typeof resolveEmbeddingRuntime>[0],
+      boot.models as Parameters<typeof resolveEmbeddingRuntime>[0],
     );
     return runtime?.provider ?? null;
   }
@@ -181,6 +178,14 @@ async function main(): Promise<void> {
   if (!port) throw new Error('knowledge engine thread requires parentPort');
 
   const embeddingProvider = await resolveEmbedding(boot);
+  // 精排可选：配置损坏不拖垮知识服务——创建期配置错经 tryCreate 显式告警降级（检索退融合排序）；
+  // 运行期重排故障在 KnowledgeRetriever 内按批降级（usedRerank=false + warn）
+  const { tryCreateRerankProviderFromModels } = await import(
+    '../capabilities/model-clients/rerank-from-models.js'
+  );
+  const rerankProvider = tryCreateRerankProviderFromModels(
+    boot.models as Parameters<typeof tryCreateRerankProviderFromModels>[0],
+  );
   const memoryMode = boot.dbPath === ':memory:';
 
   let write: KnowledgeWriteService;
@@ -209,6 +214,7 @@ async function main(): Promise<void> {
       sourceStore: sources,
       indexStore: index,
       embeddingProvider: embeddingProvider as never,
+      rerankProvider,
       ...(boot.retriever ?? {}),
     });
     query = new LocalKnowledgeQueryService({
@@ -226,7 +232,7 @@ async function main(): Promise<void> {
       documentConfig: boot.documentConfig ?? null,
       sqliteVec: boot.sqliteVec,
       allowPublic: boot.allowPublic,
-      embeddingModels: boot.testEmbeddingStub ? null : (boot.embeddingModels ?? null),
+      models: boot.testEmbeddingStub ? null : (boot.models ?? null),
       embed: boot.embed ?? null,
       ingest: boot.ingest ?? null,
       autoDescribe: boot.autoDescribe,
@@ -245,6 +251,7 @@ async function main(): Promise<void> {
       sourceStore: sources,
       indexStore: index,
       embeddingProvider: embeddingProvider as never,
+      rerankProvider,
       ...(boot.retriever ?? {}),
     });
     query = new LocalKnowledgeQueryService({

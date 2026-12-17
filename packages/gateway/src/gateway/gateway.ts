@@ -6751,9 +6751,10 @@ export class Gateway {
           '@octopi-agent/engine/harness/memory/sqlite/sqlite-vec.js'
         );
         const paths = resolveKnowledgePaths(getOctopiHome());
-        const embeddingModels = {
+        const models = {
           providers: this.config.modelProviders ?? {},
           embedding: this.config.embedding,
+          rerank: this.config.rerank,
         };
         const embForVec = this.config.embedding as
           | { vectorEngine?: 'auto' | 'js' | 'sqlite-vec'; sqliteVecExtensionPath?: string }
@@ -6766,7 +6767,7 @@ export class Gateway {
           // 读口按 x-octopi-tenant 断言收窄；否则非 default 租户 run 全被 tenant_mismatch 拒
           tenantId: PLATFORM_TENANT_ID,
           documentConfig: this.config.documents ?? null,
-          embeddingModels,
+          models,
           embed: tuning.embed,
           ingest: tuning.ingest,
           retriever: tuning.retriever,

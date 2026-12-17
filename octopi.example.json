@@ -51,6 +51,15 @@
       "dimensions": 1536,
       "maxBatchSize": 20,
       "vectorEngine": "auto"
+    },
+    "rerank": {
+      "enabled": true,
+      "type": "cohere",
+      "baseUrl": "http://127.0.0.1:18380",
+      "model": "bge-reranker",
+      "path": "/v1/rerank",
+      "apiKey": "${LLAMACPP_API_KEY}",
+      "topN": 8
     }
   },
 

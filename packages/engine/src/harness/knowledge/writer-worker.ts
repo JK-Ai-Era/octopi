@@ -21,10 +21,7 @@ interface WriterBoot {
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
   /** 跨租户共享闸（B-5）：允许创建 visibility='public' 项目 */
   allowPublic?: boolean;
-  embeddingModels?: {
-    providers?: Record<string, unknown>;
-    embedding?: unknown;
-  } | null;
+  models?: import('./boot-config.js').KnowledgeBootModels | null;
   embed?: KnowledgeBootEmbed | null;
   /** Ingest 调参（knowledge.load / index.queue / index.files） */
   ingest?: KnowledgeBootIngest | null;
@@ -67,12 +64,12 @@ async function main(): Promise<void> {
   let embeddingProvider: unknown = null;
   if (boot.testEmbeddingStub) {
     embeddingProvider = stubEmbeddingProvider();
-  } else if (boot.embeddingModels && boot.embed?.enabled !== false) {
+  } else if (boot.models && boot.embed?.enabled !== false) {
     const { resolveEmbeddingRuntime } = await import(
       '../memory/sqlite/embedding-from-models.js'
     );
     const runtime = resolveEmbeddingRuntime(
-      boot.embeddingModels as Parameters<typeof resolveEmbeddingRuntime>[0],
+      boot.models as Parameters<typeof resolveEmbeddingRuntime>[0],
     );
     embeddingProvider = runtime?.provider ?? null;
   }

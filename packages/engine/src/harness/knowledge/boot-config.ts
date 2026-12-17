@@ -12,6 +12,16 @@
 import type { KnowledgeRuntimeConfig } from '../../config.js';
 import type { KnowledgeFileLimitsInput } from './file-limits.js';
 
+/**
+ * boot 文件里的 models 配置子集（JSON 可序列化；provider 闭包不跨线程，Worker 内重建）。
+ * 与 octopi.json `models` 同形：providers（baseUrl/apiKey 继承源）+ embedding + rerank。
+ */
+export interface KnowledgeBootModels {
+  providers?: Record<string, unknown>;
+  embedding?: unknown;
+  rerank?: unknown;
+}
+
 /** Phase B 向量化调参（KnowledgeIngestOptions embed 子集 + 启用开关） */
 export interface KnowledgeBootEmbed {
   /** false = 纯关键词索引（不外发 embed）；缺省 true */

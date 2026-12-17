@@ -640,7 +640,7 @@ export class LocalKnowledgeQueryService implements KnowledgeQueryService {
  * - `mode: 'local'`：同连接进程内实现。**`:memory:` 必须用 local**——内存库无法跨连接共享，
  *   Worker 会各自打开空库导致检索为空。
  *
- * @param opts - dbPath / 本地 deps / embeddingModels（Worker 内重建 provider）
+ * @param opts - dbPath / 本地 deps / models（Worker 内重建 provider）
  */
 export type QueryWorkerRole = 'meta' | 'search' | 'all';
 
@@ -648,10 +648,7 @@ export async function createKnowledgeQueryService(opts: {
   dbPath: string;
   mode: 'worker' | 'local';
   local?: LocalQueryDeps;
-  embeddingModels?: {
-    providers?: Record<string, unknown>;
-    embedding?: unknown;
-  } | null;
+  models?: import('./boot-config.js').KnowledgeBootModels | null;
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
   /** Worker 角色：meta=列表/控制面，search=检索/catalog，all=单 Worker 全量 */
   role?: QueryWorkerRole;
@@ -668,7 +665,7 @@ export async function createKnowledgeQueryService(opts: {
   const { WorkerQueryService } = await import('./query-worker-client.js');
   return WorkerQueryService.start({
     dbPath: opts.dbPath,
-    embeddingModels: opts.embeddingModels ?? null,
+    models: opts.models ?? null,
     sqliteVec: opts.sqliteVec,
     role: opts.role ?? 'all',
     queryTimeoutMs: opts.queryTimeoutMs,
