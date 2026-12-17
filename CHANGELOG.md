@@ -6,6 +6,21 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.156.2 (2026-12-18)
+
+### feat(webui): live endpoint composition preview on settings page (embedding + rerank)
+
+- **配置页实时拼接预览**：embedding/rerank 分区填 Base URL / Path 时，下方实时显示自动拼出的
+  最终请求 URL。粘完整端点（如 `…/v1/embeddings`）会如实亮出双拼结果（`…/v1/embeddings/embeddings`），
+  用户一眼可辨——不做启发式检测/纠正（检测清单永远列不全），只把事实摆出来。
+  **预览即契约**：预览与真实请求共用同一份拼接实现，永不错位。
+- **端点拼接收编单一实现点**（`capabilities/model-clients/endpoint-url.ts`）：embedding.ts 与
+  rerank.ts 各自私有的 `joinUrl`/`defaultPath` 双份实现（评审已注记债）收编为共享模块；
+  `normalizeEndpointBase`（trim + 去尾斜杠）成为唯一 base 判据——纯空白 baseUrl 现在在构造期
+  fail-loud（rerank）/ 回落缺省端点（embedding），不再拼出荒谬 URL。
+- 测试：`endpoint-url.test.ts`（缺省/显式 path/双拼如实输出/空白判据，8 例）、rerank 构造期
+  空白 baseUrl fail-loud、面板预览联动（双拼亮出/正确填法/空态，2 例）。
+
 ## v0.156.1 (2026-12-18)
 
 ### feat(webui/config): rerank config surface on settings page + explicit embedding path field

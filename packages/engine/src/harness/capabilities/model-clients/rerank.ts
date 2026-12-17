@@ -21,6 +21,7 @@
  */
 
 import type { RerankApiType, RerankHttpMappingConfig } from '../../../config.js';
+import { joinEndpointUrl, normalizeEndpointBase, rerankDefaultPath } from './endpoint-url.js';
 
 export type { RerankApiType };
 
@@ -89,11 +90,7 @@ interface ResolvedMapping {
   strictScore: boolean;
 }
 
-function joinUrl(base: string, path: string): string {
-  const b = base.replace(/\/+$/, '');
-  const p = path.startsWith('/') ? path : `/${path}`;
-  return `${b}${p}`;
-}
+// joinUrl/defaultPath 收编至 ./endpoint-url.js（预览与请求同一拼接）
 
 /** 按点路径取值：`data.hits`（能力层私有实现，不依赖其它域内部工具） */
 function getByPath(obj: unknown, path: string): unknown {
@@ -104,11 +101,6 @@ function getByPath(obj: unknown, path: string): unknown {
     cur = (cur as Record<string, unknown>)[part];
   }
   return cur;
-}
-
-function defaultPath(type: RerankApiType, custom?: string): string {
-  if (custom) return custom;
-  return type === 'tei' ? '/rerank' : '/v1/rerank';
 }
 
 /** 预设默认映射；`request` 逐字段覆盖（显式写出才覆盖） */
@@ -175,15 +167,15 @@ export function createRerankProvider(config?: RerankConfig): RerankProvider | nu
   if (!config) return null;
 
   const type: RerankApiType = config.type ?? 'cohere';
-  const endpoint = (config.endpoint ?? config.baseUrl ?? '').replace(/\/+$/, '');
+  const endpoint = normalizeEndpointBase(config.endpoint ?? config.baseUrl);
   if (!endpoint) {
     throw new Error('Rerank config requires baseUrl (no default host for rerank providers)');
   }
-  const path = defaultPath(type, config.path);
+  const path = rerankDefaultPath(type, config.path);
 
   return new HttpRerankProvider({
     name: type === 'http' ? 'http' : type,
-    url: joinUrl(endpoint, path),
+    url: joinEndpointUrl(endpoint, path),
     model: config.model ?? '',
     topN: config.topN,
     apiKey: config.apiKey ?? '',

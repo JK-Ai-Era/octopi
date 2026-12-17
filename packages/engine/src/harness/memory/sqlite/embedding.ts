@@ -13,6 +13,13 @@
  * @module
  */
 
+import {
+  embeddingDefaultBase,
+  embeddingDefaultPath,
+  joinEndpointUrl,
+  normalizeEndpointBase,
+} from '../../capabilities/model-clients/endpoint-url.js';
+
 export interface EmbeddingProvider {
   /** 提供者名称 */
   readonly name: string;
@@ -100,11 +107,7 @@ export interface EmbeddingConfig {
   timeoutMs?: number;
 }
 
-function joinUrl(base: string, path: string): string {
-  const b = base.replace(/\/+$/, '');
-  const p = path.startsWith('/') ? path : `/${path}`;
-  return `${b}${p}`;
-}
+// joinUrl/defaultPath 收编至 ../../capabilities/model-clients/endpoint-url.js（预览与请求同一拼接）
 
 /** 按点路径取值：`data.0.embedding` */
 function getByPath(obj: unknown, path: string): unknown {
@@ -146,12 +149,6 @@ function shrinkEmbedText(text: string, maxChars: number): string {
   return `${t.slice(0, head)}${marker}${t.slice(t.length - tail)}`;
 }
 
-function defaultPath(type: EmbeddingConfig['type'], custom?: string): string {
-  if (custom) return custom;
-  if (type === 'ollama') return '/api/embeddings';
-  return '/embeddings';
-}
-
 /**
  * 向量空间签名 — 判断两组向量是否可比的唯一依据。
  *
@@ -186,7 +183,7 @@ export function embeddingSignature(parts: {
 export function createEmbeddingProvider(config?: EmbeddingConfig): EmbeddingProvider | null {
   if (!config) return null;
 
-  const endpoint = (config.endpoint ?? config.baseUrl ?? '').replace(/\/+$/, '');
+  const endpoint = normalizeEndpointBase(config.endpoint ?? config.baseUrl);
   if (!endpoint && config.type !== 'ollama' && config.type !== 'openai' && config.type !== 'custom') {
     // type=http 必须有 endpoint
     return null;
@@ -197,14 +194,12 @@ export function createEmbeddingProvider(config?: EmbeddingConfig): EmbeddingProv
   // 本地假定维度仅用于存储/接口契约；未显式配置时 **不** 写入请求体
   const dimensions =
     config.dimensions ?? (type === 'ollama' ? 1024 : 1536);
-  const path = defaultPath(type, config.path);
-  const base =
-    endpoint ||
-    (type === 'ollama' ? 'http://localhost:11434' : 'https://api.openai.com/v1');
+  const path = embeddingDefaultPath(type, config.path);
+  const base = endpoint || embeddingDefaultBase(type);
 
   return new HttpEmbeddingProvider({
     name: type === 'http' ? 'http' : type,
-    url: joinUrl(base, path),
+    url: joinEndpointUrl(base, path),
     model,
     dimensions,
     // 签名取「base（不含 path）+ 协议 + 模型 + 维度」：path 只决定走哪个路由，

@@ -16,6 +16,10 @@ import { getConsoleKey, getRegistryToken } from '../console-key';
 import { useT, useLang } from '../i18n/react';
 import { t as tStatic, type MessageKey } from '../i18n/core';
 import { modelAcceptsInput, type ModelInputType } from '@octopi-agent/core/types/agent-definition';
+import {
+  resolveEmbeddingRequestUrl,
+  resolveRerankRequestUrl,
+} from '@octopi-agent/engine/harness/capabilities/model-clients/endpoint-url.js';
 
 interface ModelRow {
   id: string;
@@ -1130,6 +1134,20 @@ export function ModelSettingsPanel() {
           />
           <span className="small muted">{t('modelSettings.embeddingPathHint')}</span>
         </label>
+        {/* 拼接结果预览：显示的就是运行期真实请求的 URL（与客户端同一拼接实现） */}
+        <div className="set-field">
+          <span className="small muted">{t('modelSettings.endpointPreviewLabel')}</span>
+          <span className="small mono" data-testid="embedding-endpoint-preview">
+            {resolveEmbeddingRequestUrl({
+              type: embedding.type,
+              baseUrl: embedding.baseUrl,
+              path: embedding.path,
+            })}
+            {!embedding.baseUrl.trim() && (
+              <span className="muted"> {t('modelSettings.endpointPreviewDefaultNote')}</span>
+            )}
+          </span>
+        </div>
         <label className="set-field">
           <span>{t('modelSettings.embeddingVectorEngine')}</span>
           <select
@@ -1233,6 +1251,17 @@ export function ModelSettingsPanel() {
           />
           <span className="small muted">{t('modelSettings.rerankPathHint')}</span>
         </label>
+        {/* 拼接结果预览：显示的就是运行期真实请求的 URL（与客户端同一拼接实现） */}
+        <div className="set-field">
+          <span className="small muted">{t('modelSettings.endpointPreviewLabel')}</span>
+          <span className="small mono" data-testid="rerank-endpoint-preview">
+            {resolveRerankRequestUrl({
+              type: rerank.type,
+              baseUrl: rerank.baseUrl,
+              path: rerank.path,
+            }) ?? t('modelSettings.endpointPreviewEmpty')}
+          </span>
+        </div>
         <div className="set-level-row">
           <input
             className="set-input"

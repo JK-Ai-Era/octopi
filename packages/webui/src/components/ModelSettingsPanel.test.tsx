@@ -261,3 +261,63 @@ describe('ModelSettingsPanel · 重排模型分区', () => {
     expect(rerankPuts).toHaveLength(0);
   });
 });
+
+describe('ModelSettingsPanel · 端点拼接预览', () => {
+  it('embedding 预览随 baseUrl 联动，双拼如实亮出', async () => {
+    setLang('zh');
+    stubFetch();
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByTestId('embedding-endpoint-preview')).toBeTruthy());
+    // 未填 baseUrl：缺省端点 + 标注
+    const initial = screen.getByTestId('embedding-endpoint-preview').textContent ?? '';
+    expect(initial).toContain('https://api.openai.com/v1/embeddings');
+    expect(initial).toContain('缺省端点');
+
+    const section = screen
+      .getByText('向量模型（models.embedding）')
+      .closest('.set-levels') as HTMLElement;
+    // 粘完整端点 → 双拼如实显示（这就是要亮给用户的坑）
+    fireEvent.change(within(section).getByPlaceholderText('https://api.openai.com/v1'), {
+      target: { value: 'http://127.0.0.1:18380/v1/embeddings' },
+    });
+    expect(screen.getByTestId('embedding-endpoint-preview').textContent).toBe(
+      'http://127.0.0.1:18380/v1/embeddings/embeddings',
+    );
+
+    // 正确填法（base 到 /v1）→ 预览即真实请求
+    fireEvent.change(within(section).getByPlaceholderText('https://api.openai.com/v1'), {
+      target: { value: 'http://127.0.0.1:18380/v1' },
+    });
+    expect(screen.getByTestId('embedding-endpoint-preview').textContent).toBe(
+      'http://127.0.0.1:18380/v1/embeddings',
+    );
+  });
+
+  it('rerank 预览：未填 baseUrl 显示空态；粘完整端点如实亮出双拼', async () => {
+    setLang('zh');
+    stubFetch();
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByTestId('rerank-endpoint-preview')).toBeTruthy());
+    expect(screen.getByTestId('rerank-endpoint-preview').textContent).toBe(
+      '填 Base URL 后显示实际请求地址',
+    );
+
+    const section = screen
+      .getByText('重排模型（models.rerank）')
+      .closest('.set-levels') as HTMLElement;
+    fireEvent.change(within(section).getByPlaceholderText('http://127.0.0.1:18380'), {
+      target: { value: 'http://127.0.0.1:18380/v1/rerank' },
+    });
+    expect(screen.getByTestId('rerank-endpoint-preview').textContent).toBe(
+      'http://127.0.0.1:18380/v1/rerank/v1/rerank',
+    );
+
+    // 正确填法（base 只到主机）→ 预览即真实请求
+    fireEvent.change(within(section).getByPlaceholderText('http://127.0.0.1:18380'), {
+      target: { value: 'http://127.0.0.1:18380' },
+    });
+    expect(screen.getByTestId('rerank-endpoint-preview').textContent).toBe(
+      'http://127.0.0.1:18380/v1/rerank',
+    );
+  });
+});

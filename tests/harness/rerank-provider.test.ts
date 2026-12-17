@@ -286,3 +286,10 @@ describe('严格映射与解析边界', () => {
     expect(p!.name).toBe('http');
   });
 });
+
+describe('构造期 baseUrl 归一（与预览同一判据）', () => {
+  it('纯空白 baseUrl fail-loud，不拼出荒谬 URL', () => {
+    expect(() => createRerankProvider({ type: 'cohere', baseUrl: '   ' })).toThrow(/baseUrl/);
+    expect(() => createRerankProvider({ type: 'cohere', baseUrl: '  ///  ' })).toThrow(/baseUrl/);
+  });
+});
