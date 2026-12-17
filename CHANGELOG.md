@@ -6,6 +6,20 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.154.4 (2026-12-17)
+
+### Added
+
+- **Server-side diagnostic ids for web API errors (closes OP-WEB-6)**: every `ok:false`
+  error payload now carries a `diagnosticId` minted at the single `json()` response point
+  and logged as `[WebAPI] <method> <path> -> <status> diag=<id> …` (path only — query
+  strings never logged; error text truncated). The SDK forwards the id through the
+  string-only error channel (`诊断 ID：xxx` convention, same as the conversation adapter,
+  which now also stamps it onto the assistant item error and logs it). The web UI no longer
+  mints random ids at render time: `diagnosticIdFor()` extracts the logged id (falling back
+  to a stable text hash), so the error card, the system notice and the gateway log always
+  show the same id; user-action cards display it too when the write side issued one.
+
 ## v0.154.3 (2026-12-17)
 
 ### Fixed

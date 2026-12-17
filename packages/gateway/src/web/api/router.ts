@@ -10,6 +10,7 @@ import type { Gateway } from '../../gateway/gateway.js';
 import type { ConfigApplyService } from '../../gateway/config-apply.js';
 import { ConfigConflictError } from '@octopi-agent/engine/config-admin/port.js';
 import { assertSafeConfigName } from '@octopi-agent/engine/config-admin/name-guard.js';
+import { makeDiagnosticId } from '@octopi-agent/engine/config-admin/error-copy.js';
 import { listProviderAccessModes, listProviderPresets } from '@octopi-agent/engine/config-admin/model-presets.js';
 import { KNOWLEDGE_SOURCE_KINDS } from '@octopi-agent/engine/harness/knowledge/location.js';
 import type { AgentId, BindingId, SessionPolicy, User } from '@octopi-agent/engine/harness/governance/registry/types.js';
@@ -4290,11 +4291,29 @@ export class WebApiRouter {
   }
 
   private json(res: ServerResponse, status: number, payload: unknown): boolean {
+    let body = payload;
+    // 错误载荷单点补诊断 ID + 落日志（OP-WEB-6）：服务端发号 → 日志与错误卡
+    // 同 ID 可对账。渲染层只提取展示，不再自行发号。
+    if (
+      status >= 400 &&
+      payload !== null &&
+      typeof payload === 'object' &&
+      (payload as { ok?: unknown }).ok === false
+    ) {
+      const p = payload as { ok: false; error?: string; diagnosticId?: string };
+      const diagnosticId = p.diagnosticId ?? makeDiagnosticId();
+      body = { ...p, diagnosticId };
+      const method = res.req?.method ?? '?';
+      // 只打 path（query 可能含敏感参数）；错误文本截断（与 adapter.ts 同口径）
+      const path = (res.req?.url ?? '?').split('?')[0];
+      const errorText = (p.error ?? '(no error text)').slice(0, 200);
+      console.error(`[WebAPI] ${method} ${path} -> ${status} diag=${diagnosticId} ${errorText}`);
+    }
     res.writeHead(status, {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
     });
-    res.end(JSON.stringify(payload));
+    res.end(JSON.stringify(body));
     return true;
   }
 }

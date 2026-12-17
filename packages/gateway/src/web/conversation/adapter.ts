@@ -524,12 +524,19 @@ export class ConversationAdapter {
         // 通道（含非模型服务错误），走 app 口径避免一律「模型服务出错了」误报（评审 M7）
         const domain = event.type === 'engine.error' ? 'app' : 'provider';
         const classified = classifyError(error, domain);
-        // support 档文案承诺「复制诊断 ID」——消息里必须兑现（评审 M5）
-        const diag = classified.level === 'support' ? ` 诊断 ID：${makeDiagnosticId()}` : '';
+        // support 档文案承诺「复制诊断 ID」——消息里必须兑现（评审 M5）；
+        // 写入侧发号 + 落日志（OP-WEB-6）：ID 只发一次、进日志，渲染层提取展示
+        const diagId = classified.level === 'support' ? makeDiagnosticId() : '';
+        const diag = diagId ? ` 诊断 ID：${diagId}` : '';
+        if (diagId) {
+          console.error(`[Web] conversation error diag=${diagId} session=${sessionId} ${error.slice(0, 200)}`);
+        }
         if (this.currentAssistantId) {
           items = items.map((it) =>
             it.id === this.currentAssistantId && it.role === 'assistant'
-              ? { ...it, status: 'error' as const, error }
+              ? // 诊断 ID 随错误文本走（error-classify 由此提取展示）：错误卡与
+                // system notice、网关日志三方同 ID 可对账（OP-WEB-6）
+                { ...it, status: 'error' as const, error: diagId ? `${error} 诊断 ID：${diagId}` : error }
               : it,
           );
         }

@@ -1289,12 +1289,17 @@ async function parseJsonResponse<T = unknown>(response: Response): Promise<T> {
     const text = await response.text().catch(() => '');
     // 服务端错误契约是 {ok:false,error}：优先透出 error 文案，避免调用方裸吐 JSON
     let message = text || response.statusText;
+    let diagnosticId: string | undefined;
     try {
-      const parsed = JSON.parse(text) as { error?: unknown };
+      const parsed = JSON.parse(text) as { error?: unknown; diagnosticId?: unknown };
       if (typeof parsed.error === 'string') message = parsed.error;
+      if (typeof parsed.diagnosticId === 'string') diagnosticId = parsed.diagnosticId;
     } catch {
       // 非 JSON 错误体（代理页/网关截断）：保持原文
     }
+    // 诊断 ID 随错误文本透出（错误通道是纯字符串；与 adapter.ts 写入侧同一
+    // 约定形态，webui 经 diagnosticIdFor 提取展示，与网关日志对账）
+    if (diagnosticId) message = `${message} 诊断 ID：${diagnosticId}`;
     throw new Error(`HTTP ${response.status}: ${message}`);
   }
 

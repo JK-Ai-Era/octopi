@@ -381,6 +381,43 @@ export function makeDiagnosticId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** 写入侧诊断 ID 落进错误文本的约定形态（adapter.ts / SDK 同源；提取用） */
+const DIAGNOSTIC_ID_IN_TEXT = /诊断 ID：\s*([A-Za-z0-9_-]+)/;
+
+/**
+ * 提取写入侧内嵌的诊断 ID（错误文本含 `诊断 ID：xxx` 约定形态时）。
+ *
+ * @param raw - 原始错误文本
+ * @returns 内嵌 ID（无则 undefined）
+ */
+export function extractDiagnosticId(raw: string): string | undefined {
+  return DIAGNOSTIC_ID_IN_TEXT.exec(raw)?.[1];
+}
+
+/**
+ * 错误展示用诊断 ID：优先取**写入侧已发号并落日志**的 ID（错误文本内嵌
+ * `诊断 ID：xxx`），无则按错误文本稳定派生。
+ *
+ * 渲染层禁止随机发号（OP-WEB-6）：随重渲染漂移的 ID 既无法稳定复制，
+ * 也无法与网关日志对账。同一条错误必须总是得到同一个 ID。
+ *
+ * @param raw - 原始错误文本
+ * @returns 稳定诊断 ID
+ */
+export function diagnosticIdFor(raw: string): string {
+  return extractDiagnosticId(raw) ?? `h-${stableHash36(raw)}`;
+}
+
+/** FNV-1a 32-bit → base36（无依赖、浏览器安全；仅作展示对账键，非安全用途） */
+function stableHash36(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
 /**
  * 运行期语境文案（对话流错误卡）。
  *

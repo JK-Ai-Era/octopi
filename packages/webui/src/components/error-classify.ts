@@ -9,11 +9,12 @@
  * 工具错误与 app 操作错误不再套 provider 文案（语义即契约）。
  */
 
-import { classifyError, makeDiagnosticId, type ErrorDomain } from '@octopi-agent/engine/config-admin/error-copy.js';
+import { classifyError, diagnosticIdFor, extractDiagnosticId, type ErrorDomain } from '@octopi-agent/engine/config-admin/error-copy.js';
 import { t } from '../i18n/core';
 
-// 诊断 ID 生成单源在 engine error-copy（gateway 写入侧同源）
-export { makeDiagnosticId };
+// 诊断 ID 单源在 engine error-copy：写入侧已发号（内嵌 `诊断 ID：xxx`）则提取，
+// 无则按错误文本稳定派生——渲染层不随机发号（OP-WEB-6，随重渲染漂移无法对账）
+export { makeDiagnosticId } from '@octopi-agent/engine/config-admin/error-copy.js';
 
 export type FlowErrorLevel = 'self-heal' | 'user-action' | 'support';
 
@@ -58,17 +59,19 @@ export function classifyFlowError(
       level,
       title: copy.title,
       detail: copy.detail,
-      diagnosticId: makeDiagnosticId(),
+      diagnosticId: diagnosticIdFor(raw),
       raw,
     };
   }
   // user-action：raw 进「技术细节」折叠；仅 provider 域的密钥/网络/模型类有
-  // 「去设置」出路（超时/限流是等，不是设置问题）
+  // 「去设置」出路（超时/限流是等，不是设置问题）。写入侧已发号（内嵌诊断 ID）
+  // 则照常展示——app 域错误也可与网关日志对账（OP-WEB-6 呈现承诺）
   const hasSettingsAction = source === 'provider' && (kind === 'auth' || kind === 'network' || kind === 'model');
   return {
     level,
     title: copy.title,
     detail: copy.detail,
+    diagnosticId: extractDiagnosticId(raw),
     raw,
     action:
       hasSettingsAction && onOpenSettings
