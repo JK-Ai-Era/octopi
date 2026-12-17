@@ -1139,12 +1139,30 @@ export interface RedactedEmbeddingDto {
   [extra: string]: unknown;
 }
 
+/** 脱敏后的 rerank 视图（重排模型分区回显；apiKey 只回显形态） */
+export interface RedactedRerankDto {
+  enabled?: boolean;
+  type?: string;
+  model?: string;
+  baseUrl?: string;
+  path?: string;
+  topN?: number;
+  timeoutMs?: number;
+  apiKeyHeader?: string;
+  apiKeyPrefix?: string;
+  apiKey: RedactedSecretDto;
+  /** 兜底透传（防保存丢数据） */
+  [extra: string]: unknown;
+}
+
 /** 模型配置视图 */
 export interface ConfigModelsViewDto {
   providers: RedactedProviderDto[];
   level: Record<string, unknown>;
   /** 未配置时 null（检索走纯关键词） */
   embedding: RedactedEmbeddingDto | null;
+  /** 未配置时 null（检索维持融合排序） */
+  rerank: RedactedRerankDto | null;
   hash: string;
 }
 
@@ -3515,6 +3533,33 @@ export class OctopiClient {
   async clearModelEmbedding(hash: string): Promise<ConfigApplyResultDto> {
     const res = await this.deleteJson<{ ok: boolean; data: ConfigApplyResultDto }>(
       `/config/models/embedding?hash=${encodeURIComponent(hash)}`,
+    );
+    return res.data;
+  }
+
+  /**
+   * 写入重排模型配置（models.rerank，整段替换）
+   *
+   * 生效边界是 restart-required：rerank provider 在知识子进程启动时装配。
+   *
+   * @param rerank - rerank 配置（apiKey 可为 `${VAR}`；缺省=保留现有值）
+   * @param hash - 乐观锁 hash
+   */
+  async updateModelRerank(
+    rerank: Record<string, unknown>,
+    hash: string,
+  ): Promise<ConfigApplyResultDto> {
+    const res = await this.putJson<{ ok: boolean; data: ConfigApplyResultDto }>(
+      '/config/models/rerank',
+      { rerank, hash },
+    );
+    return res.data;
+  }
+
+  /** 移除重排模型配置（检索退回融合排序；需重启生效） */
+  async clearModelRerank(hash: string): Promise<ConfigApplyResultDto> {
+    const res = await this.deleteJson<{ ok: boolean; data: ConfigApplyResultDto }>(
+      `/config/models/rerank?hash=${encodeURIComponent(hash)}`,
     );
     return res.data;
   }

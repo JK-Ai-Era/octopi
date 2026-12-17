@@ -39,8 +39,8 @@ import { ChannelStore, type ChannelFileRecord } from '@octopi-agent/engine/harne
 import { contentHash, assertNoSecretShapedOptionKeys, isBuiltinChannel } from '@octopi-agent/engine/harness/activation/channels/types.js';
 import { channelInstanceNameError } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import { expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
-import { redactProvider, redactEmbedding, redactSecret, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
-import type { RedactedEmbedding } from '@octopi-agent/engine/config-admin/redact.js';
+import { redactProvider, redactEmbedding, redactRerank, redactSecret, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
+import type { RedactedEmbedding, RedactedRerank } from '@octopi-agent/engine/config-admin/redact.js';
 import {
   discoverProviderModels,
   type DiscoverModelsResult,
@@ -889,18 +889,20 @@ export class ConfigApplyService {
   /**
    * 模型配置视图（apiKey 脱敏）+ 当前 hash
    *
-   * @returns providers（脱敏）+ level + embedding（脱敏）+ hash
+   * @returns providers（脱敏）+ level + embedding/rerank（脱敏）+ hash
    */
   getModelsView(): {
     providers: Array<ReturnType<typeof redactProvider> & { pluginState?: ProviderPluginState }>;
     level: Record<string, unknown>;
     embedding: RedactedEmbedding | null;
+    rerank: RedactedRerank | null;
     hash: string;
   } {
     const { raw, hash } = this.deps.configAdmin.read();
     const models = (raw.models ?? {}) as Record<string, unknown>;
     const providers = (models.providers ?? {}) as Record<string, Record<string, unknown>>;
     const embeddingRaw = models.embedding as Record<string, unknown> | undefined;
+    const rerankRaw = models.rerank as Record<string, unknown> | undefined;
     // 适配插件状态（配置页警告）：归因/启停判定复用管理面聚合单源，不在这里重算
     const pluginStates = buildProviderPluginStates(raw, this.getPluginsView().plugins, (ref) =>
       this.deps.gateway.resolvePluginProviderFactory(ref) !== undefined,
@@ -917,9 +919,96 @@ export class ConfigApplyService {
         ...(pluginStates[name] === undefined ? {} : { pluginState: pluginStates[name] }),
       })),
       level: (models.level ?? {}) as Record<string, unknown>,
-      // embedding 与 provider 走同一套脱敏：apiKey 只回显「是否配置 + 引用形态」
+      // embedding/rerank 与 provider 走同一套脱敏：apiKey 只回显「是否配置 + 引用形态」
       embedding: embeddingRaw ? redactEmbedding(embeddingRaw) : null,
+      rerank: rerankRaw ? redactRerank(rerankRaw) : null,
       hash,
+    };
+  }
+
+  /**
+   * apiKey 保留语义（embedding/rerank 共用，唯一实现点）：
+   * 未提供 = 保留现有值（与 provider「留空保留」同一语义）；
+   * RedactedSecret 回显占位符同样还原，绝不把 {configured,ref} 写盘。
+   *
+   * @param incoming - 待写入配置片段
+   * @param stored - 现有配置片段（可无）
+   * @returns apiKey 已还原的配置片段
+   */
+  private mergeRetainedApiKey(
+    incoming: Record<string, unknown>,
+    stored: Record<string, unknown> | undefined,
+  ): Record<string, unknown> {
+    const applied =
+      incoming.apiKey === undefined && typeof stored?.apiKey === 'string'
+        ? { ...incoming, apiKey: stored.apiKey }
+        : incoming;
+    if (!isRedactedSecret(applied.apiKey)) return applied;
+    const { apiKey: _placeholder, ...rest } = applied;
+    return typeof stored?.apiKey === 'string' ? { ...rest, apiKey: stored.apiKey } : rest;
+  }
+
+  /**
+   * 写入 models.rerank（整段替换）。
+   *
+   * 生效边界是 restart-required：rerank provider 在知识子进程启动时装配。
+   *
+   * @param rerank - rerank 配置片段（apiKey 可为 `${VAR}` 形态；占位符=未改动）
+   * @param expectedHash - 乐观锁
+   * @returns 热应用结果（applied 恒为 restart-required）
+   */
+  async updateRerank(rerank: Record<string, unknown>, expectedHash: string): Promise<ConfigApplyResult> {
+    if (!rerank || typeof rerank !== 'object' || Array.isArray(rerank)) {
+      throw new Error('rerank must be an object');
+    }
+    if (typeof rerank.model !== 'string' || !rerank.model.trim()) {
+      throw new Error('rerank.model is required');
+    }
+    const before = this.deps.configAdmin.read();
+    const stored = getJsonPath(before.raw, ['models', 'rerank']) as
+      | Record<string, unknown>
+      | undefined;
+    const finalConfig = this.mergeRetainedApiKey(rerank, stored);
+
+    const written = await this.deps.configAdmin.write((raw) => {
+      setJsonPath(raw, ['models', 'rerank'], finalConfig);
+    }, expectedHash);
+    this.audit('rerank.update', `更新重排模型配置（${String(finalConfig.model)}）`, {
+      hashBefore: expectedHash,
+      hashAfter: written.hash,
+      backupPath: written.backupPath,
+    });
+    return {
+      hash: written.hash,
+      // rerank provider 在知识子进程启动时装配 → 必须重启
+      applied: 'restart-required',
+      affectedAgents: [],
+      backupPath: written.backupPath,
+      warnings: written.warnings,
+    };
+  }
+
+  /**
+   * 移除 models.rerank（检索退回融合排序）。
+   *
+   * @param expectedHash - 乐观锁
+   * @returns 热应用结果（restart-required）
+   */
+  async clearRerank(expectedHash: string): Promise<ConfigApplyResult> {
+    const written = await this.deps.configAdmin.write((raw) => {
+      deleteJsonPath(raw, ['models', 'rerank']);
+    }, expectedHash);
+    this.audit('rerank.clear', '移除重排模型配置（退回融合排序）', {
+      hashBefore: expectedHash,
+      hashAfter: written.hash,
+      backupPath: written.backupPath,
+    });
+    return {
+      hash: written.hash,
+      applied: 'restart-required',
+      affectedAgents: [],
+      backupPath: written.backupPath,
+      warnings: written.warnings,
     };
   }
 
@@ -947,18 +1036,8 @@ export class ConfigApplyService {
     const stored = getJsonPath(before.raw, ['models', 'embedding']) as
       | Record<string, unknown>
       | undefined;
-    // apiKey 未提供 = 保留现有值（与 provider「留空保留」同一语义）；
-    // RedactedSecret 回显占位符同样还原，绝不把 {configured,ref} 写盘。
-    const applied =
-      embedding.apiKey === undefined && typeof stored?.apiKey === 'string'
-        ? { ...embedding, apiKey: stored.apiKey }
-        : embedding;
-    const finalConfig = isRedactedSecret(applied.apiKey)
-      ? (() => {
-          const { apiKey: _placeholder, ...rest } = applied;
-          return typeof stored?.apiKey === 'string' ? { ...rest, apiKey: stored.apiKey } : rest;
-        })()
-      : applied;
+    // apiKey 保留语义统一走 mergeRetainedApiKey（唯一实现点，与 rerank 共用）
+    const finalConfig = this.mergeRetainedApiKey(embedding, stored);
 
     const written = await this.deps.configAdmin.write((raw) => {
       setJsonPath(raw, ['models', 'embedding'], finalConfig);
@@ -1890,7 +1969,7 @@ export class ConfigApplyService {
     const backupRaw = JSON.parse(backupText) as Record<string, unknown>;
     const beforeRaw = this.deps.configAdmin.read().raw;
 
-    // L3 段对比（#4）：channels/web/knowledge/embedding 不在热应用覆盖内 → 重启才生效。
+    // L3 段对比（#4）：channels/web/knowledge/embedding/rerank 不在热应用覆盖内 → 重启才生效。
     // 顶层 effectPolicy/security/plugins 同理（M3）：resetRuntimeConfig 只重置
     // providers/agents/levels，**顶层安全策略运行时不改**——回滚若动了它们必须报
     // restart-required，否则「文件已回滚、运行时未回滚」会被误报成 next-run。
@@ -1900,6 +1979,7 @@ export class ConfigApplyService {
         web: r.web ?? null,
         knowledge: r.knowledge ?? null,
         embedding: ((r.models as Record<string, unknown> | undefined)?.embedding ?? null),
+        rerank: ((r.models as Record<string, unknown> | undefined)?.rerank ?? null),
         effectPolicy: r.effectPolicy ?? null,
         security: r.security ?? null,
         plugins: r.plugins ?? null,

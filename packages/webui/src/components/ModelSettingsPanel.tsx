@@ -233,6 +233,79 @@ function embeddingFormToConfig(form: EmbeddingForm): Record<string, unknown> {
   return cfg;
 }
 
+/**
+ * 重排模型表单（models.rerank）— 与向量模型同为共享能力分区，独立填写。
+ * request 映射（request.*）留给配置文件手改；方言预设已覆盖主流服务。
+ */
+interface RerankForm {
+  enabled: boolean;
+  type: 'cohere' | 'voyage' | 'tei' | 'http';
+  model: string;
+  baseUrl: string;
+  path: string;
+  apiKey: string;
+  topN: string;
+  timeoutMs: string;
+  apiKeyHeader: string;
+  apiKeyPrefix: string;
+}
+
+const EMPTY_RERANK_FORM: RerankForm = {
+  enabled: true,
+  type: 'cohere',
+  model: '',
+  baseUrl: '',
+  path: '',
+  apiKey: '',
+  topN: '',
+  timeoutMs: '',
+  apiKeyHeader: '',
+  apiKeyPrefix: '',
+};
+
+/** 视图 DTO → 表单（apiKey 不回显明文，留空=保留现有） */
+function rerankFormFromView(view: ConfigModelsViewDto['rerank']): RerankForm {
+  if (!view) return EMPTY_RERANK_FORM;
+  return {
+    enabled: view.enabled !== false,
+    type:
+      view.type === 'voyage'
+        ? 'voyage'
+        : view.type === 'tei'
+          ? 'tei'
+          : view.type === 'http' || view.type === 'custom'
+            ? 'http'
+            : 'cohere',
+    model: String(view.model ?? ''),
+    baseUrl: String(view.baseUrl ?? ''),
+    path: String(view.path ?? ''),
+    apiKey: '',
+    topN: view.topN != null ? String(view.topN) : '',
+    timeoutMs: view.timeoutMs != null ? String(view.timeoutMs) : '',
+    apiKeyHeader: String(view.apiKeyHeader ?? ''),
+    apiKeyPrefix: String(view.apiKeyPrefix ?? ''),
+  };
+}
+
+/** 表单 → 配置片段（空可选字段不落盘；apiKey 留空则整个键不写＝保留现有） */
+function rerankFormToConfig(form: RerankForm): Record<string, unknown> {
+  const cfg: Record<string, unknown> = {
+    type: form.type,
+    model: form.model.trim(),
+  };
+  if (!form.enabled) cfg.enabled = false;
+  if (form.baseUrl.trim()) cfg.baseUrl = form.baseUrl.trim();
+  if (form.path.trim()) cfg.path = form.path.trim();
+  if (form.apiKey.trim()) cfg.apiKey = form.apiKey.trim();
+  const topN = parseNumberField(form.topN, 'topN');
+  if (topN != null) cfg.topN = topN;
+  const timeoutMs = parseNumberField(form.timeoutMs, 'timeoutMs');
+  if (timeoutMs != null) cfg.timeoutMs = timeoutMs;
+  if (form.apiKeyHeader.trim()) cfg.apiKeyHeader = form.apiKeyHeader.trim();
+  if (form.apiKeyPrefix.trim()) cfg.apiKeyPrefix = form.apiKeyPrefix.trim();
+  return cfg;
+}
+
 /** 409 冲突（乐观锁）：文件被外部修改 → 提示并重载（#7 冲突可恢复） */
 function isConflictError(err: unknown): boolean {
   return err instanceof Error && /HTTP 409/.test(err.message);
@@ -257,6 +330,8 @@ export function ModelSettingsPanel() {
   const [testResult, setTestResult] = useState<string | null>(null);
   const [embedding, setEmbedding] = useState<EmbeddingForm>(EMPTY_EMBEDDING_FORM);
   const [embeddingConfigured, setEmbeddingConfigured] = useState(false);
+  const [rerank, setRerank] = useState<RerankForm>(EMPTY_RERANK_FORM);
+  const [rerankConfigured, setRerankConfigured] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -269,6 +344,9 @@ export function ModelSettingsPanel() {
       // 向量模型：视图为 null 表示未配置（检索走纯关键词）
       setEmbedding(embeddingFormFromView(modelsView.embedding));
       setEmbeddingConfigured(modelsView.embedding !== null);
+      // 重排模型：视图为 null 表示未配置（检索维持融合排序）
+      setRerank(rerankFormFromView(modelsView.rerank));
+      setRerankConfigured(modelsView.rerank !== null);
       setLevels(
         Object.entries(modelsView.level ?? {}).map(([name, lv]) => {
           const v = lv as { primary?: string; fallback?: string[] };
@@ -553,6 +631,44 @@ export function ModelSettingsPanel() {
 
   /** embedding 字段更新（受控表单） */
   const setEmb = (patch: Partial<EmbeddingForm>) => setEmbedding((p) => ({ ...p, ...patch }));
+
+  /** rerank 字段更新（受控表单） */
+  const setRer = (patch: Partial<RerankForm>) => setRerank((p) => ({ ...p, ...patch }));
+
+  const saveRerank = async () => {
+    if (!rerank.model.trim()) {
+      setError(t('modelSettings.rerankModelRequired'));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await client.updateModelRerank(rerankFormToConfig(rerank), view?.hash ?? '');
+      // 该接口恒返回 restart-required：不谎报已生效
+      setNotice(t('modelSettings.rerankSavedRestart'));
+      await reload();
+    } catch (err) {
+      await handleWriteError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearRerank = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await client.clearModelRerank(view?.hash ?? '');
+      setNotice(t('modelSettings.rerankClearedRestart'));
+      await reload();
+    } catch (err) {
+      await handleWriteError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="set-panel">
@@ -1003,13 +1119,17 @@ export function ModelSettingsPanel() {
             onChange={(e) => setEmb({ timeoutMs: e.target.value })}
             placeholder={t('modelSettings.embeddingTimeoutPlaceholder')}
           />
+        </div>
+        <label className="set-field">
+          <span>{t('modelSettings.embeddingPathLabel')}</span>
           <input
             className="set-input mono"
             value={embedding.path}
             onChange={(e) => setEmb({ path: e.target.value })}
             placeholder="/embeddings"
           />
-        </div>
+          <span className="small muted">{t('modelSettings.embeddingPathHint')}</span>
+        </label>
         <label className="set-field">
           <span>{t('modelSettings.embeddingVectorEngine')}</span>
           <select
@@ -1031,6 +1151,110 @@ export function ModelSettingsPanel() {
           {embeddingConfigured && (
             <button type="button" className="btn-ghost" onClick={clearEmbedding} disabled={busy}>
               {t('modelSettings.embeddingClear')}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/*
+        重排模型（models.rerank）：与向量模型并列的共享能力分区，独立填写。
+        分数契约：只可批内排序（服务端为原始 logit），不做阈值、不跨批比较。
+      */}
+      <div className="set-levels">
+        <h3>{t('modelSettings.rerankTitle')}</h3>
+        <div className="small muted">{t('modelSettings.rerankHint')}</div>
+        {!rerankConfigured && (
+          <div className="small muted">{t('modelSettings.rerankNotConfigured')}</div>
+        )}
+
+        <div className="set-level-row">
+          <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input
+              type="checkbox"
+              checked={rerank.enabled}
+              onChange={(e) => setRer({ enabled: e.target.checked })}
+            />
+            {t('modelSettings.embeddingEnabled')}
+          </label>
+          <label className="small" style={{ display: 'grid', gap: 4 }}>
+            {t('modelSettings.embeddingType')}
+            <select
+              className="set-input"
+              value={rerank.type}
+              onChange={(e) => setRer({ type: e.target.value as RerankForm['type'] })}
+            >
+              <option value="cohere">cohere</option>
+              <option value="voyage">voyage</option>
+              <option value="tei">tei</option>
+              <option value="http">http</option>
+            </select>
+          </label>
+        </div>
+
+        <label className="set-field">
+          <span>{t('modelSettings.embeddingModel')}</span>
+          <input
+            className="set-input mono"
+            value={rerank.model}
+            onChange={(e) => setRer({ model: e.target.value })}
+            placeholder="bge-reranker / bge-reranker-v2"
+          />
+        </label>
+        <label className="set-field">
+          <span>Base URL</span>
+          <input
+            className="set-input mono"
+            value={rerank.baseUrl}
+            onChange={(e) => setRer({ baseUrl: e.target.value })}
+            placeholder="http://127.0.0.1:18380"
+          />
+          <span className="small muted">{t('modelSettings.rerankBaseUrlHint')}</span>
+        </label>
+        <label className="set-field">
+          <span>API Key</span>
+          <input
+            className="set-input mono"
+            value={rerank.apiKey}
+            onChange={(e) => setRer({ apiKey: e.target.value })}
+            placeholder={
+              rerankConfigured
+                ? t('modelSettings.embeddingKeyPlaceholder')
+                : t('modelSettings.apiKeyNewPlaceholder')
+            }
+          />
+        </label>
+        <label className="set-field">
+          <span>{t('modelSettings.embeddingPathLabel')}</span>
+          <input
+            className="set-input mono"
+            value={rerank.path}
+            onChange={(e) => setRer({ path: e.target.value })}
+            placeholder="/v1/rerank"
+          />
+          <span className="small muted">{t('modelSettings.rerankPathHint')}</span>
+        </label>
+        <div className="set-level-row">
+          <input
+            className="set-input"
+            value={rerank.topN}
+            onChange={(e) => setRer({ topN: e.target.value })}
+            placeholder={t('modelSettings.rerankTopNPlaceholder')}
+          />
+          <input
+            className="set-input"
+            value={rerank.timeoutMs}
+            onChange={(e) => setRer({ timeoutMs: e.target.value })}
+            placeholder={t('modelSettings.embeddingTimeoutPlaceholder')}
+          />
+        </div>
+
+        <div className="set-actions">
+          <button type="button" className="btn-secondary" onClick={saveRerank} disabled={busy}>
+            {busy ? t('modelSettings.saving') : t('modelSettings.saveAndRestart')}
+          </button>
+          {rerankConfigured && (
+            <button type="button" className="btn-ghost" onClick={clearRerank} disabled={busy}>
+              {t('modelSettings.rerankClear')}
             </button>
           )}
         </div>

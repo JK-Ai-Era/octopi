@@ -6,6 +6,24 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.156.1 (2026-12-18)
+
+### feat(webui/config): rerank config surface on settings page + explicit embedding path field
+
+- **配置页重排模型分区（models.rerank）**：与向量模型并列的独立表单——协议方言
+  `cohere|voyage|tei|http`、模型名、Base URL、请求 Path、API Key（留空=保留现有；`${VAR}`
+  形态）、精排条数 topN、超时；保存/移除均为 restart-required（rerank provider 在知识子进程
+  启动装配）。全链路打通：`getModelsView` 脱敏视图（redactRerank，apiKey 只回显形态）→
+  `PUT/DELETE /config/models/rerank`（config-apply `updateRerank`/`clearRerank`；apiKey 留空
+  保留 + RedactedSecret 占位符还原，与 embedding 共用单一实现 `mergeRetainedApiKey`）→ SDK
+  `updateModelRerank`/`clearModelRerank` → WebUI 表单。配置回滚的 L3 段对比纳入 models.rerank。
+- **embedding 表单请求 Path 提升为带标签字段**：原先与批量/超时挤在同一无标签行里易被漏看；
+  语义 = Base URL 为 API 前缀（可含 `/v1` 版本段），path 缺省 `/embeddings` 自动拼接
+  （llama.cpp：Base URL 填到 `http://127.0.0.1:18380/v1`，或 path 显式 `/v1/embeddings`；
+  勿把完整端点路径塞进 Base URL）。中英文案同步。
+- 测试：config-apply models.rerank 用例（写盘/apiKey 留空保留/占位符还原/脱敏/clear/必填
+  fail-loud）、WebUI 表单保存与校验拦截用例。
+
 ## v0.156.0 (2026-12-18)
 
 ### feat(models): rerank provider + models.rerank config (knowledge hybrid precision ranking)

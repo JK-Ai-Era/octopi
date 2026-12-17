@@ -3124,6 +3124,25 @@ export class WebApiRouter {
         return this.json(res, 200, { ok: true, data: result });
       }
 
+      // 重排模型（models.rerank）：与向量模型同边界——知识子进程启动时装配，restart-required
+      if (relativePath === '/config/models/rerank' && method === 'PUT') {
+        const body = await this.readBody(req);
+        if (!body?.rerank || typeof body.rerank !== 'object') {
+          return this.json(res, 400, { ok: false, error: 'rerank object is required' });
+        }
+        const result = await apply.updateRerank(
+          body.rerank as Record<string, unknown>,
+          typeof body?.hash === 'string' ? body.hash : '',
+        );
+        return this.json(res, 200, { ok: true, data: result });
+      }
+
+      if (relativePath === '/config/models/rerank' && method === 'DELETE') {
+        const hash = url.searchParams.get('hash') ?? '';
+        const result = await apply.clearRerank(hash);
+        return this.json(res, 200, { ok: true, data: result });
+      }
+
       // 浏览器引擎（arch/browser-capability.md §3.9；WebUI 设置页联动热生效）
       if (relativePath === '/config/browser' && method === 'GET') {
         return this.json(res, 200, { ok: true, data: apply.getBrowserView() });

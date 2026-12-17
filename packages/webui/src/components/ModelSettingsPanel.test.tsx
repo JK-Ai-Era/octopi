@@ -19,9 +19,15 @@ interface PutRecord {
 }
 let puts: PutRecord[] = [];
 
+interface RerankPutRecord {
+  body: { rerank: Record<string, unknown>; hash: string };
+}
+let rerankPuts: RerankPutRecord[] = [];
+
 /** 桩掉 fetch：GET /config/models 视图来自 fixture，PUT 记录请求体 */
 function stubFetch(): void {
   puts = [];
+  rerankPuts = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
@@ -39,6 +45,18 @@ function stubFetch(): void {
         return respond({
           hash: 'h2',
           applied: 'next-run',
+          affectedAgents: [],
+          backupPath: '/backup',
+        });
+      }
+      if (method === 'PUT' && pathname.endsWith('/config/models/rerank')) {
+        const body = init?.body
+          ? (JSON.parse(init.body) as { rerank: Record<string, unknown>; hash: string })
+          : { rerank: {}, hash: '' };
+        rerankPuts.push({ body });
+        return respond({
+          hash: 'h2',
+          applied: 'restart-required',
           affectedAgents: [],
           backupPath: '/backup',
         });
@@ -207,5 +225,39 @@ describe('ModelSettingsPanel 适配插件警告（跳过+归因方案）', () =>
     render(<ModelSettingsPanel />);
     await openProvider();
     expect(screen.queryByTestId('plugin-state-warning')).toBeNull();
+  });
+});
+
+describe('ModelSettingsPanel · 重排模型分区', () => {
+  it('填写模型名并保存 → PUT /config/models/rerank；apiKey 留空不落键', async () => {
+    setLang('zh');
+    stubFetch();
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('重排模型（models.rerank）')).toBeTruthy());
+    const section = screen
+      .getByText('重排模型（models.rerank）')
+      .closest('.set-levels') as HTMLElement;
+    fireEvent.change(within(section).getByPlaceholderText('bge-reranker / bge-reranker-v2'), {
+      target: { value: 'bge-reranker' },
+    });
+    fireEvent.click(within(section).getByRole('button', { name: '保存（需重启生效）' }));
+    await waitFor(() => expect(rerankPuts).toHaveLength(1));
+    expect(rerankPuts[0]!.body.rerank).toMatchObject({ type: 'cohere', model: 'bge-reranker' });
+    expect(rerankPuts[0]!.body.rerank.apiKey).toBeUndefined();
+  });
+
+  it('重排模型名为空 → 校验拦截，不发请求', async () => {
+    setLang('zh');
+    stubFetch();
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('重排模型（models.rerank）')).toBeTruthy());
+    const section = screen
+      .getByText('重排模型（models.rerank）')
+      .closest('.set-levels') as HTMLElement;
+    fireEvent.click(within(section).getByRole('button', { name: '保存（需重启生效）' }));
+    await waitFor(() =>
+      expect(screen.getByText('重排模型名不能为空')).toBeTruthy(),
+    );
+    expect(rerankPuts).toHaveLength(0);
   });
 });

@@ -79,6 +79,22 @@ export const zh = {
   'modelSettings.embeddingClearedRestart': '已移除向量模型配置，重启后退回关键词检索。',
   'modelSettings.embeddingClear': '移除向量模型配置',
   'modelSettings.embeddingModelRequired': '向量模型名不能为空',
+  'modelSettings.embeddingPathLabel': '请求 Path（可选）',
+  'modelSettings.embeddingPathHint':
+    '缺省拼 /embeddings（ollama=/api/embeddings）；llama.cpp 填 /v1/embeddings，或 Base URL 填到 /v1、此处留空。',
+  'modelSettings.rerankTitle': '重排模型（models.rerank）',
+  'modelSettings.rerankHint':
+    '知识库混合检索的精排段共用；未配置时检索维持融合排序。独立填写，不继承 provider。重排分只可批内排序，不做阈值、不跨批比较。',
+  'modelSettings.rerankNotConfigured': '当前未配置：检索维持融合排序。',
+  'modelSettings.rerankBaseUrlHint':
+    'API 前缀（不带版本段）；llama.cpp 填 http://127.0.0.1:18380——缺省 path 自带 /v1/rerank。',
+  'modelSettings.rerankPathHint':
+    '缺省 cohere/voyage=/v1/rerank、tei=/rerank（已含版本段）；llama.cpp 留空即可，或显式填 /v1/rerank 并把 Base URL 只填主机。',
+  'modelSettings.rerankTopNPlaceholder': '精排条数（如 8）',
+  'modelSettings.rerankSavedRestart': '已保存。请重启后生效。',
+  'modelSettings.rerankClearedRestart': '已移除重排模型配置，重启后检索维持融合排序。',
+  'modelSettings.rerankClear': '移除重排模型配置',
+  'modelSettings.rerankModelRequired': '重排模型名不能为空',
   'modelSettings.appliedHot': '立即生效',
   'modelSettings.savedAffected': '已保存，新会话生效（影响 {agents}）',
   'modelSettings.saved': '已保存，新会话生效',
@@ -297,6 +313,23 @@ export const en: Record<keyof typeof zh, string> = {
     'Embedding configuration removed; restart to fall back to keyword retrieval.',
   'modelSettings.embeddingClear': 'Remove embedding configuration',
   'modelSettings.embeddingModelRequired': 'Embedding model name cannot be empty',
+  'modelSettings.embeddingPathLabel': 'Request path (optional)',
+  'modelSettings.embeddingPathHint':
+    'Defaults to /embeddings (ollama=/api/embeddings); for llama.cpp use /v1/embeddings, or put /v1 in Base URL and leave this empty.',
+  'modelSettings.rerankTitle': 'Rerank model (models.rerank)',
+  'modelSettings.rerankHint':
+    'Shared by the precision-rerank stage of knowledge hybrid retrieval; without it, retrieval keeps fusion ordering. Fill independently (no provider inheritance). Rerank scores are batch-ordinal only — never thresholds, never cross-batch.',
+  'modelSettings.rerankNotConfigured': 'Not configured: retrieval keeps fusion ordering.',
+  'modelSettings.rerankBaseUrlHint':
+    'API prefix (no version segment); for llama.cpp use http://127.0.0.1:18380 — the default path already includes /v1/rerank.',
+  'modelSettings.rerankPathHint':
+    'Defaults to cohere/voyage=/v1/rerank, tei=/rerank (version segment included); leave empty for llama.cpp, or set /v1/rerank explicitly with Base URL as the bare host.',
+  'modelSettings.rerankTopNPlaceholder': 'Top N (e.g. 8)',
+  'modelSettings.rerankSavedRestart': 'Saved. Restart to apply.',
+  'modelSettings.rerankClearedRestart':
+    'Rerank configuration removed; after restart retrieval keeps fusion ordering.',
+  'modelSettings.rerankClear': 'Remove rerank configuration',
+  'modelSettings.rerankModelRequired': 'Rerank model name cannot be empty',
   'modelSettings.appliedHot': 'Applied immediately',
   'modelSettings.savedAffected': 'Saved; applies to new sessions (affects {agents})',
   'modelSettings.saved': 'Saved; applies to new sessions',

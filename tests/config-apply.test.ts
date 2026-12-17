@@ -1046,4 +1046,53 @@ describe('ConfigApplyService — P3（护栏/回滚/审计/模板）', () => {
     await apply.createAgent({ agent: { id: 'helper', model: 'standard' }, agentsMd: '# p', hash: before.hash });
     expect(() => apply.saveAgentAsTemplate('helper', { id: 'coder' })).toThrow(/冲突/);
   });
+
+  it('models.rerank：updateRerank 写盘 + apiKey 留空保留 + 占位符还原 + clearRerank', async () => {
+    const before = service.read();
+    const r1 = await apply.updateRerank(
+      {
+        type: 'cohere',
+        model: 'bge-reranker',
+        baseUrl: 'http://127.0.0.1:18380/v1',
+        apiKey: '${TEST_OPENAI_KEY}',
+      },
+      before.hash,
+    );
+    expect(r1.applied).toBe('restart-required');
+    let models = service.read().raw.models as Record<string, unknown>;
+    expect((models.rerank as Record<string, unknown>).model).toBe('bge-reranker');
+
+    // 留空 apiKey = 保留现有值（与 embedding/provider 同语义）
+    const r2 = await apply.updateRerank({ type: 'cohere', model: 'bge-reranker' }, r1.hash);
+    models = service.read().raw.models as Record<string, unknown>;
+    expect((models.rerank as Record<string, unknown>).apiKey).toBe('${TEST_OPENAI_KEY}');
+
+    // RedactedSecret 回显占位符不落盘：还原为现有值
+    const r3 = await apply.updateRerank(
+      {
+        type: 'cohere',
+        model: 'bge-reranker',
+        apiKey: { configured: true, ref: 'TEST_OPENAI_KEY' },
+      },
+      r2.hash,
+    );
+    models = service.read().raw.models as Record<string, unknown>;
+    expect((models.rerank as Record<string, unknown>).apiKey).toBe('${TEST_OPENAI_KEY}');
+
+    // 视图脱敏：回显形态而非明文/占位符
+    const view = apply.getModelsView();
+    expect(view.rerank!.apiKey).toEqual({ configured: true, ref: 'TEST_OPENAI_KEY' });
+    expect(JSON.stringify(view.rerank)).not.toContain('${TEST_OPENAI_KEY}');
+
+    await apply.clearRerank(r3.hash);
+    models = service.read().raw.models as Record<string, unknown>;
+    expect(models.rerank).toBeUndefined();
+  });
+
+  it('models.rerank：model 必填 fail-loud，不静默写半截配置', async () => {
+    const before = service.read();
+    await expect(apply.updateRerank({ type: 'cohere' }, before.hash)).rejects.toThrow(
+      /rerank\.model/,
+    );
+  });
 });

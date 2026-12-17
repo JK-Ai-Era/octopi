@@ -50,6 +50,23 @@ export interface RedactedEmbedding {
   [extra: string]: unknown;
 }
 
+/** 脱敏后的 rerank 视图（WebUI 重排模型分区回显） */
+export interface RedactedRerank {
+  /** 只回显是否配置 + 引用形态，绝不回显明文 */
+  apiKey: RedactedSecret;
+  enabled?: boolean;
+  type?: string;
+  model?: string;
+  baseUrl?: string;
+  path?: string;
+  topN?: number;
+  timeoutMs?: number;
+  apiKeyHeader?: string;
+  apiKeyPrefix?: string;
+  /** 兜底：未在 DTO 显式列出的键原样透传（防保存丢数据） */
+  [extra: string]: unknown;
+}
+
 /**
  * 脱敏 models.embedding（与 provider 同一套 apiKey 语义）
  *
@@ -57,11 +74,26 @@ export interface RedactedEmbedding {
  * @returns 副本视图，apiKey 替换为 RedactedSecret
  */
 export function redactEmbedding(cfg: Record<string, unknown>): RedactedEmbedding {
+  return redactModelNode<RedactedEmbedding>(cfg);
+}
+
+/**
+ * 脱敏 models.rerank（与 embedding 同一套 apiKey 语义）
+ *
+ * @param cfg - 原始 rerank 配置段
+ * @returns 副本视图，apiKey 替换为 RedactedSecret
+ */
+export function redactRerank(cfg: Record<string, unknown>): RedactedRerank {
+  return redactModelNode<RedactedRerank>(cfg);
+}
+
+/** flat 模型节点共用脱敏（唯一实现点：apiKey → RedactedSecret，其余透传） */
+function redactModelNode<T extends { apiKey: RedactedSecret }>(cfg: Record<string, unknown>): T {
   const { apiKey, ...rest } = cfg;
   return {
     ...rest,
     apiKey: redactSecret(typeof apiKey === 'string' ? apiKey : undefined),
-  };
+  } as T;
 }
 
 const ENV_REF_PATTERN = /^\$\{(\w+)(?::-.*?)?\}$/;
