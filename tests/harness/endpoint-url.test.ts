@@ -12,6 +12,8 @@ import {
   rerankDefaultPath,
   resolveEmbeddingRequestUrl,
   resolveRerankRequestUrl,
+  resolveSystemOneRequestUrl,
+  systemoneDefaultPath,
 } from '../../packages/engine/src/harness/capabilities/model-clients/endpoint-url.js';
 
 describe('joinEndpointUrl', () => {
@@ -71,5 +73,32 @@ describe('rerank 端点', () => {
     expect(
       resolveRerankRequestUrl({ type: 'cohere', baseUrl: 'http://127.0.0.1:18380/v1/rerank' }),
     ).toBe('http://127.0.0.1:18380/v1/rerank/v1/rerank');
+  });
+});
+
+describe('systemone 端点', () => {
+  it('缺省 path=/v1/systemone；显式 path 覆盖（百炼 compatible-mode）', () => {
+    expect(systemoneDefaultPath()).toBe('/v1/systemone');
+    expect(systemoneDefaultPath('')).toBe('/v1/systemone');
+    expect(systemoneDefaultPath('/compatible-mode/v1/systemone')).toBe(
+      '/compatible-mode/v1/systemone',
+    );
+    expect(resolveSystemOneRequestUrl({ baseUrl: 'http://127.0.0.1:18380' })).toBe(
+      'http://127.0.0.1:18380/v1/systemone',
+    );
+    expect(
+      resolveSystemOneRequestUrl({
+        baseUrl: 'https://ws.cn-beijing.maas.aliyuncs.com',
+        path: '/compatible-mode/v1/systemone',
+      }),
+    ).toBe('https://ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone');
+  });
+
+  it('baseUrl 未填/纯空白 → null；粘完整端点 → 如实输出双拼', () => {
+    expect(resolveSystemOneRequestUrl({})).toBeNull();
+    expect(resolveSystemOneRequestUrl({ baseUrl: '   ' })).toBeNull();
+    expect(resolveSystemOneRequestUrl({ baseUrl: 'http://h/v1/systemone' })).toBe(
+      'http://h/v1/systemone/v1/systemone',
+    );
   });
 });

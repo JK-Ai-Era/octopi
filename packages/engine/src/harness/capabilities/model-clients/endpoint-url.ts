@@ -1,5 +1,5 @@
 /**
- * 端点 URL 拼接 —— embedding / rerank 客户端与 WebUI 配置预览的唯一实现点。
+ * 端点 URL 拼接 —— embedding / rerank / systemone 客户端与 WebUI 配置预览的唯一实现点。
  *
  * 预览显示什么，运行期就请求什么：两侧共用本模块，不维护第二份拼接逻辑。
  */
@@ -90,4 +90,30 @@ export function resolveRerankRequestUrl(opts: {
   const base = normalizeEndpointBase(opts.baseUrl);
   if (!base) return null;
   return joinEndpointUrl(base, rerankDefaultPath(opts.type, opts.path));
+}
+
+/**
+ * systemone 请求 path 缺省：显式 path 优先；否则 /v1/systemone
+ *
+ * @param custom - 显式 path（可选；百炼 = /compatible-mode/v1/systemone）
+ * @returns 请求 path
+ */
+export function systemoneDefaultPath(custom?: string): string {
+  if (custom) return custom;
+  return '/v1/systemone';
+}
+
+/**
+ * systemone 最终请求 URL。启用必填 baseUrl（构造期 fail-loud）——未填/纯空白返回 null。
+ *
+ * @param opts - baseUrl 可空；path 显式覆盖缺省
+ * @returns 最终请求 URL；baseUrl 未填时 null
+ */
+export function resolveSystemOneRequestUrl(opts: {
+  baseUrl?: string;
+  path?: string;
+}): string | null {
+  const base = normalizeEndpointBase(opts.baseUrl);
+  if (!base) return null;
+  return joinEndpointUrl(base, systemoneDefaultPath(opts.path));
 }

@@ -21,9 +21,9 @@
       "@octopi-agent/gateway/web/runtime/store": ["../../packages/gateway/src/web/runtime/store.ts"],
       "@octopi-agent/gateway/web/conversation/types": ["../../packages/gateway/src/web/conversation/types.ts"],
       "@octopi-agent/gateway/*": ["../../packages/gateway/src/*"],
-      "@octopi-agent/engine/*": ["../../packages/engine/src/*"],
+      "@octopi-agent/engine/*": ["../../packages/engine/dist/*"],
       "@octopi-agent/core/loop/*": ["../../packages/core/dist/loop/*"],
-      "@octopi-agent/core/*": ["../../packages/core/src/core/*"]
+      "@octopi-agent/core/*": ["../../packages/core/dist/core/*"]
     }
   },
   "include": ["src"]

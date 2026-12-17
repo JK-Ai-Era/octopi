@@ -972,6 +972,44 @@ export interface RerankModelConfig {
   timeoutMs?: number;
 }
 
+/**
+ * DecisionModelConfig — 决策模型配置（TypeSafe System One 协议，POST …/v1/systemone）
+ *
+ * 放在 models 节点下：recall 门控 / RAG 后置判断 / 路由分派等微决策共用一份。
+ * 未配置（或 enabled=false）时消费点维持现有路径（LLM 往返或启发式），可降级。
+ *
+ * 协议单一（无方言）：平台差异只有 base 路径与可选头（如火山方舟
+ * ark-beta-systemone-api），用 `path`/`headers` 透传。
+ *
+ * 鉴权语义与 {@link EmbeddingModelConfig} 一致：
+ * - `apiKey` 为 `""`：强制无鉴权（即使 provider 有 key）
+ * - `apiKey` 未写出且配置了 `provider`：继承该 provider 的 apiKey
+ * - 两者都没有：无鉴权
+ */
+export interface DecisionModelConfig {
+  /** 显式关闭（缺省视为开启；仅当节点存在时才启用决策路径） */
+  enabled?: boolean;
+  /** 协议类型；现仅 systemone 一种（与 embedding/rerank 配置面同形） */
+  type?: 'systemone';
+  /** 引用 models.providers 的 key，继承 baseUrl；apiKey 仅在未写出时继承 */
+  provider?: string;
+  /** 模型名：自托管路由端点（llama.cpp/Ollama）必填；单模型托管可省 */
+  model?: string;
+  baseUrl?: string;
+  /** API Key；显式 "" = 强制无鉴权；未写出且配了 provider 时继承 provider 的 apiKey；否则不发鉴权头 */
+  apiKey?: string;
+  apiKeyHeader?: string;
+  apiKeyPrefix?: string;
+  /** 请求 path；缺省 /v1/systemone（百炼 = /compatible-mode/v1/systemone） */
+  path?: string;
+  /** 平台特有头透传（如火山方舟 ark-beta-systemone-api: true） */
+  headers?: Record<string, string>;
+  /** 单次调用问题数上限（缺省 16；协议上限 32，百炼限 16） */
+  maxQuestions?: number;
+  /** 请求超时 ms */
+  timeoutMs?: number;
+}
+
 /** 新格式的 models 配置 */
 export interface ModelsConfig {
   /** Provider 映射（key = provider 名称） */
@@ -982,6 +1020,8 @@ export interface ModelsConfig {
   embedding?: EmbeddingModelConfig;
   /** Rerank 模型配置（可选；knowledge/memory 共用） */
   rerank?: RerankModelConfig;
+  /** Decision 决策模型配置（可选；门控/路由等微决策共用） */
+  decision?: DecisionModelConfig;
 }
 
 

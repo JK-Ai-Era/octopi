@@ -55,11 +55,20 @@
     "rerank": {
       "enabled": true,
       "type": "cohere",
-      "baseUrl": "http://127.0.0.1:18380",
+      "baseUrl": "http://localhost:8080",
       "model": "bge-reranker",
       "path": "/v1/rerank",
       "apiKey": "${LLAMACPP_API_KEY}",
       "topN": 8
+    },
+    "decision": {
+      "enabled": true,
+      "type": "systemone",
+      "model": "active-decision-model",
+      "baseUrl": "http://localhost:8080",
+      "path": "/v1/systemone",
+      "apiKey": "${LLAMACPP_API_KEY}",
+      "maxQuestions": 16
     }
   },
 

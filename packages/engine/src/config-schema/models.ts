@@ -137,11 +137,40 @@ const RerankModelConfigSchema = z.object({
   timeoutMs: z.number().int().positive().optional(),
 });
 
+/**
+ * 决策模型（TypeSafe System One 协议）。
+ * 放在 models 节点下：recall 门控 / RAG 后置判断 / 路由分派等微决策共用。
+ * 未配置（或 enabled=false）时消费点维持现有路径（可降级）。
+ */
+const DecisionModelConfigSchema = z.object({
+  /** 显式关闭（缺省视为开启；仅当节点存在时才启用决策路径） */
+  enabled: z.boolean().optional(),
+  /** 协议类型；现仅 systemone 一种 */
+  type: z.literal('systemone').optional(),
+  /** 引用 models.providers 中的 key，继承 baseUrl；apiKey 仅在未写出时继承 */
+  provider: z.string().min(1).optional(),
+  /** 模型名：自托管路由端点（llama.cpp/Ollama）必填；单模型托管可省 */
+  model: z.string().min(1).optional(),
+  baseUrl: z.string().min(1).optional(),
+  /** API Key；显式 "" = 强制无鉴权；未写出且配了 provider 时继承 provider 的 apiKey；否则不发鉴权头 */
+  apiKey: z.string().optional(),
+  apiKeyHeader: z.string().optional(),
+  apiKeyPrefix: z.string().optional(),
+  /** 请求 path；缺省 /v1/systemone（百炼 = /compatible-mode/v1/systemone） */
+  path: z.string().min(1).optional(),
+  /** 平台特有头透传（如火山方舟 ark-beta-systemone-api: true） */
+  headers: z.record(z.string(), z.string()).optional(),
+  /** 单次调用问题数上限（缺省 16；协议上限 32，百炼限 16） */
+  maxQuestions: z.number().int().min(1).max(32).optional(),
+  timeoutMs: z.number().int().positive().optional(),
+});
+
 export const ModelsConfigSchema = z.object({
   providers: z.record(z.string(), ModelProviderConfigSchema),
   level: z.record(z.string(), LevelConfigSchema).optional(),
   embedding: EmbeddingModelConfigSchema.optional(),
   rerank: RerankModelConfigSchema.optional(),
+  decision: DecisionModelConfigSchema.optional(),
 });
 
 export const ModelDefinitionSchema = z.object({
@@ -164,5 +193,6 @@ export const DefaultsSchema = z.object({
 
 export const EmbeddingModelConfigSchemaExport = EmbeddingModelConfigSchema;
 export const RerankModelConfigSchemaExport = RerankModelConfigSchema;
+export const DecisionModelConfigSchemaExport = DecisionModelConfigSchema;
 export const ModelProviderConfigSchemaExport = ModelProviderConfigSchema;
 export const ModelCapabilitySchemaExport = ModelCapabilitySchema;

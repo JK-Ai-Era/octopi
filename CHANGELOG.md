@@ -6,6 +6,41 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.0 (2026-12-18)
+
+### feat(models): decision model support — models.decision + SystemOneClient (TypeSafe System One)
+
+- **`models.decision` 配置**（与 embedding/rerank 平级单槽）：model/baseUrl/path/apiKey/headers/
+  maxQuestions/timeoutMs + provider 引用鉴权继承（`apiKey:""` = 强制无鉴权）；suite→gateway
+  五路映射（守卫测试同步）；schema 重生成；example 样例（顺带把 rerank 样例里的个人端口换成
+  llama.cpp 默认端口示例）。
+- **SystemOneClient**（`capabilities/model-clients/systemone.ts`）：`{state, questions}` 请求
+  （noul/choice/score 三类类型化问题），前置校验 fail-fast（问题数 ≤16/协议上限 32、choice
+  2–255、score 2–10、instructions 非空），**全量概率结构原样解析**（probabilities/confidence/
+  legend 不重算不归一，confidence 语义注释标明为分布集中度），协议原子性校验（缺任一答案即
+  协议违例抛错）。鉴权头收编 `auth-headers.ts` 单源（rerank 同用，消除双份实现）。
+- **`systemone-from-models` 工厂**：启用判据（model/baseUrl/provider 任一线索；单模型托管可不写
+  model）、provider 引用继承 baseUrl/apiKey、缺 baseUrl fail-loud、boot 期 tryCreate warn 降级
+  （消费点维持现有路径）。
+- **WebUI 决策分区**：表单 + 实时拼接预览（预览即契约，与客户端同一拼接实现）+ `PUT/DELETE
+  /config/models/decision` + 脱敏视图；配置回滚 L3 段对比纳入 models.decision。
+- **实测修正**（llama.cpp Artemis-Decision-9B 真实调用）：score 答案 `probabilities` 为索引
+  字符串→概率**对象**（非数组）、`legend` 为索引→描述对象——解析双形态兼容并原样保留。
+  冒烟 PASS：noul/choice/score 三类问题返回全量概率结构（`usage.output_tokens` 恒 0）。
+- 测试：systemone-client（请求形状/校验/解析/鉴权，11 例）、systemone-from-models（3 例）、
+  endpoint-url systemone（2 例）、config-apply decision（2 例）、WebUI 决策分区（1 例）。
+- **独立评审修复**（Tester，0 blocker / 1 major / 5 minor / 5 nit，逐条核实后修）：
+  M-1 WebUI 保存丢未建模键（`headers`/`provider`/`request`）→ 三表单统一 `mergeExtras`
+  透传袋（表单未建模键原样保留、apiKey 脱敏占位绝不回写）；m-1 协议解析补跨字段一致性
+  （choice∈probabilities、score∈0..n-1、分布/legend 与 criteria 对齐、confidence∈[0,1]）；
+  m-2 启用判据收编单源 `hasDecisionClue`（修 `??` 空串短路，引擎/服务端/前端三处同源）；
+  m-3 embedding 鉴权头收编 `auth-headers.ts`（「唯一实现点」声明归真）；m-4 构造拼接改走
+  `resolveSystemOneRequestUrl` 单源（预览即契约）；m-5 harness 公开面补 systemone 导出；
+  n-1/n-2/n-3/n-4 校验对称、空容器 state/负 timeoutMs 拒绝、文案补 provider、关闭态可保存。
+- **基建根修**（顺带还债）：webui tsconfig 原以严口径（noUnusedLocals + ES2022 lib）直查
+  engine/core **源码**，clean build 震掉增量缓存即爆出存量死代码与 lib 差异全量误报——
+  paths 改指向两包构建声明（dist/*.d.ts），消费方不再 type-check 别人源码。
+
 ## v0.156.4 (2026-12-18)
 
 ### fix(webui): drop machine-specific port from rerank Base URL hint

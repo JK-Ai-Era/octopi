@@ -474,6 +474,22 @@ export {
   isRerankEnabled,
   resolveRerankEndpoint,
 } from './capabilities/model-clients/rerank-from-models.js';
+export {
+  createSystemOneClient,
+  validateSystemOneQuestions,
+  type SystemOneClient,
+  type SystemOneConfig,
+  type SystemOneQuestion,
+  type SystemOneResult,
+  type SystemOneAnswer,
+} from './capabilities/model-clients/systemone.js';
+export {
+  createSystemOneClientFromModels,
+  tryCreateSystemOneClientFromModels,
+  isDecisionEnabled,
+  hasDecisionClue,
+  resolveDecisionEndpoint,
+} from './capabilities/model-clients/systemone-from-models.js';
 
 // ── Memory 领域类型 ──
 export type { MemoryType, MemoryEntry, MemoryQuery, MemoryStats, MemoryStore } from './memory/types.js';

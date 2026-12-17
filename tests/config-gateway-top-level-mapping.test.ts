@@ -36,8 +36,8 @@ const CLASSIFICATION: Record<string, Classification> = {
   models: {
     kind: 'mapped',
     target: 'levels',
-    // models 段拆四路映射：providers→modelProviders、level→levels、embedding→embedding、rerank→rerank
-    targets: ['levels', 'modelProviders', 'embedding', 'rerank'],
+    // models 段拆五路映射：providers→modelProviders、level→levels、embedding/rerank/decision 各→同名
+    targets: ['levels', 'modelProviders', 'embedding', 'rerank', 'decision'],
   },
   defaults: { kind: 'host-consumed', where: 'resolveModelConfig (src/config.ts)' },
   plugins: { kind: 'mapped', target: 'plugins' },
@@ -97,6 +97,7 @@ function fullyPopulatedConfig(): NormalizedHarnessConfig {
       level: { mini: { primary: 'test/m1' } },
       embedding: { provider: 'test', model: 'e1' },
       rerank: { provider: 'test', model: 'r1' },
+      decision: { provider: 'test', model: 'd1' },
     },
     flatModels: [],
     agents: [agentConfig()],

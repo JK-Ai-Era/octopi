@@ -95,6 +95,19 @@ export const zh = {
   'modelSettings.rerankClearedRestart': '已移除重排模型配置，重启后检索维持融合排序。',
   'modelSettings.rerankClear': '移除重排模型配置',
   'modelSettings.rerankModelRequired': '重排模型名不能为空',
+  'modelSettings.decisionTitle': '决策模型（models.decision）',
+  'modelSettings.decisionHint':
+    'recall 门控 / RAG 后置判断 / 路由分派等微决策共用；未配置时各消费点维持现有路径。协议单一（TypeSafe System One），平台差异用 Path / 请求头透传；输出为带概率的结构化判断。',
+  'modelSettings.decisionNotConfigured': '当前未配置：微决策走现有路径。',
+  'modelSettings.decisionBaseUrlHint': 'API 前缀（不带版本段，只填到 主机:端口）；缺省 path 自带 /v1/systemone。',
+  'modelSettings.decisionPathHint':
+    '缺省 /v1/systemone；百炼填 /compatible-mode/v1/systemone，火山方舟填 /api/v1/systemone。',
+  'modelSettings.decisionModelHint': '自托管路由端点（llama.cpp/Ollama）必填；单模型托管可省。',
+  'modelSettings.decisionMaxQuestionsPlaceholder': '问题数上限（缺省 16）',
+  'modelSettings.decisionSavedRestart': '已保存。请重启后生效。',
+  'modelSettings.decisionClearedRestart': '已移除决策模型配置，重启后微决策走现有路径。',
+  'modelSettings.decisionClear': '移除决策模型配置',
+  'modelSettings.decisionConfigRequired': '决策配置至少填 Base URL、模型名或 provider 引用其一',
   'modelSettings.endpointPreviewLabel': '实际请求',
   'modelSettings.endpointPreviewEmpty': '填 Base URL 后显示实际请求地址',
   'modelSettings.endpointPreviewDefaultNote': '（未填 Base URL，使用缺省端点）',
@@ -333,6 +346,23 @@ export const en: Record<keyof typeof zh, string> = {
     'Rerank configuration removed; after restart retrieval keeps fusion ordering.',
   'modelSettings.rerankClear': 'Remove rerank configuration',
   'modelSettings.rerankModelRequired': 'Rerank model name cannot be empty',
+  'modelSettings.decisionTitle': 'Decision model (models.decision)',
+  'modelSettings.decisionHint':
+    'Shared by micro-decisions (recall gating / RAG post-judgment / routing); without it, each consumer keeps its current path. Single protocol (TypeSafe System One); platform differences go through Path / headers. Output is a structured judgment with probability distributions.',
+  'modelSettings.decisionNotConfigured': 'Not configured: micro-decisions keep their current path.',
+  'modelSettings.decisionBaseUrlHint':
+    'API prefix (no version segment; host:port only); the default path already includes /v1/systemone.',
+  'modelSettings.decisionPathHint':
+    'Defaults to /v1/systemone; Bailian uses /compatible-mode/v1/systemone, Volcano Ark uses /api/v1/systemone.',
+  'modelSettings.decisionModelHint':
+    'Required for self-hosted routing endpoints (llama.cpp/Ollama); optional for single-model hosts.',
+  'modelSettings.decisionMaxQuestionsPlaceholder': 'Max questions (default 16)',
+  'modelSettings.decisionSavedRestart': 'Saved. Restart to apply.',
+  'modelSettings.decisionClearedRestart':
+    'Decision configuration removed; after restart micro-decisions keep their current path.',
+  'modelSettings.decisionClear': 'Remove decision configuration',
+  'modelSettings.decisionConfigRequired':
+    'Decision config needs Base URL, model name or provider ref (at least one)',
   'modelSettings.endpointPreviewLabel': 'Actual request',
   'modelSettings.endpointPreviewEmpty': 'Fill Base URL to see the actual request URL',
   'modelSettings.endpointPreviewDefaultNote': '(no Base URL; using the default endpoint)',

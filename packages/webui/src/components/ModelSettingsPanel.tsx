@@ -19,7 +19,9 @@ import { modelAcceptsInput, type ModelInputType } from '@octopi-agent/core/types
 import {
   resolveEmbeddingRequestUrl,
   resolveRerankRequestUrl,
+  resolveSystemOneRequestUrl,
 } from '@octopi-agent/engine/harness/capabilities/model-clients/endpoint-url.js';
+import { hasDecisionClue } from '@octopi-agent/engine/harness/capabilities/model-clients/systemone-from-models.js';
 
 interface ModelRow {
   id: string;
@@ -310,9 +312,100 @@ function rerankFormToConfig(form: RerankForm): Record<string, unknown> {
   return cfg;
 }
 
+/**
+ * 决策模型表单（models.decision）— 与向量/重排同为共享能力分区，独立填写。
+ * 协议单一（TypeSafe System One）：平台差异用 Path / 请求头（headers 请手改配置文件）。
+ */
+interface DecisionForm {
+  enabled: boolean;
+  model: string;
+  baseUrl: string;
+  path: string;
+  apiKey: string;
+  maxQuestions: string;
+  timeoutMs: string;
+  apiKeyHeader: string;
+  apiKeyPrefix: string;
+}
+
+const EMPTY_DECISION_FORM: DecisionForm = {
+  enabled: true,
+  model: '',
+  baseUrl: '',
+  path: '',
+  apiKey: '',
+  maxQuestions: '',
+  timeoutMs: '',
+  apiKeyHeader: '',
+  apiKeyPrefix: '',
+};
+
+/** 视图 DTO → 表单（apiKey 不回显明文，留空=保留现有） */
+function decisionFormFromView(view: ConfigModelsViewDto['decision']): DecisionForm {
+  if (!view) return EMPTY_DECISION_FORM;
+  return {
+    enabled: view.enabled !== false,
+    model: String(view.model ?? ''),
+    baseUrl: String(view.baseUrl ?? ''),
+    path: String(view.path ?? ''),
+    apiKey: '',
+    maxQuestions: view.maxQuestions != null ? String(view.maxQuestions) : '',
+    timeoutMs: view.timeoutMs != null ? String(view.timeoutMs) : '',
+    apiKeyHeader: String(view.apiKeyHeader ?? ''),
+    apiKeyPrefix: String(view.apiKeyPrefix ?? ''),
+  };
+}
+
+/** 表单 → 配置片段（空可选字段不落盘；apiKey 留空则整个键不写＝保留现有） */
+function decisionFormToConfig(form: DecisionForm): Record<string, unknown> {
+  const cfg: Record<string, unknown> = { type: 'systemone' };
+  if (!form.enabled) cfg.enabled = false;
+  if (form.model.trim()) cfg.model = form.model.trim();
+  if (form.baseUrl.trim()) cfg.baseUrl = form.baseUrl.trim();
+  if (form.path.trim()) cfg.path = form.path.trim();
+  if (form.apiKey.trim()) cfg.apiKey = form.apiKey.trim();
+  const maxQuestions = parseNumberField(form.maxQuestions, 'maxQuestions');
+  if (maxQuestions != null) cfg.maxQuestions = maxQuestions;
+  const timeoutMs = parseNumberField(form.timeoutMs, 'timeoutMs');
+  if (timeoutMs != null) cfg.timeoutMs = timeoutMs;
+  if (form.apiKeyHeader.trim()) cfg.apiKeyHeader = form.apiKeyHeader.trim();
+  if (form.apiKeyPrefix.trim()) cfg.apiKeyPrefix = form.apiKeyPrefix.trim();
+  return cfg;
+}
+
 /** 409 冲突（乐观锁）：文件被外部修改 → 提示并重载（#7 冲突可恢复） */
 function isConflictError(err: unknown): boolean {
   return err instanceof Error && /HTTP 409/.test(err.message);
+}
+
+/** 表单已建模键（保存时由表单值接管）；apiKey 永不从视图回写（脱敏占位绝不落盘） */
+const EMBEDDING_FORM_KEYS = [
+  'enabled', 'type', 'model', 'baseUrl', 'apiKey', 'dimensions', 'maxBatchSize',
+  'timeoutMs', 'path', 'apiKeyHeader', 'apiKeyPrefix', 'supportsBatch', 'vectorEngine',
+] as const;
+const RERANK_FORM_KEYS = [
+  'enabled', 'type', 'model', 'baseUrl', 'apiKey', 'path', 'topN', 'timeoutMs',
+  'apiKeyHeader', 'apiKeyPrefix',
+] as const;
+const DECISION_FORM_KEYS = [
+  'enabled', 'type', 'model', 'baseUrl', 'apiKey', 'path', 'maxQuestions', 'timeoutMs',
+  'apiKeyHeader', 'apiKeyPrefix',
+] as const;
+
+/**
+ * 保存合并（防保存丢数据）：视图里表单未建模的键（provider/headers/request 等）
+ * 原样透传，表单显式字段覆盖其上；apiKey 永不从视图回写。
+ */
+function mergeExtras(
+  view: Record<string, unknown> | null | undefined,
+  cfg: Record<string, unknown>,
+  known: readonly string[],
+): Record<string, unknown> {
+  const extras: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(view ?? {})) {
+    if (k !== 'apiKey' && !known.includes(k)) extras[k] = v;
+  }
+  return { ...extras, ...cfg };
 }
 
 export function ModelSettingsPanel() {
@@ -336,6 +429,8 @@ export function ModelSettingsPanel() {
   const [embeddingConfigured, setEmbeddingConfigured] = useState(false);
   const [rerank, setRerank] = useState<RerankForm>(EMPTY_RERANK_FORM);
   const [rerankConfigured, setRerankConfigured] = useState(false);
+  const [decision, setDecision] = useState<DecisionForm>(EMPTY_DECISION_FORM);
+  const [decisionConfigured, setDecisionConfigured] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -351,6 +446,9 @@ export function ModelSettingsPanel() {
       // 重排模型：视图为 null 表示未配置（检索维持融合排序）
       setRerank(rerankFormFromView(modelsView.rerank));
       setRerankConfigured(modelsView.rerank !== null);
+      // 决策模型：视图为 null 表示未配置（微决策走现有路径）
+      setDecision(decisionFormFromView(modelsView.decision));
+      setDecisionConfigured(modelsView.decision !== null);
       setLevels(
         Object.entries(modelsView.level ?? {}).map(([name, lv]) => {
           const v = lv as { primary?: string; fallback?: string[] };
@@ -607,7 +705,10 @@ export function ModelSettingsPanel() {
     setError(null);
     setNotice(null);
     try {
-      await client.updateModelEmbedding(embeddingFormToConfig(embedding), view?.hash ?? '');
+      await client.updateModelEmbedding(
+        mergeExtras(view?.embedding, embeddingFormToConfig(embedding), EMBEDDING_FORM_KEYS),
+        view?.hash ?? '',
+      );
       // 该接口恒返回 restart-required：不谎报已生效
       setNotice(t('modelSettings.embeddingSavedRestart'));
       await reload();
@@ -648,7 +749,10 @@ export function ModelSettingsPanel() {
     setError(null);
     setNotice(null);
     try {
-      await client.updateModelRerank(rerankFormToConfig(rerank), view?.hash ?? '');
+      await client.updateModelRerank(
+        mergeExtras(view?.rerank, rerankFormToConfig(rerank), RERANK_FORM_KEYS),
+        view?.hash ?? '',
+      );
       // 该接口恒返回 restart-required：不谎报已生效
       setNotice(t('modelSettings.rerankSavedRestart'));
       await reload();
@@ -666,6 +770,55 @@ export function ModelSettingsPanel() {
     try {
       await client.clearModelRerank(view?.hash ?? '');
       setNotice(t('modelSettings.rerankClearedRestart'));
+      await reload();
+    } catch (err) {
+      await handleWriteError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** decision 字段更新（受控表单） */
+  const setDec = (patch: Partial<DecisionForm>) => setDecision((p) => ({ ...p, ...patch }));
+
+  const saveDecision = async () => {
+    // 启用判据单源 hasDecisionClue（含 provider 线索）；仅关闭启用态允许无线索保存
+    if (
+      decision.enabled &&
+      !hasDecisionClue({
+        model: decision.model,
+        baseUrl: decision.baseUrl,
+        provider: view?.decision?.provider,
+      })
+    ) {
+      setError(t('modelSettings.decisionConfigRequired'));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await client.updateModelDecision(
+        mergeExtras(view?.decision, decisionFormToConfig(decision), DECISION_FORM_KEYS),
+        view?.hash ?? '',
+      );
+      // 该接口恒返回 restart-required：不谎报已生效
+      setNotice(t('modelSettings.decisionSavedRestart'));
+      await reload();
+    } catch (err) {
+      await handleWriteError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearDecision = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await client.clearModelDecision(view?.hash ?? '');
+      setNotice(t('modelSettings.decisionClearedRestart'));
       await reload();
     } catch (err) {
       await handleWriteError(err);
@@ -1284,6 +1437,108 @@ export function ModelSettingsPanel() {
           {rerankConfigured && (
             <button type="button" className="btn-ghost" onClick={clearRerank} disabled={busy}>
               {t('modelSettings.rerankClear')}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/*
+        决策模型（models.decision）：与向量/重排并列的共享能力分区，独立填写。
+        协议单一（TypeSafe System One）：输出为带概率的结构化判断，只做「判断类」微决策。
+      */}
+      <div className="set-levels">
+        <h3>{t('modelSettings.decisionTitle')}</h3>
+        <div className="small muted">{t('modelSettings.decisionHint')}</div>
+        {!decisionConfigured && (
+          <div className="small muted">{t('modelSettings.decisionNotConfigured')}</div>
+        )}
+
+        <div className="set-level-row">
+          <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input
+              type="checkbox"
+              checked={decision.enabled}
+              onChange={(e) => setDec({ enabled: e.target.checked })}
+            />
+            {t('modelSettings.embeddingEnabled')}
+          </label>
+        </div>
+
+        <label className="set-field">
+          <span>{t('modelSettings.embeddingModel')}</span>
+          <input
+            className="set-input mono"
+            value={decision.model}
+            onChange={(e) => setDec({ model: e.target.value })}
+            placeholder="active-decision-model"
+          />
+          <span className="small muted">{t('modelSettings.decisionModelHint')}</span>
+        </label>
+        <label className="set-field">
+          <span>Base URL</span>
+          <input
+            className="set-input mono"
+            value={decision.baseUrl}
+            onChange={(e) => setDec({ baseUrl: e.target.value })}
+            placeholder="http://localhost:8080"
+          />
+          <span className="small muted">{t('modelSettings.decisionBaseUrlHint')}</span>
+        </label>
+        <label className="set-field">
+          <span>API Key</span>
+          <input
+            className="set-input mono"
+            value={decision.apiKey}
+            onChange={(e) => setDec({ apiKey: e.target.value })}
+            placeholder={
+              decisionConfigured
+                ? t('modelSettings.embeddingKeyPlaceholder')
+                : t('modelSettings.apiKeyNewPlaceholder')
+            }
+          />
+        </label>
+        <label className="set-field">
+          <span>{t('modelSettings.embeddingPathLabel')}</span>
+          <input
+            className="set-input mono"
+            value={decision.path}
+            onChange={(e) => setDec({ path: e.target.value })}
+            placeholder="/v1/systemone"
+          />
+          <span className="small muted">{t('modelSettings.decisionPathHint')}</span>
+        </label>
+        {/* 拼接结果预览：显示的就是运行期真实请求的 URL（与客户端同一拼接实现） */}
+        <div className="set-field">
+          <span className="small muted">{t('modelSettings.endpointPreviewLabel')}</span>
+          <span className="small mono" data-testid="decision-endpoint-preview">
+            {resolveSystemOneRequestUrl({
+              baseUrl: decision.baseUrl,
+              path: decision.path,
+            }) ?? t('modelSettings.endpointPreviewEmpty')}
+          </span>
+        </div>
+        <div className="set-level-row">
+          <input
+            className="set-input"
+            value={decision.maxQuestions}
+            onChange={(e) => setDec({ maxQuestions: e.target.value })}
+            placeholder={t('modelSettings.decisionMaxQuestionsPlaceholder')}
+          />
+          <input
+            className="set-input"
+            value={decision.timeoutMs}
+            onChange={(e) => setDec({ timeoutMs: e.target.value })}
+            placeholder={t('modelSettings.embeddingTimeoutPlaceholder')}
+          />
+        </div>
+
+        <div className="set-actions">
+          <button type="button" className="btn-secondary" onClick={saveDecision} disabled={busy}>
+            {busy ? t('modelSettings.saving') : t('modelSettings.saveAndRestart')}
+          </button>
+          {decisionConfigured && (
+            <button type="button" className="btn-ghost" onClick={clearDecision} disabled={busy}>
+              {t('modelSettings.decisionClear')}
             </button>
           )}
         </div>

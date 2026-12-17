@@ -1095,4 +1095,88 @@ describe('ConfigApplyService — P3（护栏/回滚/审计/模板）', () => {
       /rerank\.model/,
     );
   });
+
+  it('models.decision：updateDecision 写盘 + apiKey 留空保留 + 占位符还原 + clearDecision', async () => {
+    const before = service.read();
+    const r1 = await apply.updateDecision(
+      {
+        type: 'systemone',
+        model: 'active-decision-model',
+        baseUrl: 'http://localhost:8080',
+        apiKey: '${TEST_OPENAI_KEY}',
+      },
+      before.hash,
+    );
+    expect(r1.applied).toBe('restart-required');
+    let models = service.read().raw.models as Record<string, unknown>;
+    expect((models.decision as Record<string, unknown>).model).toBe('active-decision-model');
+
+    // 留空 apiKey = 保留现有值（与 embedding/rerank 同语义）
+    const r2 = await apply.updateDecision(
+      { type: 'systemone', model: 'active-decision-model' },
+      r1.hash,
+    );
+    models = service.read().raw.models as Record<string, unknown>;
+    expect((models.decision as Record<string, unknown>).apiKey).toBe('${TEST_OPENAI_KEY}');
+
+    // RedactedSecret 回显占位符不落盘：还原为现有值
+    const r3 = await apply.updateDecision(
+      {
+        type: 'systemone',
+        model: 'active-decision-model',
+        apiKey: { configured: true, ref: 'TEST_OPENAI_KEY' },
+      },
+      r2.hash,
+    );
+    models = service.read().raw.models as Record<string, unknown>;
+    expect((models.decision as Record<string, unknown>).apiKey).toBe('${TEST_OPENAI_KEY}');
+
+    const view = apply.getModelsView();
+    expect(view.decision!.apiKey).toEqual({ configured: true, ref: 'TEST_OPENAI_KEY' });
+    expect(JSON.stringify(view.decision)).not.toContain('${TEST_OPENAI_KEY}');
+
+    await apply.clearDecision(r3.hash);
+    models = service.read().raw.models as Record<string, unknown>;
+    expect(models.decision).toBeUndefined();
+  });
+
+  it('models.decision：无端点/模型线索 fail-loud（判据与引擎工厂同源）', async () => {
+    const before = service.read();
+    await expect(apply.updateDecision({ type: 'systemone' }, before.hash)).rejects.toThrow(
+      /model, baseUrl or provider/,
+    );
+  });
+
+  it('rollback 仅 models.decision 变化 → restart-required（L3 段含决策配置）', async () => {
+    // 1. 产生一个「无 models.decision」的备份
+    const before = service.read();
+    await apply.upsertProvider(
+      'temp',
+      {
+        baseUrl: 'https://t4.example.com/v1',
+        apiKey: 'sk-t4',
+        api: 'openai-completions',
+        models: [{ id: 'm' }],
+      },
+      before.hash,
+    );
+    const backups = apply.listBackups();
+    const target = backups[backups.length - 1]!; // 最旧 = 无 decision 的初始态
+
+    // 2. 当前写入 models.decision（模拟宿主配置了决策模型）
+    const mid = service.read();
+    await apply.updateDecision(
+      { type: 'systemone', model: 'm', baseUrl: 'http://x' },
+      mid.hash,
+    );
+
+    // 3. 回滚到无 decision 的备份 → L3 段变化：restart-required（不误报 next-run）
+    const now = service.read();
+    const result = await apply.rollbackTo(target.path, now.hash);
+    expect(result.applied).toBe('restart-required');
+    expect(
+      (service.read().raw.models as Record<string, unknown> | undefined)?.decision,
+    ).toBeUndefined();
+  });
 });
+

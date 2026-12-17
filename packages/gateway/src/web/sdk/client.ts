@@ -1155,6 +1155,22 @@ export interface RedactedRerankDto {
   [extra: string]: unknown;
 }
 
+/** 脱敏后的 decision 视图（决策模型分区回显；apiKey 只回显形态） */
+export interface RedactedDecisionDto {
+  enabled?: boolean;
+  type?: string;
+  model?: string;
+  baseUrl?: string;
+  path?: string;
+  maxQuestions?: number;
+  timeoutMs?: number;
+  apiKeyHeader?: string;
+  apiKeyPrefix?: string;
+  apiKey: RedactedSecretDto;
+  /** 兜底透传（防保存丢数据） */
+  [extra: string]: unknown;
+}
+
 /** 模型配置视图 */
 export interface ConfigModelsViewDto {
   providers: RedactedProviderDto[];
@@ -1163,6 +1179,8 @@ export interface ConfigModelsViewDto {
   embedding: RedactedEmbeddingDto | null;
   /** 未配置时 null（检索维持融合排序） */
   rerank: RedactedRerankDto | null;
+  /** 未配置时 null（微决策走现有路径） */
+  decision: RedactedDecisionDto | null;
   hash: string;
 }
 
@@ -3560,6 +3578,33 @@ export class OctopiClient {
   async clearModelRerank(hash: string): Promise<ConfigApplyResultDto> {
     const res = await this.deleteJson<{ ok: boolean; data: ConfigApplyResultDto }>(
       `/config/models/rerank?hash=${encodeURIComponent(hash)}`,
+    );
+    return res.data;
+  }
+
+  /**
+   * 写入决策模型配置（models.decision，整段替换）
+   *
+   * 生效边界是 restart-required：decision client 在消费点启动时装配。
+   *
+   * @param decision - decision 配置（apiKey 可为 `${VAR}`；缺省=保留现有值）
+   * @param hash - 乐观锁 hash
+   */
+  async updateModelDecision(
+    decision: Record<string, unknown>,
+    hash: string,
+  ): Promise<ConfigApplyResultDto> {
+    const res = await this.putJson<{ ok: boolean; data: ConfigApplyResultDto }>(
+      '/config/models/decision',
+      { decision, hash },
+    );
+    return res.data;
+  }
+
+  /** 移除决策模型配置（微决策走现有路径；需重启生效） */
+  async clearModelDecision(hash: string): Promise<ConfigApplyResultDto> {
+    const res = await this.deleteJson<{ ok: boolean; data: ConfigApplyResultDto }>(
+      `/config/models/decision?hash=${encodeURIComponent(hash)}`,
     );
     return res.data;
   }

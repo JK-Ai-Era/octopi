@@ -151,6 +151,8 @@ export interface GatewayConfig {
   embedding?: import('@octopi-agent/engine/config.js').EmbeddingModelConfig;
   /** models.rerank — 重排配置（knowledge/memory 共用） */
   rerank?: import('@octopi-agent/engine/config.js').RerankModelConfig;
+  /** models.decision — 决策配置（门控/路由等微决策共用） */
+  decision?: import('@octopi-agent/engine/config.js').DecisionModelConfig;
   /** models.providers — 供 embedding 继承 baseUrl/apiKey */
   modelProviders?: Record<string, import('@octopi-agent/engine/config.js').ModelProviderConfig>;
   /** models.level — 模型分级名（WebUI 模型目录） */

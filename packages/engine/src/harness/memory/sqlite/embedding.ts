@@ -19,6 +19,7 @@ import {
   joinEndpointUrl,
   normalizeEndpointBase,
 } from '../../capabilities/model-clients/endpoint-url.js';
+import { buildAuthHeaders } from '../../capabilities/model-clients/auth-headers.js';
 
 export interface EmbeddingProvider {
   /** 提供者名称 */
@@ -286,21 +287,11 @@ class HttpEmbeddingProvider implements EmbeddingProvider {
   }
 
   private buildHeaders(): Record<string, string> {
-    const headers: Record<string, string> = {
+    return {
       'Content-Type': 'application/json',
       ...(this.opts.headers ?? {}),
+      ...buildAuthHeaders(this.opts),
     };
-    const key = (this.opts.apiKey ?? '').trim();
-    if (!key) return headers;
-
-    const headerName = this.opts.apiKeyHeader ?? 'Authorization';
-    if (!headerName) return headers;
-
-    const prefix =
-      this.opts.apiKeyPrefix ??
-      (headerName.toLowerCase() === 'authorization' ? 'Bearer ' : '');
-    headers[headerName] = `${prefix}${key}`;
-    return headers;
   }
 
   private buildBody(input: string | string[]): Record<string, unknown> {

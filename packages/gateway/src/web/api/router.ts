@@ -3143,6 +3143,25 @@ export class WebApiRouter {
         return this.json(res, 200, { ok: true, data: result });
       }
 
+      // 决策模型（models.decision）：与向量/重排同边界——消费点启动时装配，restart-required
+      if (relativePath === '/config/models/decision' && method === 'PUT') {
+        const body = await this.readBody(req);
+        if (!body?.decision || typeof body.decision !== 'object') {
+          return this.json(res, 400, { ok: false, error: 'decision object is required' });
+        }
+        const result = await apply.updateDecision(
+          body.decision as Record<string, unknown>,
+          typeof body?.hash === 'string' ? body.hash : '',
+        );
+        return this.json(res, 200, { ok: true, data: result });
+      }
+
+      if (relativePath === '/config/models/decision' && method === 'DELETE') {
+        const hash = url.searchParams.get('hash') ?? '';
+        const result = await apply.clearDecision(hash);
+        return this.json(res, 200, { ok: true, data: result });
+      }
+
       // 浏览器引擎（arch/browser-capability.md §3.9；WebUI 设置页联动热生效）
       if (relativePath === '/config/browser' && method === 'GET') {
         return this.json(res, 200, { ok: true, data: apply.getBrowserView() });

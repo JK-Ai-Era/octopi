@@ -321,3 +321,186 @@ describe('ModelSettingsPanel · 端点拼接预览', () => {
     );
   });
 });
+
+describe('ModelSettingsPanel · 决策模型分区', () => {
+  it('缺线索前端拦截；填写后保存 → PUT /config/models/decision；预览联动', async () => {
+    setLang('zh');
+    const puts: Array<{ decision: Record<string, unknown>; hash: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const pathname = new URL(String(url)).pathname;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        const respond = (data: unknown): unknown =>
+          ({ ok: true, json: async () => ({ ok: true, data }) }) as unknown as Response;
+        if (method === 'PUT' && pathname.endsWith('/config/models/decision')) {
+          puts.push(
+            JSON.parse(String(init?.body ?? '{}')) as {
+              decision: Record<string, unknown>;
+              hash: string;
+            },
+          );
+          return respond({
+            hash: 'h2',
+            applied: 'restart-required',
+            affectedAgents: [],
+            backupPath: '/backup',
+          });
+        }
+        if (pathname.endsWith('/config/models/presets')) return respond([]);
+        return respond({
+          providers: [],
+          level: {},
+          embedding: null,
+          rerank: null,
+          decision: null,
+          hash: 'h1',
+        });
+      }),
+    );
+
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('决策模型（models.decision）')).toBeTruthy());
+    const section = screen
+      .getByText('决策模型（models.decision）')
+      .closest('.set-levels') as HTMLElement;
+
+    // 缺 Base URL/模型名 → 前端拦截，不发请求（与引擎 isDecisionEnabled 判据同源）
+    fireEvent.click(within(section).getByRole('button', { name: '保存（需重启生效）' }));
+    await waitFor(() =>
+      expect(screen.getByText('决策配置至少填 Base URL、模型名或 provider 引用其一')).toBeTruthy(),
+    );
+    expect(puts).toHaveLength(0);
+
+    fireEvent.change(within(section).getByPlaceholderText('active-decision-model'), {
+      target: { value: 'active-decision-model' },
+    });
+    fireEvent.change(within(section).getByPlaceholderText('http://localhost:8080'), {
+      target: { value: 'http://localhost:8080' },
+    });
+    // 预览即契约：显示的就是运行期真实请求
+    expect(screen.getByTestId('decision-endpoint-preview').textContent).toBe(
+      'http://localhost:8080/v1/systemone',
+    );
+
+    fireEvent.click(within(section).getByRole('button', { name: '保存（需重启生效）' }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]!.decision).toMatchObject({
+      type: 'systemone',
+      model: 'active-decision-model',
+      baseUrl: 'http://localhost:8080',
+    });
+  });
+});
+
+describe('ModelSettingsPanel · 未建模键透传（评审 M-1 回归锚）', () => {
+  it('已有 headers/provider → 保存后仍存在；apiKey 脱敏占位不回写', async () => {
+    setLang('zh');
+    const puts: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const pathname = new URL(String(url)).pathname;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        const respond = (data: unknown): unknown =>
+          ({ ok: true, json: async () => ({ ok: true, data }) }) as unknown as Response;
+        if (method === 'PUT' && pathname.endsWith('/config/models/decision')) {
+          puts.push(
+            (JSON.parse(String(init?.body ?? '{}')) as { decision: Record<string, unknown> })
+              .decision,
+          );
+          return respond({
+            hash: 'h2',
+            applied: 'restart-required',
+            affectedAgents: [],
+            backupPath: '/b',
+          });
+        }
+        if (pathname.endsWith('/config/models/presets')) return respond([]);
+        return respond({
+          providers: [],
+          level: {},
+          embedding: null,
+          rerank: null,
+          decision: {
+            enabled: true,
+            type: 'systemone',
+            model: 'm',
+            provider: 'gw',
+            apiKey: { configured: true, ref: 'X' },
+            headers: { 'ark-beta-systemone-api': 'true' },
+            maxQuestions: 8,
+          },
+          hash: 'h1',
+        });
+      }),
+    );
+
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('决策模型（models.decision）')).toBeTruthy());
+    const section = screen
+      .getByText('决策模型（models.decision）')
+      .closest('.set-levels') as HTMLElement;
+    fireEvent.click(within(section).getByRole('button', { name: '保存（需重启生效）' }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    const sent = puts[0]!;
+    expect(sent.headers).toEqual({ 'ark-beta-systemone-api': 'true' });
+    expect(sent.provider).toBe('gw');
+    expect(sent.model).toBe('m');
+    expect(sent.maxQuestions).toBe(8);
+    // 脱敏占位绝不回写（防保存丢数据的另一半：防写脏数据）
+    expect(sent.apiKey).toBeUndefined();
+  });
+
+  it('仅关闭启用态可无线索保存（评审 n-4）', async () => {
+    setLang('zh');
+    const puts: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const pathname = new URL(String(url)).pathname;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        const respond = (data: unknown): unknown =>
+          ({ ok: true, json: async () => ({ ok: true, data }) }) as unknown as Response;
+        if (method === 'PUT' && pathname.endsWith('/config/models/decision')) {
+          puts.push(
+            (JSON.parse(String(init?.body ?? '{}')) as { decision: Record<string, unknown> })
+              .decision,
+          );
+          return respond({
+            hash: 'h2',
+            applied: 'restart-required',
+            affectedAgents: [],
+            backupPath: '/b',
+          });
+        }
+        if (pathname.endsWith('/config/models/presets')) return respond([]);
+        return respond({
+          providers: [],
+          level: {},
+          embedding: null,
+          rerank: null,
+          decision: {
+            enabled: true,
+            type: 'systemone',
+            model: 'm',
+            baseUrl: 'http://x',
+            apiKey: { configured: true, ref: 'X' },
+          },
+          hash: 'h1',
+        });
+      }),
+    );
+
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('决策模型（models.decision）')).toBeTruthy());
+    const section = screen
+      .getByText('决策模型（models.decision）')
+      .closest('.set-levels') as HTMLElement;
+    // 关掉启用开关 → 无线索也允许保存
+    fireEvent.click(within(section).getByRole('checkbox'));
+    fireEvent.click(within(section).getByRole('button', { name: '保存（需重启生效）' }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]!.enabled).toBe(false);
+  });
+});

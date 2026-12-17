@@ -22,6 +22,7 @@
 
 import type { RerankApiType, RerankHttpMappingConfig } from '../../../config.js';
 import { joinEndpointUrl, normalizeEndpointBase, rerankDefaultPath } from './endpoint-url.js';
+import { buildAuthHeaders } from './auth-headers.js';
 
 export type { RerankApiType };
 
@@ -211,21 +212,11 @@ class HttpRerankProvider implements RerankProvider {
   }
 
   private buildHeaders(): Record<string, string> {
-    const headers: Record<string, string> = {
+    return {
       'Content-Type': 'application/json',
       ...(this.opts.headers ?? {}),
+      ...buildAuthHeaders(this.opts),
     };
-    const key = (this.opts.apiKey ?? '').trim();
-    if (!key) return headers;
-
-    const headerName = this.opts.apiKeyHeader ?? 'Authorization';
-    if (!headerName) return headers;
-
-    const prefix =
-      this.opts.apiKeyPrefix ??
-      (headerName.toLowerCase() === 'authorization' ? 'Bearer ' : '');
-    headers[headerName] = `${prefix}${key}`;
-    return headers;
   }
 
   private buildBody(query: string, documents: string[], topN?: number): Record<string, unknown> {
