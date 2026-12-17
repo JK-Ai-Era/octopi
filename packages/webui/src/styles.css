@@ -266,8 +266,36 @@ pre { font-family: var(--font-mono); font-size: 13px; }
 .left-sidebar { padding: 12px; overflow-y: auto; overflow-x: hidden; border-right: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
 .sidebar-section { padding: 12px; min-width: 0; overflow: hidden; flex-shrink: 0; }
 .sidebar-title { font-weight: 600; margin-bottom: 8px; }
-.agent-btn { text-align: left; width: 100%; min-width: 0; max-width: 100%; overflow: hidden; }
+/* ── Agent 列表：密集列表行（层带语言），不是圆角卡片墙（DESIGN.md 3d/7）──
+   两行布局：行1=名字 + 右侧执行面徽章；行2 左侧=运行中状态（模型名不进卡片）。
+   行2 保持最小高度占位：状态出现/消失不引发布局跳动 */
+.agent-list { display: grid; gap: 2px; }
+.agent-btn {
+  text-align: left; width: 100%; min-width: 0; max-width: 100%; overflow: hidden;
+  display: grid; gap: 2px; padding: 7px 10px;
+  background: transparent; border: 1px solid transparent; border-radius: var(--radius-md);
+}
+.agent-btn:hover { background: var(--color-surface-3); }
 .agent-btn-selected { background: var(--color-accent); border-color: var(--color-accent-border); }
+.agent-btn-selected:hover { background: var(--color-accent); }
+.agent-btn-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* 标识符用 mono（DESIGN.md 3b）；长 id 截断防溢出 */
+.agent-btn-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono); font-size: 13px; font-weight: 600;
+}
+.agent-btn-selected .agent-btn-name { color: var(--color-accent-text); }
+.agent-btn-status { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 14px; }
+/* 执行面徽章：微型色点 + 文字（不单靠颜色传义，DESIGN.md 3d/4）；语义色走主题令牌，双主题安全 */
+.agent-mode {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  padding: 1px 7px; border-radius: 999px;
+}
+.agent-mode-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.agent-mode-danger { color: var(--color-error); background: var(--color-error-bg); }
+.agent-mode-restricted { color: var(--color-info); background: var(--color-info-bg); }
+.agent-mode-safe { color: var(--color-ok); background: var(--color-ok-bg); }
 .session-btn { text-align: left; width: 100%; min-width: 0; max-width: 100%; overflow: hidden; }
 .session-btn > div { min-width: 0; max-width: 100%; }
 .session-btn-active { background: var(--color-surface-3); }

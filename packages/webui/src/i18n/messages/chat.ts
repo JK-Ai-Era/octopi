@@ -109,6 +109,8 @@ export const zh = {
   'chatWorkspace.currentAgent': '当前 Agent: {id}',
   'chatWorkspace.agentLine': 'Agent: {id}',
   'chatWorkspace.selectAgentFirst': '请先选择 Agent',
+  'chatWorkspace.agentRunningCount': '{count} 运行中',
+  'chatWorkspace.agentRunningTitle': '该 Agent 有 {count} 个会话正在运行（不含委派子会话）',
   'chatWorkspace.creating': '创建中...',
   // 会话列表
   'chatWorkspace.historySessions': '历史会话',
@@ -316,6 +318,8 @@ export const en: Record<keyof typeof zh, string> = {
   'chatWorkspace.currentAgent': 'Current agent: {id}',
   'chatWorkspace.agentLine': 'Agent: {id}',
   'chatWorkspace.selectAgentFirst': 'Select an agent first',
+  'chatWorkspace.agentRunningCount': '{count} running',
+  'chatWorkspace.agentRunningTitle': '{count} session(s) running for this agent (delegated child sessions excluded)',
   'chatWorkspace.creating': 'Creating…',
   'chatWorkspace.historySessions': 'Session history',
   'chatWorkspace.sessionBtnTitle': 'Click to open · double-click to rename',

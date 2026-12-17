@@ -21,7 +21,16 @@ const h = vi.hoisted(() => ({
   /** createSession 是否抛错（复现前置条件不满足 / 网络失败） */
   failCreate: false,
   /** sessions 事件投影：默认空；草稿测试用它构造两个可切换会话 */
-  sessions: [] as Array<{ id: string; agentId: string; title: string; lastInteractionAt: number }>,
+  sessions: [] as Array<{
+    id: string;
+    agentId: string;
+    title: string;
+    lastInteractionAt: number;
+    /** 运行态投影（agent 卡片「运行中」计数用例） */
+    running?: boolean;
+    /** 委派来源投影：运行中计数应排除 */
+    spawnBy?: { parentSessionId: string };
+  }>,
   /** connection 事件里的 agent 列表：默认单 agent，agent 切换用例追加第二个 */
   agents: [{ id: 'default', model: { model: 'stub-model' }, effectMode: 'workspace', effectModeSource: 'default' }] as Array<Record<string, unknown>>,
   /** 服务端会话附件登记投影（待发附件核对用） */
@@ -218,6 +227,11 @@ vi.mock('@octopi-agent/gateway/web/sdk/client', () => {
     /** 待发附件恢复时的服务端核对 */
     async listSessionAttachments(): Promise<Array<{ id: string }>> {
       return h.attachments;
+    }
+
+    /** agent 卡片「运行中」计数的全量快照来源 */
+    async listSessions(): Promise<typeof h.sessions> {
+      return h.sessions;
     }
   }
 
@@ -654,5 +668,36 @@ describe('切 agent 失败回到切换前状态', () => {
     await waitFor(() => expect(sessionRow('Task A')).toBeTruthy());
     expect(screen.queryByText('未选择会话')).toBeTruthy();
     expect(h.stores[0]!.chat.sessionId).toBeNull();
+  });
+});
+
+describe('agent 卡片运行中计数（复用会话卡片 running 判据）', () => {
+  it('显示该 agent 运行中会话数，委派子会话（spawnBy）不计', async () => {
+    h.sessions = [
+      { id: 's-run1', agentId: 'default', title: 'R1', lastInteractionAt: 3_000, running: true },
+      // 委派子执行：即使 running 也不计数（右栏「子会话」另有呈现）
+      { id: 's-run2', agentId: 'default', title: 'R2', lastInteractionAt: 2_000, running: true, spawnBy: { parentSessionId: 's-run1' } },
+      { id: 's-idle', agentId: 'default', title: 'R3', lastInteractionAt: 1_000, running: false },
+    ];
+    renderWorkspace();
+    await composer();
+    // 3 个会话中 2 个 running，其中 1 个是委派子会话 → 徽章计 1
+    await waitFor(() => expect(screen.getByText('1 运行中')).toBeTruthy());
+  });
+
+  it('没有运行中会话的 agent 不渲染徽章（不显示假 0）', async () => {
+    h.agents.push({ id: 'alt', model: { model: 'stub-model-alt' }, effectMode: 'workspace', effectModeSource: 'default' });
+    h.sessions = [
+      { id: 's-idle', agentId: 'default', title: 'R3', lastInteractionAt: 1_000 },
+      { id: 's-run', agentId: 'alt', title: 'R4', lastInteractionAt: 2_000, running: true },
+    ];
+    renderWorkspace();
+    await composer();
+    // 同一份快照里 alt 有运行中会话 → 徽章出现（兼作「快照已落地」的到位信号），
+    // default 无运行中 → 无徽章且不显示假 0
+    await waitFor(() => expect(screen.getByText('1 运行中')).toBeTruthy());
+    const defaultCard = screen.getByText('default', { selector: 'div' }).closest('button')!;
+    expect(defaultCard.textContent).not.toContain('运行中');
+    expect(defaultCard.textContent).not.toContain('0 运行中');
   });
 });

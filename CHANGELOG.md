@@ -6,6 +6,38 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.155.4 (2026-12-17)
+
+### feat(webui): sidebar agent cards show each agent's running-session count
+
+- The agent picker card shows a running-count badge (`{count} 运行中` / `{count}
+  running`), reusing the session-card `running` projection (server-annotated active run)
+  and its pulsing badge; delegated child sessions (`spawnBy`) are excluded (sub-work
+  surfaces in the sub-session panel), while job-run sessions count as independent work.
+- Counts derive from a full `listSessions()` snapshot instead of the store's `sessions`
+  state: that list is agent-scoped after an agent switch (scoped `sessions` events drop
+  other agents' run transitions), so deriving from it would read every other agent as
+  zero. The snapshot is refreshed on connect/reconnect, debounced (1s) on session events,
+  on focus/visibility, and by a 15s visible-page poll; a failed fetch keeps the last
+  snapshot (the badge is an indicator, not a ledger).
+- Zero running sessions render no badge at all — never a fake `0`.
+- Coverage: `agent-running.test.ts` (counting rules incl. `spawnBy` exclusion and
+  job-origin inclusion) plus two DOM cases in `ChatWorkspace.auto-session.test.tsx`.
+  Webui suite: 253 tests green.
+
+### refactor(webui): dense two-line agent list cards
+
+- The sidebar agent picker drops the heavy stacked cards for dense rows in the DESIGN.md
+  layer-band language: line 1 = mono agent id + effect-mode pill (micro color dot +
+  text), line 2 = running-state slot. The old inline badge colors (`#b33`/`#176`/
+  `#446`+rgba) were off-token and failed dark-theme contrast; pills now use theme-token
+  semantic colors (host=error, untrusted=info, project/workspace=ok).
+- The model name is dropped from the card (low information value per owner); the
+  effect-mode source (agent/global/default) remains as the pill's tooltip. The status
+  slot keeps a 14px min height so runs starting/ending never shift the list.
+
+---
+
 ## v0.155.3 (2026-12-17)
 
 ### Fixed

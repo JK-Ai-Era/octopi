@@ -28,6 +28,7 @@ import { getConsoleKey } from '../console-key';
 import { t as tc, type MessageKey } from '../i18n/core';
 import { useT } from '../i18n/react';
 import { runStatusLabelKey } from './run-status-label';
+import { countRunningByAgent } from './agent-running';
 import { reduceScrollEvent } from './conversation-follow';
 import { createViewportAuthority, shouldApplyCompensation } from './viewport-authority';
 import { buildTurnMarkers, historyTurnMarkers, markerKeyOf, type TurnMarker } from './turn-rail';
@@ -831,6 +832,10 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     /** 时任务来源投影（arch/jobs.md §3.2）：Job 执行会话在工作台历史隐藏 */
     jobOrigin?: { jobId: string };
   }>>([]);
+  /** agent 卡片「运行中」计数快照（全量 listSessions 聚合；store.sessions 会按 agent 裁剪，不能作计数源） */
+  const [runningCounts, setRunningCounts] = useState<Record<string, number>>({});
+  /** sessions 事件防抖句柄（置顶/改名/运行态变更合并成一次快照刷新） */
+  const runningCountsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   /** 「…」菜单展开的会话 id */
@@ -991,6 +996,51 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
   /** turn 跳转 token：最新一次点击胜出，旧跳转不得覆盖视口/忙碌态 */
   const turnJumpTokenRef = useRef(0);
 
+  // ── agent 卡片「运行中」计数（复用会话卡片 running 判据；取数走全量快照）──
+  // store.sessions 在切 agent 后是按 agent 裁剪的列表，从它数会把其他 agent 数成 0（假数据）；
+  // 因此计数独立取 listSessions() 全量快照（只读，不写 store 会话状态、不触发自动打开）。
+  const RUNNING_COUNT_DEBOUNCE_MS = 1000;
+  const RUNNING_COUNT_POLL_MS = 15000;
+
+  const refreshRunningCounts = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client) return;
+    try {
+      const list = await client.listSessions();
+      // 测试替身/降级返回非数组时不动旧值：宁可停在上一次快照，也不显示假 0
+      if (!Array.isArray(list)) return;
+      setRunningCounts(countRunningByAgent(list));
+    } catch {
+      // 拉取失败保留上一次快照（徽章是指示器不是账本）；下次触发（事件/轮询/回前台）自然纠偏
+    }
+  }, []);
+
+  /** sessions 事件防抖：置顶/改名/运行态变更都会发事件，合并成 1s 一次快照刷新 */
+  const scheduleRunningCountsRefresh = useCallback(() => {
+    if (runningCountsTimerRef.current) clearTimeout(runningCountsTimerRef.current);
+    runningCountsTimerRef.current = setTimeout(() => {
+      runningCountsTimerRef.current = null;
+      void refreshRunningCounts();
+    }, RUNNING_COUNT_DEBOUNCE_MS);
+  }, [refreshRunningCounts]);
+
+  // 兜底轮询：非当前 agent 的运行态变更不触发 sessions 事件（store 只在已拉取列表内记账，
+  // 列表按 agent 裁剪时其他 agent 的事件被丢弃），15s 轮询补盲；页面隐藏暂停、回前台立即补一次
+  useEffect(() => {
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') void refreshRunningCounts();
+    };
+    window.addEventListener('focus', refreshIfVisible);
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    const timer = setInterval(refreshIfVisible, RUNNING_COUNT_POLL_MS);
+    return () => {
+      window.removeEventListener('focus', refreshIfVisible);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+      clearInterval(timer);
+      if (runningCountsTimerRef.current) clearTimeout(runningCountsTimerRef.current);
+    };
+  }, [refreshRunningCounts]);
+
   // Initialize store once
   useEffect(() => {
     const client = new OctopiClient({ baseUrl, apiKey: apiKey || undefined });
@@ -1014,6 +1064,8 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     store.addEventListener('sessions', ((e: CustomEvent) => {
       const list = (e.detail.sessions ?? []) as Array<{ id: string; agentId?: string; lastInteractionAt?: number; spawnBy?: unknown; jobOrigin?: unknown }>;
       setSessions(e.detail.sessions);
+      // 运行态/置顶/改名都会走这里：防抖后刷新运行中计数快照
+      scheduleRunningCountsRefresh();
       // 刷新/首连后自动打开会话，否则回放文件卡片无从恢复。
       // 若 store 已有活动会话（createSession 刚建完）或本组件已选中，禁止抢开旧会话。
       // 子会话（spawnBy）不参与自动打开：历史对用户隐藏，收进右栏"子会话"
@@ -1159,6 +1211,8 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
   useEffect(() => {
     if (connection !== 'connected') return;
     refresh().catch(() => {});
+    // 首连/重连即取一次运行中计数快照（徽章数据与会话列表同轮就位）
+    void refreshRunningCounts();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connection]);
 
@@ -2562,63 +2616,53 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
             {connection !== 'connected' ? (
               <div className="small muted">{t('chatWorkspace.connectFirst')}</div>
             ) : (
-              <div style={{ display: 'grid', gap: 6 }}>
-                {agents.map(a => (
-                  <button
-                    key={a.id}
-                    className={`btn-secondary agent-btn ${agentId === a.id ? 'agent-btn-selected' : ''}`}
-                    onClick={() => void selectAgent(a.id)}
-                    disabled={switchingAgent}
-                  >
-                    <div style={{ fontWeight: 600 }}>{a.id}</div>
-                    <div className="small muted">{a.model.model}</div>
-                    <div
-                      className="small"
-                      style={{
-                        display: 'flex',
-                        gap: 6,
-                        alignItems: 'center',
-                        marginTop: 2,
-                        flexWrap: 'wrap',
-                      }}
+              <div className="agent-list">
+                {agents.map(a => {
+                  // 执行面语义色阶：host=高危、untrusted=受限、project/workspace=常规沙箱
+                  const modeTone =
+                    a.effectMode === 'host'
+                      ? 'danger'
+                      : a.effectMode === 'untrusted'
+                        ? 'restricted'
+                        : 'safe';
+                  const runningCount = runningCounts[a.id] ?? 0;
+                  return (
+                    <button
+                      key={a.id}
+                      className={`agent-btn ${agentId === a.id ? 'agent-btn-selected' : ''}`}
+                      onClick={() => void selectAgent(a.id)}
+                      disabled={switchingAgent}
                     >
-                      <span
-                        className="small"
-                        style={{
-                          padding: '1px 6px',
-                          borderRadius: 4,
-                          border: '1px solid var(--border, #ccc)',
-                          background:
-                            a.effectMode === 'host'
-                              ? 'rgba(220, 80, 40, 0.12)'
-                              : a.effectMode === 'untrusted'
-                                ? 'rgba(80, 60, 200, 0.12)'
-                                : 'rgba(20, 140, 80, 0.1)',
-                          color:
-                            a.effectMode === 'host'
-                              ? '#b33'
-                              : a.effectMode === 'untrusted'
-                                ? '#446'
-                                : '#176',
-                        }}
-                        title={
-                          a.effectModeSource === 'agent'
-                            ? t('chatWorkspace.effectSourceAgent')
-                            : a.effectModeSource === 'global'
-                              ? t('chatWorkspace.effectSourceGlobal')
-                              : t('chatWorkspace.effectSourceDefault')
-                        }
-                      >
-                        {a.effectMode ?? 'workspace'}
-                      </span>
-                      {a.effectModeSource && a.effectModeSource !== 'agent' && (
-                        <span className="small muted">
-                          {a.effectModeSource === 'global' ? t('chatWorkspace.effectModeGlobal') : t('chatWorkspace.effectModeDefault')}
+                      <div className="agent-btn-head">
+                        <div className="agent-btn-name">{a.id}</div>
+                        <span
+                          className={`agent-mode agent-mode-${modeTone}`}
+                          title={
+                            a.effectModeSource === 'agent'
+                              ? t('chatWorkspace.effectSourceAgent')
+                              : a.effectModeSource === 'global'
+                                ? t('chatWorkspace.effectSourceGlobal')
+                                : t('chatWorkspace.effectSourceDefault')
+                          }
+                        >
+                          <span className="agent-mode-dot" aria-hidden="true" />
+                          {a.effectMode ?? 'workspace'}
                         </span>
-                      )}
-                    </div>
-                  </button>
-                ))}
+                      </div>
+                      <div className="agent-btn-status">
+                        {runningCount > 0 && (
+                          <span
+                            className="session-running-badge"
+                            title={t('chatWorkspace.agentRunningTitle', { count: runningCount })}
+                          >
+                            <span className="session-running-dot" />
+                            {t('chatWorkspace.agentRunningCount', { count: runningCount })}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
                 {!agents.length && <div className="small muted">{t('chatWorkspace.noAgents')}</div>}
               </div>
             )}
