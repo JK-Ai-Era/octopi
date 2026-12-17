@@ -10,11 +10,15 @@
  * @module
  */
 
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getOctopiHome } from '@octopi-agent/engine/paths.js';
 import { toSessionFileName } from '@octopi-agent/core/session-filename.js';
 import { sanitizeSessionDirName } from '@octopi-agent/engine/integration/providers/wire-dump.js';
+import { ArchiveRegistry } from '@octopi-agent/engine/integration/storage/archives/registry.js';
+import { SessionArchiveService } from '@octopi-agent/engine/integration/storage/archives/service.js';
+import { bundlePathFor } from '@octopi-agent/engine/integration/storage/archives/read.js';
+import { JsonlSessionStore } from '@octopi-agent/engine/integration/storage/jsonl.js';
 import type { DataFixResult } from './data.js';
 import { knowledgeDbPath, removeKnowledgeSource } from './data.js';
 
@@ -241,6 +245,53 @@ export async function collectArchiveResidue(home: string = getOctopiHome()): Pro
 }
 
 /**
+ * 撞 id 封存冲突（2026-12-17 删除卡死事故形态）：热库活会话与归档注册表封存行
+ * 共用同一 sessionId——删除/归档被 entry_exists 拒绝、恢复被 session_id_conflict
+ * 拒绝，三向死锁。成因是历史版本的「对话键当实例 id + 删除后同键复活」（现行
+ * admission 已改号隔离，此处收口存量）。
+ *
+ * @param home - OCTOPI_HOME
+ * @returns 冲突清单（活会话 id × 封存行，含组信息）
+ */
+export function collectSealCollisions(home: string = getOctopiHome()): Array<{
+  sessionId: string;
+  groupSealId: string;
+  state: string;
+  phase: string;
+  bundle: string;
+}> {
+  const out: Array<{ sessionId: string; groupSealId: string; state: string; phase: string; bundle: string }> = [];
+  const dbPath = join(home, 'archives', 'archives.db');
+  if (!existsSync(dbPath)) return out;
+  // 在世口径与残留扫描同源（collectLiveSessionRoster）：元索引 ∪ 磁盘文件名——
+  // 只看索引会漏掉崩溃窗口「有文件无索引」的活会话（jsonl.ts：索引最多缺条目）
+  const live = collectLiveSessionRoster(home);
+  const isHot = (id: string): boolean =>
+    live.ids.has(id) || live.names.has(id) || live.names.has(toSessionFileName(id));
+  try {
+    const registry = new ArchiveRegistry(dbPath);
+    try {
+      for (const row of registry.list()) {
+        if (isHot(row.sessionId)) {
+          out.push({
+            sessionId: row.sessionId,
+            groupSealId: row.groupSealId,
+            state: row.state,
+            phase: row.phase,
+            bundle: row.bundle,
+          });
+        }
+      }
+    } finally {
+      registry.close();
+    }
+  } catch {
+    // 注册表不可打开：ARC 系列/doctor 健康检查另报，不在此重复失明
+  }
+  return out;
+}
+
+/**
  * 归档/删除残留扫描 → doctor findings（ARC001–ARC007）
  *
  * @returns findings（不修改磁盘）
@@ -328,6 +379,18 @@ export async function detectArchiveResidue(): Promise<DataFixResult['findings']>
       fixable: false,
     });
   }
+  const collisions = collectSealCollisions();
+  if (collisions.length > 0) {
+    findings.push({
+      id: 'ARC008',
+      domain: 'data',
+      severity: 'warn',
+      message: `sealed-id collision (live session × sealed row) — delete/archive/restore deadlock: ${collisions.length} session(s): ${collisions.map((c) => c.sessionId).join(', ')}`,
+      hint: 'legacy id-reuse form; --fix backs up the sealed bundle(s) to archives/backup/ then purges the sealed row (live session becomes deletable; hot data untouched)',
+      fixable: true,
+      group: 'data',
+    });
+  }
   return findings;
 }
 
@@ -364,6 +427,12 @@ export async function applyArchiveResidueFixes(
     const hitTotal = r.hitRows.reduce((sum, v) => sum + v.count, 0);
     if (visTotal > 0 || hitTotal > 0) {
       notes.push(`[dry-run] would delete knowledge rows: session_visibility=${visTotal}, hits=${hitTotal}`);
+    }
+    const collisions = collectSealCollisions();
+    if (collisions.length > 0) {
+      notes.push(
+        `[dry-run] would resolve ${collisions.length} sealed-id collision(s) (backup bundle → purge sealed row): ${collisions.map((c) => c.sessionId).join(', ')}`,
+      );
     }
     if (notes.length === 0) notes.push('[dry-run] no archive residue to clean');
     findings.push({
@@ -415,6 +484,71 @@ export async function applyArchiveResidueFixes(
     } else {
       // 计数与库现状之间的竞态（库被并发删除）：显式降级，不静默假装清了
       notes.push(`knowledge rows skipped: ${dbPath} disappeared mid-fix`);
+    }
+  }
+  // ARC008 撞 id 解卡（组感知）：按 groupSealId 去重 → 备份组内**全部**成员包 →
+  // 整组 purge（purge 是组级销毁，未撞 id 的兄弟行也会连带销毁——必须先全量备份）。
+  // doPurge 的撞 id 防御保证同 id 活会话的热库数据（events/附件/dump）分毫不动。
+  // 非 ready 组不在此销毁（成员唯一副本可能只在 staging，交 reconcile 先结清）；
+  // 逐组 try/catch：单组失败不中断其余组，失败如实进 notes
+  const home = getOctopiHome();
+  const collisions = collectSealCollisions(home);
+  if (collisions.length > 0) {
+    const archivesDir = join(home, 'archives');
+    const sessionsDir = join(home, 'sessions');
+    const store = new JsonlSessionStore({ sessionsDir });
+    const service = new SessionArchiveService({
+      sessionsDir,
+      archivesDir,
+      store,
+      trashRetentionDays: 30,
+      autoArchive: { enabled: false, recentRetentionDays: 30, forceDays: 90, retentionDays: 180 },
+    });
+    const backupDir = join(archivesDir, 'backup', new Date().toISOString().replace(/[:.]/g, '-'));
+    const groups = new Map<string, string[]>(); // groupSealId → 撞 id 的成员
+    for (const c of collisions) {
+      const arr = groups.get(c.groupSealId) ?? [];
+      arr.push(c.sessionId);
+      groups.set(c.groupSealId, arr);
+    }
+    try {
+      for (const [groupSealId, collidingIds] of groups) {
+        try {
+          const members = service.list().filter((e) => e.groupSealId === groupSealId);
+          const unsettled = members.filter((e) => e.phase !== 'ready');
+          if (unsettled.length > 0) {
+            notes.push(
+              `sealed-id collision "${groupSealId}" skipped: unsettled members (${unsettled
+                .map((e) => `${e.sessionId}=${e.phase}`)
+                .join(', ')}); settle via reconcile first`,
+            );
+            continue;
+          }
+          // 备份组内全部成员的封存包（含未撞 id 的兄弟——purge 是组级销毁会连带删）
+          for (const e of members) {
+            const bundleAbs = bundlePathFor(archivesDir, e.sessionId);
+            if (existsSync(bundleAbs)) {
+              mkdirSync(backupDir, { recursive: true });
+              copyFileSync(bundleAbs, join(backupDir, `${toSessionFileName(e.sessionId)}.tar.gz`));
+            } else {
+              notes.push(`sealed bundle missing (nothing to back up): ${e.sessionId}`);
+            }
+          }
+          notes.push(`sealed bundle(s) of group "${groupSealId}" backed up to ${backupDir}`);
+          const purged = await service.purge(collidingIds[0]!);
+          notes.push(
+            `sealed-id collision resolved: group "${groupSealId}" purged [${purged.purged.join(', ')}]` +
+              ` (colliding: ${collidingIds.join(', ')}; siblings destroyed together, bundles backed up to ${backupDir}); ` +
+              `live session(s) kept intact; warnings: ${purged.warnings.join('; ') || 'none'}`,
+          );
+        } catch (err) {
+          notes.push(
+            `sealed-id collision "${groupSealId}" fix failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    } finally {
+      service.close();
     }
   }
   if (notes.length === 0) notes.push('no archive residue to clean');

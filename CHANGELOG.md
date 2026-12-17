@@ -6,6 +6,18 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.155.1 (2026-12-17)
+
+### Added
+
+- **`octopi doctor` ARC008: sealed-id collision detection and `--fix`**: reports live
+  sessions sharing a session id with a sealed archive row (the legacy deadlock form,
+  liveness checked against both the meta index and on-disk session files) and resolves
+  each seal group by backing up **every** bundle in the group to `archives/backup/` before
+  purging the group (purge is group-wide — non-colliding siblings are never destroyed
+  unbacked). Groups with unsettled members are skipped with a warning (reconcile first);
+  each group is fixed independently so one failure cannot abort the run.
+
 ## v0.155.0 (2026-12-17)
 
 ### Fixed
