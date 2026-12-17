@@ -531,6 +531,10 @@ export function KnowledgeAdminPanel({ agentId }: { agentId: string }) {
     const all = [...globalSources, ...projectSources];
     const jobsActive = (stats.jobsQueued ?? 0) > 0 || (stats.jobsRunning ?? 0) > 0;
     // 只有真正在跑任务才算 indexing；pending 且无任务 = 尚未开始，不得谎报「索引中」
+    // 全部可见源都处于暂停态（aborted）时同样不算 indexing——暂停不是进行中
+    const sources = stats.sources ?? 0;
+    const allAborted = sources > 0 && (stats.abortedSources ?? 0) >= sources;
+    if (allAborted) return false;
     return (
       jobsActive ||
       all.some((s) => s.status === 'discovering' || (s.status === 'pending' && jobsActive))
@@ -649,6 +653,12 @@ export function KnowledgeAdminPanel({ agentId }: { agentId: string }) {
             })}
           </>
         )}
+        {(stats.abortedSources ?? 0) > 0 && (
+          <span className="status-warn">
+            {' · '}
+            {t('knowledgeAdminPanel.sourcesPaused', { count: stats.abortedSources ?? 0 })}
+          </span>
+        )}
         {booted && hasActiveIndexing && (
           <span className="status-warn">
             {' · '}
@@ -704,6 +714,7 @@ export function KnowledgeAdminPanel({ agentId }: { agentId: string }) {
               : t('knowledgeAdminPanel.abortAll')}
           </button>
         ) : (
+          (stats.abortedSources ?? 0) > 0 ||
           (stats.embeddableChunks ?? 0) > (stats.embeddings ?? 0) ||
           (stats.jobsQueued ?? 0) > 0 ||
           (stats.jobsRunning ?? 0) > 0 ? (

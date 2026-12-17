@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
     sourceCount: number;
     assignedAgentIds: string[];
   }>,
+  stats: {} as Record<string, number>,
 }));
 
 vi.mock('@octopi-agent/gateway/web/sdk/client', () => ({
@@ -35,7 +36,7 @@ vi.mock('@octopi-agent/gateway/web/sdk/client', () => ({
       return h.agents;
     }
     async getKnowledgeStats(): Promise<Record<string, number>> {
-      return {};
+      return { ...h.stats };
     }
     async setKnowledgeVisibility(
       agentId: string,
@@ -59,6 +60,7 @@ describe('KnowledgeAdminPanel 挂载列表（挂载给 Agent 的记账目标）'
   beforeEach(() => {
     setLang('zh'); // 文案锚点依赖 zh，显式钉住（勿受宿主默认语言影响）
     h.calls = [];
+    h.stats = {};
     h.agents = [{ id: 'agent-a' }, { id: 'agent-b' }];
     h.projects = [
       {
@@ -91,6 +93,24 @@ describe('KnowledgeAdminPanel 挂载列表（挂载给 Agent 的记账目标）'
         true,
       ),
     );
+  });
+
+  it('全部可见源已暂停：不显示「索引中」，展示已暂停与「继续索引」按钮', async () => {
+    h.stats = {
+      sources: 1,
+      files: 3645,
+      chunks: 35559,
+      embeddableChunks: 12994,
+      embeddings: 12099,
+      jobsQueued: 0,
+      jobsRunning: 0,
+      abortedSources: 1,
+    };
+    render(<KnowledgeAdminPanel agentId="default" />);
+    await screen.findByText(/已暂停 1 源/);
+    expect(screen.queryByText(/索引中…/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '中止索引' })).toBeNull();
+    expect(screen.getByRole('button', { name: '继续索引' })).toBeTruthy();
   });
 
   it('取消已挂载 agent 的勾选：unassignProject 同样按行记账', async () => {

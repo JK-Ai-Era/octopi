@@ -52,6 +52,7 @@ export const zh = {
   'knowledgeAdminPanel.statsEmbeddings': '向量 {count}',
   'knowledgeAdminPanel.statsJobs': '待检查 {queued} / 任务 {running}',
   'knowledgeAdminPanel.indexingHint': '索引中…（解析/分块优先，完成后可关键词搜索；向量后台补）',
+  'knowledgeAdminPanel.sourcesPaused': '已暂停 {count} 源',
   'knowledgeAdminPanel.vectorsPending': '向量待补',
   'knowledgeAdminPanel.ready': '就绪',
   'knowledgeAdminPanel.readyNoVectors': '就绪（代码无需向量）',
@@ -268,6 +269,7 @@ export const en: Record<keyof typeof zh, string> = {
   'knowledgeAdminPanel.statsJobs': 'Queued {queued} / Running {running}',
   'knowledgeAdminPanel.indexingHint':
     'Indexing… (parsing/chunking first; keyword search works once done, vectors fill in the background)',
+  'knowledgeAdminPanel.sourcesPaused': '{count} source(s) paused',
   'knowledgeAdminPanel.vectorsPending': 'Vectors pending',
   'knowledgeAdminPanel.ready': 'Ready',
   'knowledgeAdminPanel.readyNoVectors': 'Ready (code requires no vectors)',

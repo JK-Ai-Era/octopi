@@ -281,7 +281,7 @@ export class KnowledgeIngest extends EventEmitter {
       embedConcurrency: this.embedConcurrency,
       embedMinIntervalMs: this.embedMinIntervalMs,
       embedSecretPolicy: this.embedSecretPolicy,
-      isAborted: (id) => this.isAborted(id),
+      isAborted: (id) => this.disposed || this.isAborted(id),
       heartbeatJob: (id) => this.heartbeatJob(id),
       refreshCoverage: (id) => this.refreshCoverage(id),
       emitProgress: (evt) => this.emitProgress(evt),
@@ -1114,7 +1114,10 @@ export class KnowledgeIngest extends EventEmitter {
       this.gapScanTimer = null;
     }
     this.gapScanUrgent.clear();
-    void this.abortJobs();
+    // 停机 ≠ 用户中止：只打断本进程信号，绝不落库 aborted（否则重启后所有源永久停摆）。
+    // 在跑任务保留 running，下次启动由 reclaimOrphanRunningJobs 回收为 queued 续跑。
+    for (const s of this.sources.list()) this.jobControl.abortInMemory(s.id);
+    for (const id of this.jobControl.listAbortedSourceIds()) this.jobControl.abortInMemory(id);
     for (const id of this.watchers.keys()) this.stopWatch(id);
   }
 
@@ -1821,6 +1824,8 @@ export class KnowledgeIngest extends EventEmitter {
 
   private async runJob(job: JobRow): Promise<void> {
     const now = Date.now();
+    // 收尾打断：保留 running，下次启动 reclaimOrphanRunningJobs 回收为 queued
+    if (this.disposed) return;
     if (this.isAborted(job.source_id)) {
       this.sources.database.raw
         .prepare(
@@ -1911,6 +1916,10 @@ export class KnowledgeIngest extends EventEmitter {
           throw new Error('aborted');
         }
       }
+      // 收尾打断 ≠ 完成：不标 done，保留 running 待下次启动回收
+      if (this.disposed) {
+        throw new Error('interrupted_by_shutdown');
+      }
       // 统一收尾闸门：任何 kind 中止后都不得标 done
       if (this.isAborted(job.source_id)) {
         throw new Error('aborted');
@@ -1932,6 +1941,8 @@ export class KnowledgeIngest extends EventEmitter {
         this.refreshCoverage(job.source_id, { force: true });
       }
     } catch (err) {
+      // 进程收尾打断：不写 failed/cancelled，保留 running 让下次启动 reclaim→queued
+      if (this.disposed) throw err;
       const message = err instanceof Error ? err.message : String(err);
       const aborted = message === 'aborted' || this.isAborted(job.source_id);
       // 归属拒绝不是「文件解析失败」，不得写入 knowledge_files
@@ -2318,6 +2329,7 @@ export class KnowledgeIngest extends EventEmitter {
 
   /** 仍有缺向量则排队下一个 embed_source（须在当前 job 标 done 之后调用） */
   private ensureEmbedJob(sourceId: string): void {
+    if (this.disposed) return;
     if (!this.embedding) return;
     if (this.isAborted(sourceId)) return;
     if (this.index.listChunksMissingEmbedding(sourceId, 1).length === 0) return;

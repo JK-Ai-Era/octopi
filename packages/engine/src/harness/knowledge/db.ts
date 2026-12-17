@@ -708,6 +708,7 @@ export class KnowledgeDatabase {
       hits: 0,
       jobsQueued: 0,
       jobsRunning: 0,
+      abortedSources: 0,
       sqliteVec: this._sqliteVec ? 1 : 0,
     };
     if (ids.length === 0) return result;
@@ -748,11 +749,21 @@ export class KnowledgeDatabase {
     result.hits = run(
       `SELECT COUNT(*) AS count FROM knowledge_hits WHERE source_id IN (${ph})`,
     );
+    result.abortedSources = run(
+      `SELECT COUNT(*) AS count FROM knowledge_source_control
+       WHERE aborted = 1 AND source_id IN (${ph})`,
+    );
+    // 已暂停（aborted）源的冻结任务不计入待检查/运行中——它们不会被调度，
+    // 否则 UI 会把暂停误报成「索引中」。暂停态由 abortedSources 单独暴露。
     result.jobsQueued = run(
-      `SELECT COUNT(*) AS count FROM knowledge_jobs WHERE status = 'queued' AND source_id IN (${ph})`,
+      `SELECT COUNT(*) AS count FROM knowledge_jobs
+       WHERE status = 'queued' AND source_id IN (${ph})
+         AND source_id NOT IN (SELECT source_id FROM knowledge_source_control WHERE aborted = 1)`,
     );
     result.jobsRunning = run(
-      `SELECT COUNT(*) AS count FROM knowledge_jobs WHERE status = 'running' AND source_id IN (${ph})`,
+      `SELECT COUNT(*) AS count FROM knowledge_jobs
+       WHERE status = 'running' AND source_id IN (${ph})
+         AND source_id NOT IN (SELECT source_id FROM knowledge_source_control WHERE aborted = 1)`,
     );
     return result;
   }

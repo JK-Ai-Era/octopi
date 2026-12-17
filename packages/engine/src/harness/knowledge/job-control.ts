@@ -88,6 +88,19 @@ export class KnowledgeJobControl {
     return !already;
   }
 
+  /**
+   * 仅打断本进程信号，不写 DB 中止态。
+   * 用于进程收尾（dispose）：停机不是用户级「中止索引」，重启后任务应继续。
+   */
+  abortInMemory(sourceId: string): void {
+    let ctrl = this.abortBySource.get(sourceId);
+    if (!ctrl) {
+      ctrl = new AbortController();
+      this.abortBySource.set(sourceId, ctrl);
+    }
+    if (!ctrl.signal.aborted) ctrl.abort();
+  }
+
   /** 列出全部处于中止态的源（启动恢复 / 全局 abort 用） */
   listAbortedSourceIds(): string[] {
     const rows = this.db.raw

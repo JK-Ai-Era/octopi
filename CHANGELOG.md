@@ -6,6 +6,23 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.1 (2026-12-18)
+
+### fix(knowledge): 进程停机不再落库中止态；暂停源不再误报「索引中」且提供「继续索引」
+
+- **停机 ≠ 用户中止**：`KnowledgeIngest.dispose()` 原先调 `abortJobs()`，把 graceful shutdown
+  （网关 SIGTERM/重启）写成 `knowledge_source_control.aborted=1` 持久化，重启后无人恢复——所有源
+  永久停摆（向量停在 12099/12994、任务卡 queued）。改为 `jobControl.abortInMemory()` 只打断内存
+  信号不落库；`runJob` 在 `disposed` 时保留 `running`（不标 done/failed/cancelled），下次启动由
+  `reclaimOrphanRunningJobs` 回收为 `queued` 续跑；`EmbedRunner` 与 `ensureEmbedJob` 增加
+  `disposed` 门控。真正用户级中止（`abortJobs`）语义不变、仍跨重启持久。
+- **视图统计口径**：`statsForSourceIds()` 新增 `abortedSources`；`jobsQueued`/`jobsRunning` 排除
+  已暂停源（否则 aborted 源的冻结任务被当成「待检查/索引中」）。
+- **WebUI 知识库面板**：全部可见源暂停时 `hasActiveIndexing=false`，统计行显示「已暂停 N 源」，
+  `继续索引` 按钮条件纳入 `abortedSources > 0`（中英文案同步）。
+- 测试：knowledge-abort-persist 新增 2 例（dispose 不落库且重启可续跑；暂停源统计口径），
+  KnowledgeAdminPanel 新增 1 例（暂停态不显示「索引中」、显示继续按钮）。
+
 ## v0.157.0 (2026-12-18)
 
 ### feat(models): decision model support — models.decision + SystemOneClient (TypeSafe System One)
