@@ -33,6 +33,9 @@ export async function createLocalKnowledgeStack(opts: {
   autoRegisterPrincipals?: boolean;
   embeddingProvider?: import('../memory/sqlite/embedding.js').EmbeddingProvider | null;
   rerankProvider?: import('../capabilities/model-clients/rerank.js').RerankProvider | null;
+  ragJudgeProvider?: import('./rag-judge.js').RagJudge | null;
+  /** RAG 后置判断模式（测试栈从构造侧覆盖；缺省 auto） */
+  ragJudge?: 'auto' | 'off';
   testEmbeddingStub?: boolean;
 }): Promise<LocalKnowledgeStack> {
   const db = await KnowledgeDatabase.create({ dbPath: opts.dbPath ?? ':memory:' });
@@ -60,6 +63,8 @@ export async function createLocalKnowledgeStack(opts: {
     indexStore: index,
     embeddingProvider: embeddingProvider as never,
     rerankProvider: opts.rerankProvider ?? null,
+    ragJudgeProvider: opts.ragJudgeProvider ?? null,
+    ragJudge: opts.ragJudge,
   });
   const query = new LocalKnowledgeQueryService({
     db,

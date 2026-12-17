@@ -186,6 +186,12 @@ async function main(): Promise<void> {
   const rerankProvider = tryCreateRerankProviderFromModels(
     boot.models as Parameters<typeof tryCreateRerankProviderFromModels>[0],
   );
+  // RAG 后置判断可选：创建期配置错同判显式降级（检索退 score 分档）；
+  // 运行期决策故障在 KnowledgeRetriever 内按批降级（usedJudge 缺省 + warn）
+  const { tryCreateRagJudgeFromModels } = await import('./rag-judge.js');
+  const ragJudgeProvider = tryCreateRagJudgeFromModels(
+    boot.models as Parameters<typeof tryCreateRagJudgeFromModels>[0],
+  );
   const memoryMode = boot.dbPath === ':memory:';
 
   let write: KnowledgeWriteService;
@@ -215,6 +221,7 @@ async function main(): Promise<void> {
       indexStore: index,
       embeddingProvider: embeddingProvider as never,
       rerankProvider,
+      ragJudgeProvider,
       ...(boot.retriever ?? {}),
     });
     query = new LocalKnowledgeQueryService({
@@ -252,6 +259,7 @@ async function main(): Promise<void> {
       indexStore: index,
       embeddingProvider: embeddingProvider as never,
       rerankProvider,
+      ragJudgeProvider,
       ...(boot.retriever ?? {}),
     });
     query = new LocalKnowledgeQueryService({

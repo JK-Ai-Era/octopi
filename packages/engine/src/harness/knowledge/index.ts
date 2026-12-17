@@ -108,6 +108,15 @@ export type {
 } from './network-guard.js';
 export { htmlToStructuredText, looksLikeHtml } from './html.js';
 export { KnowledgeRetriever } from './retriever.js';
+export { createSystemOneRagJudge, RAG_JUDGE_QUESTIONS } from './rag-judge.js';
+export type {
+  RagJudge,
+  RagJudgeInput,
+  RagJudgeCandidate,
+  RagJudgeOutcome,
+  RagJudgeVerdict,
+  RagJudgeOptions,
+} from './rag-judge.js';
 export {
   LocalKnowledgeQueryService,
   createKnowledgeQueryService,

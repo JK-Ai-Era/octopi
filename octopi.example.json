@@ -233,6 +233,7 @@
 
   "knowledge": {
     "recall": "hybrid",
+    "ragJudge": "auto",
     "service": {
       "manageLocal": true,
       "port": 18280

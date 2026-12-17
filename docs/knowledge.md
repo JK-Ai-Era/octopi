@@ -245,6 +245,23 @@ Automatic retrieval every turn (engine-guaranteed, not model “conscience”)
 
 Can override the global default at **Agent level** (for mixed “coding agent vs document agent” deployments).
 
+### RAG post-judgment (`knowledge.ragJudge`)
+
+When a **decision model** is configured (`models.decision`, TypeSafe System One), retrieval
+candidates pass a semantic gate after vector recall + rerank — the three-stage pipeline
+(recall → rerank → judge). The judge answers two typed questions (`can_answer` noul +
+`next_action` choice) in one forward pass and maps the verdict onto the grounding tier:
+
+| Verdict (`next_action`) | Grounding tier |
+|------|------|
+| `answer` | **Inject** (score-floor set; when empty, the reviewed candidates are injected — reason `inject_judge_answer_rescued`) |
+| `supplement` | **Hint** only (relevant but insufficient — search for more) |
+| `ask_user` | **None** (material cannot answer; the agent asks back) |
+
+- `auto` (default): the gate runs whenever `models.decision` is configured; `off` turns it off per deployment / per agent (`agents[].knowledge.ragJudge` overrides the global).
+- Hard constraints stay with the score tiering: `recall: hint` never injects; the hint floor remains the relevance bar; the judge only reviews — and its rescue only injects — the reviewed candidate prefix.
+- Degradation: judge failure or protocol violation falls back to the score tiering (warn + `usedJudge` absent); a broken decision config disables the gate at boot and is surfaced parent-side via the `ready` snapshot. Observability: `usedJudge` / `judgeVerdict` / `judgeConfidence` / `judgeCanAnswer` on the grounding decision and synthesized-message metadata.
+
 ### This turn’s grounding
 
 - Injection site: near this turn’s user message (message side, not system)
@@ -317,6 +334,7 @@ Retrieval results are **returned itemized with sources**; no silent merging.
 | `service.connectTimeoutMs` | manageLocal startup handshake wait (fork→ready, default **30s**); remote mode has no separate connect phase |
 | `required` | When `true`, new runs are refused unless the Knowledge Service is `ready` (run-admission gate; default `false` = fail-open). Every refusal is audited (`ops.knowledge.run_refused` → ops ledger + observed event). manageLocal child failures **self-heal**: exponential-backoff restart (1s→60s cap, unlimited), so refusals last only while the service is down — not until a Gateway restart |
 | `recall` | Content recall mode (see §5) |
+| `ragJudge` | RAG post-judgment gate (see §5; `auto` / `off`) |
 | `autoInject.*` | Injection thresholds (`minScore`/`minCoverage` are retriever-side), count, budget |
 | `keywordWeight` | Hybrid fusion weight for the keyword leg (retriever) |
 | `hint.minScore` | Minimum score for hintable hits (retriever) |

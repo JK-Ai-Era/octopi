@@ -160,6 +160,11 @@ async function main(): Promise<void> {
   const rerankProvider = tryCreateRerankProviderFromModels(
     boot.models as Parameters<typeof tryCreateRerankProviderFromModels>[0],
   );
+  // RAG 后置判断可选：创建期配置错同判降级（检索退 score 分档；与 engine-thread 同判）
+  const { tryCreateRagJudgeFromModels } = await import('./rag-judge.js');
+  const ragJudgeProvider = tryCreateRagJudgeFromModels(
+    boot.models as Parameters<typeof tryCreateRagJudgeFromModels>[0],
+  );
 
   const sources = new KnowledgeSourceStore(db);
   const index = new KnowledgeIndexStore(db, { embeddingProvider: embeddingProvider as never });
@@ -168,6 +173,7 @@ async function main(): Promise<void> {
     indexStore: index,
     embeddingProvider: embeddingProvider as never,
     rerankProvider,
+    ragJudgeProvider,
     ...(boot.retriever ?? {}),
   });
   const svc = new LocalKnowledgeQueryService({

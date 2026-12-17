@@ -490,6 +490,19 @@ export {
   hasDecisionClue,
   resolveDecisionEndpoint,
 } from './capabilities/model-clients/systemone-from-models.js';
+export {
+  createSystemOneRagJudge,
+  tryCreateRagJudgeFromModels,
+  RAG_JUDGE_QUESTIONS,
+  RAG_JUDGE_VERDICTS,
+  RAG_JUDGE_DEFAULT_MAX_CANDIDATES,
+  type RagJudge,
+  type RagJudgeInput,
+  type RagJudgeCandidate,
+  type RagJudgeOutcome,
+  type RagJudgeVerdict,
+  type RagJudgeOptions,
+} from './knowledge/rag-judge.js';
 
 // ── Memory 领域类型 ──
 export type { MemoryType, MemoryEntry, MemoryQuery, MemoryStats, MemoryStore } from './memory/types.js';

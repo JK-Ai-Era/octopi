@@ -524,6 +524,13 @@
                   "hybrid",
                   "inject"
                 ]
+              },
+              "ragJudge": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "off"
+                ]
               }
             }
           },
@@ -1835,6 +1842,13 @@
             "hint",
             "hybrid",
             "inject"
+          ]
+        },
+        "ragJudge": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "off"
           ]
         },
         "autoInject": {

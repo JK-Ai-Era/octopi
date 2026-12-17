@@ -246,6 +246,22 @@ Tier 3  Full        「原文」                knowledge_read
 
 可在 **Agent 级**覆盖全局缺省（适合「编码 agent vs 文档 agent」混布）。
 
+### RAG 后置判断（`knowledge.ragJudge`）
+
+配置了**决策模型**（`models.decision`，TypeSafe System One）时，检索候选在向量粗排 + 重排之后
+再过一道**语义把关**——三段式管线（召回 → 重排 → 决策把关）。把关单次前向回答两个类型化问题
+（`can_answer` noul + `next_action` choice），判决映射到 grounding 档位：
+
+| 判决（`next_action`） | grounding 档位 |
+|------|------|
+| `answer` | **注入**（score 地板通过集；为空时注入送审前缀——reason `inject_judge_answer_rescued`） |
+| `supplement` | **仅提示**（相关但不足——去补充检索） |
+| `ask_user` | **不注入**（材料不能答；agent 反问澄清） |
+
+- `auto`（缺省）：配置了 `models.decision` 即把关；`off` 按部署/agent 显式关闭（`agents[].knowledge.ragJudge` 覆盖全局）。
+- 硬约束仍归分数分档掌管：`recall: hint` 永不注入；hint 地板仍是硬相关性底线；judge 只审阅（rescue 也只注入）送审候选前缀。
+- 降级：把关失败/协议违例回退 score 分档（warn + `usedJudge` 缺省）；decision 配置损坏在 boot 期显式禁用把关并经 `ready` 快照回读宣告。观测字段：grounding 决策与合成消息 metadata 上的 `usedJudge` / `judgeVerdict` / `judgeConfidence` / `judgeCanAnswer`。
+
 ### 本轮 Grounding
 
 - 注入位置：贴近本轮用户消息（消息侧，非 system）
@@ -318,6 +334,7 @@ Tier 3  Full        「原文」                knowledge_read
 | `service.connectTimeoutMs` | manageLocal 启动握手等待（fork→ready，缺省 **30s**）；远程模式无独立连接阶段 |
 | `required` | `true` 时知识面非 `ready` 就拒新 run（run 准入闸门；缺省 `false` = fail-open）。每次拒绝记审计（`ops.knowledge.run_refused` → ops 账本 + 观测事件）。manageLocal 故障**自愈**：指数退避自动重启（1s→60s 封顶、无限次），拒 run 窗口=服务缺席窗口，不再拖到网关重启 |
 | `recall` | 内容召回模式（见 §5） |
+| `ragJudge` | RAG 后置判断开关（见 §5；`auto` / `off`） |
 | `autoInject.*` | 注入门槛（`minScore`/`minCoverage` 走检索侧）、条数、预算 |
 | `keywordWeight` | 关键词腿混合融合权重（检索侧） |
 | `hint.minScore` | hintable 命中最低分（检索侧） |

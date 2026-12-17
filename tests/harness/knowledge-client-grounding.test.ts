@@ -29,7 +29,7 @@ describe('ClientKnowledgeGrounding', () => {
         };
       },
     };
-    const port = new ClientKnowledgeGrounding(fakeClient as never, 'hint');
+    const port = new ClientKnowledgeGrounding(fakeClient as never, 'hint', 'off');
     const d = await port.autoGround('compliance retention policy', {
       agentId: 'a1',
       sessionId: 's1',
@@ -38,6 +38,26 @@ describe('ClientKnowledgeGrounding', () => {
     expect(d.mode).toBe('hint');
     expect(calls[0]?.agentId).toBe('a1');
     expect((calls[0]?.opts as { recall?: string }).recall).toBe('hint');
+    expect((calls[0]?.opts as { ragJudge?: string }).ragJudge).toBe('off');
+  });
+
+  it('defaultRagJudge 可被每调用 ragJudge 覆盖', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const fakeClient = {
+      async ensurePrincipal() {
+        return undefined;
+      },
+      async autoGround(agentId: string, q: string, opts: Record<string, unknown>) {
+        calls.push({ agentId, q, opts });
+        return { mode: 'none', hits: [], reason: 'no_hit', coverage: 1, scoreFloor: 0.72 };
+      },
+    };
+    const port = new ClientKnowledgeGrounding(fakeClient as never, 'hybrid', 'off');
+    await port.autoGround('compliance retention policy', {
+      agentId: 'a1',
+      ragJudge: 'auto',
+    });
+    expect((calls[0]?.opts as { ragJudge?: string }).ragJudge).toBe('auto');
   });
 
   it('GroundingAssembler 可用 client 端口产出 hint 正文', async () => {

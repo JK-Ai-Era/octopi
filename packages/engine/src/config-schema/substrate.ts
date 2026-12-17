@@ -30,6 +30,8 @@ export const KnowledgeConfigSchema = z.object({
   /** true = Knowledge 不可用则 run 失败（默认 fail-open） */
   required: z.boolean().optional(),
   recall: z.enum(['off', 'hint', 'hybrid', 'inject']).optional(),
+  /** RAG 后置判断（agents[].knowledge.ragJudge 覆盖）：auto = 配置了 models.decision 即把关 */
+  ragJudge: z.enum(['auto', 'off']).optional(),
   autoInject: z
     .object({
       minScore: z.number().min(0).max(1).optional(),

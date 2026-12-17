@@ -6,6 +6,51 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.2 (2026-12-18)
+
+### feat(knowledge): RAG 后置判断试点 — RagJudge（三段式把关：粗排→重排→决策）
+
+- **RagJudge 端口 + SystemOne 实现**（`harness/knowledge/rag-judge.ts`）：检索/重排产出候选后，
+  以决策模型单次前向做「能否回答/下一步动作」快速裁决——固定两问（`can_answer` noul +
+  `next_action` choice[answer|supplement|ask_user]），判决驱动 grounding 模式档：answer→inject、
+  supplement→hint（材料相关但不足）、ask_user→none（交还对话反问）。state 传真实数据（问题+
+  候选节选），负载有界（6 条 × 600 字符 / query 2000，工厂可覆盖）；协议守约校验（缺答案/形状错/
+  胜出项越界）上抛，绝不带坏判决降级成坏注入。
+- **判决→模式档契约**：judge 调档、score 分档管命中集资格；recall=hint 禁 inject 硬约束不放行；
+  judge 判可答而 scoreFloor 通过集为空时取 hintable 头部（`inject_judge_answer_rescued` 如实标注，
+  hint 地板仍是硬相关性底线）。
+- **降级契约**（与 rerank 同构）：运行期把关失败/违例 → score 分档原行为 + warn + usedJudge 缺省，
+  检索不因把关失败；创建期配置错经 `tryCreateSystemOneClientFromModels` 显式告警降级。未配置
+  `models.decision` 时零行为变化。
+- **配置面**：`knowledge.ragJudge: 'auto' | 'off'`（默认 auto = 配置了 models.decision 即把关；
+  agents[].knowledge 覆盖全局）；轨线一次贯通——config.ts → zod(substrate/agent) →
+  `knowledgeTuningFromConfig` → 检索器构造/每调用 → `/ground` 查询参数 → Client 适配器 →
+  run-assembly（per-agent 缺省）。
+- **接线**：engine-thread / query-worker 重建 SystemOneClient → RagJudge（boot models 子集扩
+  `decision`）；local-stack 支持注入；KnowledgeBootModels/注释同步。
+- **观测**：AutoGroundDecision 新增 `usedJudge`/`judgeVerdict`/`judgeConfidence`（additive）；
+  GroundingPack 与 grounding 合成消息 metadata 同步透出（reason 串按档命名：
+  `inject_judge_answer[_rescued]`/`hint_judge_supplement`/`hint_suppress_inject`/`none_judge_ask_user`）。
+- 测试：rag-judge 单元 5 例（请求形状/负载有界/判决映射/协议违例上抛/客户端拒绝）、
+  knowledge-rag-judge 集成 8 例（四档映射/hard 约束/降级/关闭/无候选不调用）、
+  boot-config 映射 1 例、client-grounding defaultRagJudge 2 例。
+- 真实冒烟（llama.cpp `active-decision-model`）：可答场景判决 `answer`（canAnswer 0.97，
+  干扰项未骗过把关）；不可答场景判决 `ask_user`（canAnswer 0.0002）。
+- **独立评审修复**（Tester，1 blocker / 2 major / 6 minor / 4 nit，逐条核实后修）：
+  B-1 纯读路径 `read-http.ts` `/ground` 漏收 `ragJudge`（真实 db 走 Search Worker，agent 级
+  覆盖被静默吞掉）→ 与 recall 同轨贯通 + 回归锚；M-1 `judgeConfidence`/`canAnswer` 未进
+  GroundingPack/消息 metadata → 观测四字段全链透出（judgeMeta 单点组装）；M-2 manageLocal
+  子进程 stdio 丢弃导致降级 warn 不可见 → `ready()` 快照暴露 rerank/ragJudge 创建可用态
+  （`retriever.capabilities`）+ 父侧回读宣告（对称 sqlite-vec 先例）；m-1 try 收窄（映射编程错
+  照常抛）+ 越界判决兜底降级 + switch default；m-2 rescue 注入集对齐送审前缀（单源负载帽
+  `RAG_JUDGE_DEFAULT_MAX_CANDIDATES`；600 字符节选 vs 全文注记 give-up）；m-3
+  `hint_suppress_inject` 语义如实（无注入集时不谎称压制）；m-4 数值守约（confidence/noul
+  有限数 + [0,1]）；m-5 `AgentDefinition.knowledge` 补 `ragJudge` 类型 + run-assembly 去强转；
+  m-6 docs/knowledge(.zh).md 双语补 RAG 后置判断小节与配置表行；n-1 根 barrel 对称导出；
+  n-2 canAnswer 透出；n-3 local-stack 模式参数；n-4 `tryCreateRagJudgeFromModels` 单源工厂
+  （engine-thread/query-worker 共用）。测试补锚：read-http 转发回归、观测四字段、压制语义、
+  协议违例降级、数值域、默认负载帽、工厂降级、capabilities。
+
 ## v0.157.1 (2026-12-18)
 
 ### fix(knowledge): 进程停机不再落库中止态；暂停源不再误报「索引中」且提供「继续索引」

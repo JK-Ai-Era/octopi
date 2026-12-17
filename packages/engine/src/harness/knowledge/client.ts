@@ -104,7 +104,13 @@ export class KnowledgeClient {
     return this.request('GET', '/health', undefined, undefined, { read: true });
   }
 
-  ready(): Promise<{ ready: boolean; sqliteVec: boolean }> {
+  ready(): Promise<{
+    ready: boolean;
+    sqliteVec: boolean;
+    /** 精排/把关可用态（父侧回读降级宣告） */
+    rerank?: boolean;
+    ragJudge?: boolean;
+  }> {
     return this.request('GET', '/v1/ready', undefined, undefined, { read: true });
   }
 
@@ -240,6 +246,7 @@ export class KnowledgeClient {
       limit?: number;
       tenantId?: string;
       recall?: 'off' | 'hint' | 'hybrid' | 'inject';
+      ragJudge?: 'auto' | 'off';
     },
   ): Promise<{
     mode: 'inject' | 'hint' | 'none';
@@ -248,11 +255,15 @@ export class KnowledgeClient {
     reason: string;
     coverage: number;
     scoreFloor: number;
+    usedJudge?: boolean;
+    judgeVerdict?: 'answer' | 'supplement' | 'ask_user';
+    judgeConfidence?: number;
   }> {
     const qs = new URLSearchParams({ q });
     if (opts?.sessionId) qs.set('sessionId', opts.sessionId);
     if (opts?.limit != null) qs.set('limit', String(opts.limit));
     if (opts?.recall) qs.set('recall', opts.recall);
+    if (opts?.ragJudge) qs.set('ragJudge', opts.ragJudge);
     return this.request(
       'GET',
       `/v1/principals/${encodeURIComponent(agentId)}/ground?${qs}`,
@@ -639,6 +650,8 @@ export class ClientKnowledgeGrounding {
     private readonly client: KnowledgeClient,
     /** 缺省 recall（agents[].knowledge.recall / 全局）；请求可覆盖 */
     private readonly defaultRecall?: 'off' | 'hint' | 'hybrid' | 'inject',
+    /** 缺省 ragJudge（agents[].knowledge.ragJudge / 全局）；请求可覆盖 */
+    private readonly defaultRagJudge?: 'auto' | 'off',
   ) {}
 
   async autoGround(
@@ -650,16 +663,19 @@ export class ClientKnowledgeGrounding {
       tenantId?: string;
       gatewayId?: string;
       recall?: 'off' | 'hint' | 'hybrid' | 'inject';
+      ragJudge?: 'auto' | 'off';
     },
   ): Promise<import('./retriever.js').AutoGroundDecision> {
     await this.client.ensurePrincipal(opts.agentId).catch(() => undefined);
     const recall = opts.recall ?? this.defaultRecall;
+    const ragJudge = opts.ragJudge ?? this.defaultRagJudge;
     return (await this.client.autoGround(opts.agentId, query, {
       ...(opts.sessionId != null ? { sessionId: opts.sessionId } : {}),
       ...(opts.limit != null ? { limit: opts.limit } : {}),
       // 租户断言（T3）：run 归属域上行，服务端按 token 域包含校验
       ...(opts.tenantId != null ? { tenantId: opts.tenantId } : {}),
       ...(recall ? { recall } : {}),
+      ...(ragJudge ? { ragJudge } : {}),
     })) as import('./retriever.js').AutoGroundDecision;
   }
 }

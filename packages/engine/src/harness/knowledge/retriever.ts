@@ -2,7 +2,15 @@
  * KnowledgeRetriever — hybrid 检索 + auto-ground 降级（P3）
  */
 
+import type { KnowledgeRagJudgeMode } from '../../config.js';
 import type { RerankProvider } from '../capabilities/model-clients/rerank.js';
+import {
+  RAG_JUDGE_DEFAULT_MAX_CANDIDATES,
+  RAG_JUDGE_VERDICTS,
+  type RagJudge,
+  type RagJudgeOutcome,
+  type RagJudgeVerdict,
+} from './rag-judge.js';
 import type { EmbeddingProvider } from '../memory/sqlite/embedding.js';
 import {
   hasEnoughQuerySignal,
@@ -31,6 +39,8 @@ export interface HybridSearchOptions {
   source?: string;
   /** 覆盖实例级 recall（agents[].knowledge.recall / 全局） */
   recall?: KnowledgeRecallMode;
+  /** 覆盖实例级 ragJudge（agents[].knowledge.ragJudge / 全局） */
+  ragJudge?: KnowledgeRagJudgeMode;
 }
 
 export interface HybridSearchResult {
@@ -54,6 +64,14 @@ export interface AutoGroundDecision {
   reason: string;
   coverage: number;
   scoreFloor: number;
+  /** RAG 后置判断生效：true = 模式档由决策模型裁决（false/缺省 = score 分档） */
+  usedJudge?: boolean;
+  /** 判决动作（usedJudge=true 时） */
+  judgeVerdict?: RagJudgeVerdict;
+  /** next_action 分布集中度 (max p − 1/n)/(1 − 1/n)——不是胜出概率 */
+  judgeConfidence?: number;
+  /** can_answer：「材料能回答」的概率 ∈ [0,1]（观测连续量） */
+  judgeCanAnswer?: number;
 }
 
 /**
@@ -70,6 +88,8 @@ export interface KnowledgeRetrieverOptions {
   embeddingProvider?: EmbeddingProvider | null;
   /** 精排（可选）：融合候选后重排；未配置 = 融合排序 */
   rerankProvider?: RerankProvider | null;
+  /** RAG 后置判断（可选）：候选把关走决策模型；未配置 = score 分档 */
+  ragJudgeProvider?: RagJudge | null;
   /** hybrid 权重：keyword 相对（默认 0.45） */
   keywordWeight?: number;
   /** auto-inject 最低分（默认 0.72；绝对相关度空间） */
@@ -86,6 +106,10 @@ export interface KnowledgeRetrieverOptions {
    * off→none；hint→禁止 inject；inject→更积极；hybrid→标准
    */
   recall?: KnowledgeRecallMode;
+  /**
+   * RAG 后置判断模式（默认 auto = 有 ragJudgeProvider 即启用；off = 显式关闭）
+   */
+  ragJudge?: KnowledgeRagJudgeMode;
 }
 
 /**
@@ -96,6 +120,8 @@ export class KnowledgeRetriever {
   private readonly index: KnowledgeIndexStore;
   private readonly embedding: EmbeddingProvider | null;
   private readonly rerank: RerankProvider | null;
+  private readonly ragJudgeProvider: RagJudge | null;
+  private readonly ragJudge: KnowledgeRagJudgeMode;
   private readonly keywordWeight: number;
   private readonly injectMinScore: number;
   private readonly hintMinScore: number;
@@ -109,6 +135,8 @@ export class KnowledgeRetriever {
     this.index = options.indexStore;
     this.embedding = options.embeddingProvider ?? null;
     this.rerank = options.rerankProvider ?? null;
+    this.ragJudgeProvider = options.ragJudgeProvider ?? null;
+    this.ragJudge = options.ragJudge ?? 'auto';
     this.keywordWeight = options.keywordWeight ?? 0.45;
     this.injectMinScore = options.injectMinScore ?? 0.72;
     this.hintMinScore = options.hintMinScore ?? 0.5;
@@ -301,6 +329,56 @@ export class KnowledgeRetriever {
       : baseFloor;
 
     const injectable = result.hits.filter((h) => h.score >= scoreFloor).slice(0, this.maxChunks);
+    const hintable = result.hits.filter((h) => h.score >= this.hintMinScore);
+
+    // —— RAG 后置判断（可选）：决策模型语义裁决模式档；score 分档继续管命中集资格 ——
+    // 只在有候选可判时发起（hint 地板以下的候选不值得一跳）；把关失败降级到下方 score 分档。
+    const judgeMode = opts.ragJudge ?? this.ragJudge;
+    if (this.ragJudgeProvider && judgeMode !== 'off' && hintable.length > 0) {
+      // 送审集 = rescue 注入集的候选前缀（评审 m-2）：judge 只裁决它看过的候选，rescue 只取
+      // 送审前缀——审阅集与注入集对齐（上限取 maxChunks 与协议负载帽的较小者，单源常量）。
+      // 已知 give-up：judge 只看每条 600 字符节选，注入为完整 chunk（节选后内容未经裁决）。
+      const reviewed = hintable.slice(
+        0,
+        Math.min(this.maxChunks, RAG_JUDGE_DEFAULT_MAX_CANDIDATES),
+      );
+      let outcome: RagJudgeOutcome | null = null;
+      try {
+        const o = await this.ragJudgeProvider.judge({
+          query,
+          candidates: reviewed.map((h) => ({
+            path: h.path,
+            startLine: h.startLine,
+            endLine: h.endLine,
+            text: h.text,
+          })),
+        });
+        // 守约兜底（防自定义端口返回越界判决）：坏判决按 judge 故障降级，
+        // 绝不带着坏判决降级成坏注入
+        if (!RAG_JUDGE_VERDICTS.has(o.verdict)) {
+          throw new Error(`unexpected judge verdict "${String(o.verdict)}"`);
+        }
+        outcome = o;
+      } catch (err) {
+        // 吞的仅是「决策服务调用失败/守约校验不过」：把关是可选增强，检索不因它失败。
+        // 降级显式可见（warn + usedJudge 缺省）；判决映射在 try 之外，编程错照常抛。
+        console.warn(
+          '[knowledge] rag judge degraded to score floors:',
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      if (outcome) {
+        return this.decideByJudge(outcome, {
+          recall,
+          scoreFloor,
+          coverage: result.coverage,
+          injectable,
+          hintable,
+          reviewed,
+        });
+      }
+    }
+
     if (injectable.length > 0 && recall !== 'hint') {
       return {
         mode: 'inject',
@@ -311,13 +389,11 @@ export class KnowledgeRetriever {
       };
     }
 
-    const hintable = result.hits.filter((h) => h.score >= this.hintMinScore);
     if (hintable.length > 0) {
-      const titles = [...new Set(hintable.slice(0, 3).map((h) => h.path))].join(', ');
       return {
         mode: 'hint',
         hits: [],
-        hint: `存在与本问相关的材料（${hintable.length} 处）：${titles}`,
+        hint: this.hintText(hintable),
         reason:
           recall === 'hint' && injectable.length > 0
             ? 'hint_suppress_inject'
@@ -336,6 +412,89 @@ export class KnowledgeRetriever {
       coverage: result.coverage,
       scoreFloor,
     };
+  }
+
+  /**
+   * 能力可用态（ready 快照/父侧回读用；评审 M-2：子进程 stdio 被丢弃时
+   * 降级告警必须能从父侧看见，不得静默）。语义 = provider 创建成功与否
+   * （策略开关 ragJudge=off 是调用层的事，不算能力缺失）。
+   */
+  get capabilities(): { rerank: boolean; ragJudge: boolean } {
+    return {
+      rerank: this.rerank != null,
+      ragJudge: this.ragJudgeProvider != null,
+    };
+  }
+
+  /**
+   * 判决 → 模式档。hard 约束仍归 score 分档掌管：recall=hint 禁 inject；
+   * inject 命中集 = scoreFloor 通过者——judge 判「可答」而该集为空时取送审前缀
+   * （reviewed：语义裁决压过分数代理，hint 地板仍是硬相关性底线），理由如实注明
+   * rescued。judge 路径的 lowCoverage 不另置 reason 变体：coverage/scoreFloor
+   * 字段已如实携带（分档地板抬升仍反映在 scoreFloor）。
+   */
+  private decideByJudge(
+    outcome: RagJudgeOutcome,
+    ctx: {
+      recall: KnowledgeRecallMode;
+      scoreFloor: number;
+      coverage: number;
+      injectable: ChunkHit[];
+      hintable: ChunkHit[];
+      /** 实际送给 judge 裁决的候选前缀（rescue 注入集 ⊆ 此集） */
+      reviewed: ChunkHit[];
+    },
+  ): AutoGroundDecision {
+    const base = {
+      usedJudge: true,
+      judgeVerdict: outcome.verdict,
+      judgeConfidence: outcome.confidence,
+      judgeCanAnswer: outcome.canAnswer,
+      coverage: ctx.coverage,
+      scoreFloor: ctx.scoreFloor,
+    };
+    switch (outcome.verdict) {
+      case 'answer':
+        if (ctx.recall === 'hint') {
+          return {
+            mode: 'hint',
+            hits: [],
+            hint: this.hintText(ctx.hintable),
+            // 语义如实（评审 m-3）：只有存在被压制的注入集时才是「压制」
+            reason: ctx.injectable.length > 0 ? 'hint_suppress_inject' : 'hint_judge_answer',
+            ...base,
+          };
+        }
+        if (ctx.injectable.length > 0) {
+          return { mode: 'inject', hits: ctx.injectable, reason: 'inject_judge_answer', ...base };
+        }
+        return {
+          mode: 'inject',
+          hits: ctx.reviewed,
+          reason: 'inject_judge_answer_rescued',
+          ...base,
+        };
+      case 'supplement':
+        return {
+          mode: 'hint',
+          hits: [],
+          hint: this.hintText(ctx.hintable),
+          reason: 'hint_judge_supplement',
+          ...base,
+        };
+      case 'ask_user':
+        return { mode: 'none', hits: [], reason: 'none_judge_ask_user', ...base };
+      default:
+        // 到达这里 = 编程错（调用前已按 RAG_JUDGE_VERDICTS 兜底）：照常上抛，绝不静默
+        throw new Error(
+          `rag-judge mapping: unexpected verdict "${String((outcome as { verdict?: unknown }).verdict)}"`,
+        );
+    }
+  }
+
+  private hintText(hintable: ChunkHit[]): string {
+    const titles = [...new Set(hintable.slice(0, 3).map((h) => h.path))].join(', ');
+    return `存在与本问相关的材料（${hintable.length} 处）：${titles}`;
   }
 
   private coverageFor(sourceIds: string[]): number {

@@ -14,12 +14,14 @@ import type { KnowledgeFileLimitsInput } from './file-limits.js';
 
 /**
  * boot 文件里的 models 配置子集（JSON 可序列化；provider 闭包不跨线程，Worker 内重建）。
- * 与 octopi.json `models` 同形：providers（baseUrl/apiKey 继承源）+ embedding + rerank。
+ * 与 octopi.json `models` 同形：providers（baseUrl/apiKey 继承源）+ embedding + rerank + decision。
  */
 export interface KnowledgeBootModels {
   providers?: Record<string, unknown>;
   embedding?: unknown;
   rerank?: unknown;
+  /** models.decision（RAG 后置判断把关；Worker 内重建 SystemOneClient） */
+  decision?: unknown;
 }
 
 /** Phase B 向量化调参（KnowledgeIngestOptions embed 子集 + 启用开关） */
@@ -50,6 +52,8 @@ export interface KnowledgeBootRetriever {
   injectMinScore?: number;
   hintMinScore?: number;
   minCoverage?: number;
+  /** RAG 后置判断模式（auto = 有 decision 即把关；off = 显式关闭） */
+  ragJudge?: import('../../config.js').KnowledgeRagJudgeMode;
 }
 
 /** boot 文件里的调参块 */
@@ -108,6 +112,7 @@ export function knowledgeTuningFromConfig(
     injectMinScore: kn.autoInject?.minScore,
     hintMinScore: kn.hint?.minScore,
     minCoverage: kn.autoInject?.minCoverage,
+    ragJudge: kn.ragJudge,
   });
   if (Object.keys(retriever).length > 0) tuning.retriever = retriever;
 

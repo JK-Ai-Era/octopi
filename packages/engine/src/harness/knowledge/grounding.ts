@@ -24,6 +24,14 @@ export interface GroundingPack {
   mode: 'inject' | 'hint' | 'none';
   /** 不可信包装后的正文（已含标记） */
   text?: string;
+  /** RAG 后置判断生效（模式档由决策模型裁决） */
+  usedJudge?: boolean;
+  /** 判决动作（usedJudge=true 时） */
+  judgeVerdict?: string;
+  /** next_action 分布集中度（不是胜出概率） */
+  judgeConfidence?: number;
+  /** can_answer：「材料能回答」的概率 */
+  judgeCanAnswer?: number;
 }
 
 export interface GroundingAssemblerOptions {
@@ -104,6 +112,14 @@ export function formatKnowledgeGroundingMessage(pack: GroundingPack): Message | 
       query: pack.query,
       coverage: pack.coverage,
       hitCount: pack.hits.length,
+      ...(pack.usedJudge
+        ? {
+            usedJudge: pack.usedJudge,
+            judgeVerdict: pack.judgeVerdict,
+            judgeConfidence: pack.judgeConfidence,
+            judgeCanAnswer: pack.judgeCanAnswer,
+          }
+        : {}),
     },
   };
 }
@@ -202,6 +218,15 @@ export class GroundingAssembler {
       limit: Math.max(8, this.maxChunks * 2),
     });
 
+    const judgeMeta = decision.usedJudge
+      ? {
+          usedJudge: true,
+          judgeVerdict: decision.judgeVerdict,
+          judgeConfidence: decision.judgeConfidence,
+          judgeCanAnswer: decision.judgeCanAnswer,
+        }
+      : {};
+
     if (decision.mode === 'none') {
       return {
         query,
@@ -209,6 +234,7 @@ export class GroundingAssembler {
         coverage: decision.coverage,
         tokens: 0,
         mode: 'none',
+        ...judgeMeta,
       };
     }
 
@@ -223,6 +249,7 @@ export class GroundingAssembler {
         tokens: estimateTokens(text),
         mode: 'hint',
         text,
+        ...judgeMeta,
       };
     }
 
@@ -268,6 +295,7 @@ export class GroundingAssembler {
       tokens: estimateTokens(body),
       mode: 'inject',
       text: body,
+      ...judgeMeta,
     };
   }
 }

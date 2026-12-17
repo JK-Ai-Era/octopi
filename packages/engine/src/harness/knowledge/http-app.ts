@@ -558,12 +558,15 @@ export class KnowledgeHttpApp {
         recallRaw === 'off' || recallRaw === 'hint' || recallRaw === 'hybrid' || recallRaw === 'inject'
           ? recallRaw
           : undefined;
+      const ragJudgeRaw = url.searchParams.get('ragJudge');
+      const ragJudge = ragJudgeRaw === 'auto' || ragJudgeRaw === 'off' ? ragJudgeRaw : undefined;
       const result = await this.query().autoGround({
         agentId: params.agentId!,
         q: url.searchParams.get('q') ?? '',
         sessionId: url.searchParams.get('sessionId') ?? undefined,
         limit: Number(url.searchParams.get('limit') ?? 8),
         ...(recall ? { recall } : {}),
+        ...(ragJudge ? { ragJudge } : {}),
         identity: this.readIdentityOf(ctx),
       });
       json(res, 200, { ok: true, data: result });

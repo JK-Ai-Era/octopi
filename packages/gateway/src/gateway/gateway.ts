@@ -6755,6 +6755,7 @@ export class Gateway {
           providers: this.config.modelProviders ?? {},
           embedding: this.config.embedding,
           rerank: this.config.rerank,
+          decision: this.config.decision,
         };
         const embForVec = this.config.embedding as
           | { vectorEngine?: 'auto' | 'js' | 'sqlite-vec'; sqliteVecExtensionPath?: string }

@@ -248,6 +248,10 @@ export async function handleKnowledgeReadHttp(
           recallRaw === 'off' || recallRaw === 'hint' || recallRaw === 'hybrid' || recallRaw === 'inject'
             ? recallRaw
             : undefined;
+        // ragJudge 与 recall 同轨（评审 B-1）：纯读路径（真实 db 的 Search Worker）此前漏收，
+        // agent 级覆盖会被静默吞掉
+        const ragJudgeRaw = url.searchParams.get('ragJudge');
+        const ragJudge = ragJudgeRaw === 'auto' || ragJudgeRaw === 'off' ? ragJudgeRaw : undefined;
         json(res, 200, {
           ok: true,
           data: await search.autoGround({
@@ -256,6 +260,7 @@ export async function handleKnowledgeReadHttp(
             sessionId,
             limit,
             ...(recall ? { recall } : {}),
+            ...(ragJudge ? { ragJudge } : {}),
             identity: identityOf(ctx),
           }),
         });

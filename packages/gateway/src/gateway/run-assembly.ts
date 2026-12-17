@@ -466,10 +466,8 @@ export class RunAssembly {
         }
         console.log('[Gateway] knowledge tools via service: knowledge_search, knowledge_read');
 
-        const recall =
-          (agent as { knowledge?: { recall?: string } }).knowledge?.recall ??
-          cfg.knowledge?.recall ??
-          'hybrid';
+        const recall = agent.knowledge?.recall ?? cfg.knowledge?.recall ?? 'hybrid';
+        const ragJudge = agent.knowledge?.ragJudge ?? cfg.knowledge?.ragJudge;
         if (recall !== 'off') {
           const { ClientKnowledgeGrounding } = await import(
             '@octopi-agent/engine/harness/knowledge/client.js'
@@ -480,6 +478,7 @@ export class RunAssembly {
             new ClientKnowledgeGrounding(
               kclient,
               recall as 'hint' | 'hybrid' | 'inject',
+              ragJudge === 'off' || ragJudge === 'auto' ? ragJudge : undefined,
             ),
             {
               ...(g?.budgetTokens != null ? { budgetTokens: g.budgetTokens } : {}),

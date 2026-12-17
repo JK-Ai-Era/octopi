@@ -68,6 +68,8 @@ export interface AgentConfig {
   /** Knowledge 召回姿态（覆盖全局 knowledge.recall；见 arch/knowledge-layer.md） */
   knowledge?: {
     recall?: KnowledgeRecallMode;
+    /** RAG 后置判断（覆盖全局 knowledge.ragJudge）：auto = 配置了 models.decision 即把关；off = 显式关闭 */
+    ragJudge?: KnowledgeRagJudgeMode;
   };
   /** 特质标签（arch/delegation.md §9.2：供父 agent 按特质发现委派目标）；无权限语义 */
   traits?: string[];
@@ -101,6 +103,14 @@ export interface AgentConfig {
  */
 export type KnowledgeRecallMode = 'off' | 'hint' | 'hybrid' | 'inject';
 
+/**
+ * Knowledge RAG 后置判断模式（决策模型把关）
+ * - auto：配置了 models.decision 时对候选做「能否回答/下一步动作」裁决（缺省）
+ * - off：显式关闭，恒走 score 分档
+ * 未配置 models.decision 时两种取值均无效果（无 judge 可用）。
+ */
+export type KnowledgeRagJudgeMode = 'auto' | 'off';
+
 /** Knowledge 全局配置（agents[].knowledge 覆盖 recall 等） */
 export interface KnowledgeRuntimeConfig {
   /** 跨租户共享闸（B-5）：allowPublic 缺省 false=禁止创建 visibility='public' 项目 */
@@ -121,6 +131,8 @@ export interface KnowledgeRuntimeConfig {
   /** true = Knowledge 不可用则 run 失败（默认 fail-open） */
   required?: boolean;
   recall?: KnowledgeRecallMode;
+  /** RAG 后置判断（agents[].knowledge.ragJudge 覆盖）：auto = 配置了 models.decision 即把关 */
+  ragJudge?: KnowledgeRagJudgeMode;
   autoInject?: {
     minScore?: number;
     maxChunks?: number;

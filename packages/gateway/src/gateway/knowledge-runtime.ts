@@ -55,7 +55,7 @@ export interface KnowledgeStartOpts {
   gatewayId?: string;
   tenantId?: string;
   documentConfig?: import('@octopi-agent/engine/harness/capabilities/document/factory.js').DocumentCapabilityConfig | null;
-  /** models.providers + models.embedding/rerank（子进程内重建 provider；KnowledgeBootModels） */
+  /** models.providers + models.embedding/rerank/decision（子进程内重建 provider；KnowledgeBootModels） */
   models?: import('@octopi-agent/engine/harness/knowledge/boot-config.js').KnowledgeBootModels | null;
   embed?: KnowledgeBootEmbed;
   /** Ingest 调参（knowledge.load / index.queue / index.files） */
@@ -268,6 +268,18 @@ export class GatewayKnowledgeRuntime {
       if (boot.opts.sqliteVec !== false && !readyState.sqliteVec) {
         console.warn(
           '[Knowledge] sqlite-vec unavailable — running the JS vector path; large corpora degrade (vectorEngine fallback, see docs/KNOWN-ISSUES.md)',
+        );
+      }
+      // 精排/把关同判（评审 M-2）：配置了却没建起来（创建期配置错降级），父侧宣告——
+      // 子进程 stdio 被丢弃，其 warn 不可见；可用态经 ready() 快照回读
+      if (boot.opts.models?.rerank && !readyState.rerank) {
+        console.warn(
+          '[Knowledge] rerank configured but provider unavailable — retrieval runs on fused order (check models.rerank)',
+        );
+      }
+      if (boot.opts.models?.decision && !readyState.ragJudge) {
+        console.warn(
+          '[Knowledge] decision configured but RAG judge unavailable — grounding runs on score floors (check models.decision)',
         );
       }
       // stop()/换代可能在 fork+握手窗口内完成：丢弃结果，绝不留下复活的子进程（P0-1 竞态闸）

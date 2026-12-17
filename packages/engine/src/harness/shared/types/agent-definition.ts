@@ -74,6 +74,8 @@ export interface AgentDefinition {
   /** Knowledge 召回姿态（覆盖全局 knowledge.recall） */
   knowledge?: {
     recall?: 'off' | 'hint' | 'hybrid' | 'inject';
+    /** RAG 后置判断（覆盖全局 knowledge.ragJudge）：auto = 配置了 models.decision 即把关 */
+    ragJudge?: 'auto' | 'off';
   };
   /** 特质标签（arch/delegation.md §9.2：供父 agent 按特质发现委派目标）；无权限语义 */
   traits?: string[];

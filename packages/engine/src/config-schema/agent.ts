@@ -57,6 +57,8 @@ export const AgentConfigSchema = z.object({
   knowledge: z
     .object({
       recall: z.enum(['off', 'hint', 'hybrid', 'inject']).optional(),
+      /** RAG 后置判断（覆盖全局）：auto = 配置了 models.decision 即把关；off = 显式关闭 */
+      ragJudge: z.enum(['auto', 'off']).optional(),
     })
     .optional(),
   /**

@@ -61,6 +61,16 @@ describe('knowledgeTuningFromConfig', () => {
     // 同块部分配置：只输出显式键（grounding budget 键不进 boot——它们在 gateway 侧消费）
     expect(knowledgeTuningFromConfig({ autoInject: { maxChunks: 6, budgetTokens: 1200 } })).toEqual({});
   });
+
+  it('ragJudge 映射：显式值进 retriever 块，缺省不出键', () => {
+    expect(knowledgeTuningFromConfig({ ragJudge: 'off' })).toEqual({
+      retriever: { ragJudge: 'off' },
+    });
+    expect(knowledgeTuningFromConfig({ ragJudge: 'auto' })).toEqual({
+      retriever: { ragJudge: 'auto' },
+    });
+    expect(knowledgeTuningFromConfig({}).retriever).toBeUndefined();
+  });
 });
 
 describe('buildKnowledgeServiceBootFile (hop lock)', () => {

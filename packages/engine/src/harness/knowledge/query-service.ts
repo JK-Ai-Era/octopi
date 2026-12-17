@@ -52,6 +52,8 @@ export interface AutoGroundQuery {
   limit?: number;
   /** 覆盖全局/实例 recall */
   recall?: KnowledgeRecallMode;
+  /** 覆盖全局/实例 ragJudge（RAG 后置判断） */
+  ragJudge?: import('../../config.js').KnowledgeRagJudgeMode;
   identity?: QueryIdentity;
 }
 
@@ -93,6 +95,10 @@ export interface ReadySnapshot {
   sqliteVec: boolean;
   fts: boolean;
   ftsBackfill: { running: boolean; pendingChunks: number };
+  /** 精排可用态（父侧回读：配置了 models.rerank 却没建起来不得静默） */
+  rerank: boolean;
+  /** RAG 后置判断可用态（同上；ragJudge=off 视为不可用） */
+  ragJudge: boolean;
   stats: Record<string, number>;
 }
 
@@ -242,6 +248,7 @@ export class LocalKnowledgeQueryService implements KnowledgeQueryService {
       tenantId: query.identity?.tenantId,
       gatewayId: query.identity?.gatewayId,
       ...(query.recall ? { recall: query.recall } : {}),
+      ...(query.ragJudge ? { ragJudge: query.ragJudge } : {}),
     });
   }
 
@@ -556,7 +563,7 @@ export class LocalKnowledgeQueryService implements KnowledgeQueryService {
   }
 
   async ready(): Promise<ReadySnapshot> {
-    const { db, index } = this.deps;
+    const { db, index, retriever } = this.deps;
     const stats = db.stats();
     const chunks = Number(stats.chunks ?? 0);
     const ftsRows = Number(stats.ftsChunks ?? 0);
@@ -568,6 +575,7 @@ export class LocalKnowledgeQueryService implements KnowledgeQueryService {
         running: index.ftsBackfillRunning,
         pendingChunks: Math.max(0, chunks - ftsRows),
       },
+      ...retriever.capabilities,
       stats,
     };
   }
