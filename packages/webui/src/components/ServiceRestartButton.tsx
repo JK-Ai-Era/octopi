@@ -18,13 +18,14 @@ export interface ServiceRestartButtonProps {
   className?: string;
   /** 恢复轮询间隔（毫秒；缺省 2000。测试注入用，非部署配置） */
   pollIntervalMs?: number;
-  /** 恢复轮询封顶（毫秒；缺省 90000，超时如实报失败）。测试注入用 */
+  /** 恢复轮询封顶（毫秒；缺省 150000，超时如实报失败）。测试注入用 */
   pollTimeoutMs?: number;
 }
 
-/** 恢复轮询缺省节奏：2s 一次、90s 封顶（超时如实报失败，不无限转圈） */
+/** 恢复轮询缺省节奏：2s 一次、150s 封顶（对齐 respawn 最坏路径：90s 退出窗 +
+ * 30s 拒杀宽限 + 启动 ~10s + 恢复识别；超时如实报失败，不无限转圈） */
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
-const DEFAULT_POLL_TIMEOUT_MS = 90_000;
+const DEFAULT_POLL_TIMEOUT_MS = 150_000;
 
 export function ServiceRestartButton({
   client,

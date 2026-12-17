@@ -1133,10 +1133,14 @@ export interface ServeRespawnDeps {
   start: (args: CliArgs) => Promise<void>;
 }
 
-/** 等旧进程退出的宽限上限（超时未退 = 停机卡死，走强杀兜底） */
-const RESPAWN_WAIT_MS = 30_000;
-/** 强杀后二次等待上限（仍活 = 无法收敛，fail-loud 收场） */
+/** 等旧进程退出的宽限上限（超时未退 = 可能卡死，走强杀兜底）。现场观测（2026-12-18
+ * gateway.log）：graceful 停机含 run 实例清理实测 ~65-70s——窗口必须盖过它，否则 API 重启必失败 */
+const RESPAWN_WAIT_MS = 90_000;
+/** 强杀确认后的 settle 上限（仍活 = 无法收敛，fail-loud 收场） */
 const RESPAWN_FORCE_WAIT_MS = 10_000;
+/** 强杀被防自残守卫拒绝时的退出宽限（API 路径常态：助手是旧网关之子、守卫不杀祖先）——
+ * 旧网关在优雅退出轨道上，继续等退出而非误判失败 */
+const RESPAWN_GRACE_WAIT_MS = 30_000;
 
 /**
  * `octopi serve respawn <pid>`（内部子命令）：服务重启 API 的 respawn 助手。
@@ -1181,8 +1185,11 @@ export async function serveRespawnCommand(
   const owned = deps.readPidFile()?.pid === waitPid;
 
   // 等旧进程退出（API 重启路径：旧网关回完 202 后自行优雅停机）。
-  // 超时未退 = 停机卡死：强杀兜底（重启必须收敛），仍不退则 fail-loud 收场。
+  // 超时未退 = 可能卡死：强杀兜底（重启必须收敛）。强杀被防自残守卫拒绝时
+  // （API 路径常态：本助手是旧网关之子、守卫不杀祖先），旧网关仍在优雅退出
+  // 轨道上——继续给退出宽限，退完照样收敛重拉；两窗尽仍活才 fail-loud。
   const waitDeadline = deps.now() + RESPAWN_WAIT_MS;
+  let killRefused = false;
   while (deps.isProcessAlive(waitPid)) {
     if (deps.now() > waitDeadline) {
       if (!owned) {
@@ -1194,18 +1201,25 @@ export async function serveRespawnCommand(
       console.warn(
         `⚠️  Old Gateway PID ${waitPid} did not exit within ${RESPAWN_WAIT_MS / 1000}s — force killing...`,
       );
-      await deps.killProcess(waitPid, { timeoutMs: 5000 });
+      const confirmed = await deps.killProcess(waitPid, { timeoutMs: 5000 });
+      if (!confirmed) {
+        killRefused = true;
+        console.warn(
+          `⚠️  Force kill unavailable (guard refuses self/ancestor; old gateway is exiting gracefully) — extending wait...`,
+        );
+      }
       break;
     }
     await deps.delay(200);
   }
-  const forceDeadline = deps.now() + RESPAWN_FORCE_WAIT_MS;
+  const settleMs = killRefused ? RESPAWN_GRACE_WAIT_MS : RESPAWN_FORCE_WAIT_MS;
+  const forceDeadline = deps.now() + settleMs;
   while (deps.isProcessAlive(waitPid) && deps.now() <= forceDeadline) {
     await deps.delay(200);
   }
   if (deps.isProcessAlive(waitPid)) {
     console.error(
-      `❌ serve respawn: old Gateway PID ${waitPid} is still alive after kill — not starting a replacement (resolve manually: octopi serve stop)`,
+      `❌ serve respawn: old Gateway PID ${waitPid} is still alive after wait+kill attempts — not starting a replacement (resolve manually: octopi serve stop)`,
     );
     return process.exit(1);
   }

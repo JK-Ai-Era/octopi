@@ -6,6 +6,35 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.156.3 (2026-12-18)
+
+### fix(cli): WebUI API 重启必失败——respawn 强杀兜底与其进程位置结构性冲突
+
+**现场**（2026-12-18 gateway.log 429472-429493）：WebUI 重启后 respawn 报
+`old Gateway PID is still alive after kill — not starting a replacement`，服务空窗直到手动
+`octopi serve start`。旧网关并非卡死——graceful 停机（channel 停止 + run 实例清理）实测
+~65-70s 后自行正常退出（`[EXIT] code=0`）。
+
+**根因**（三因素叠加 = 停机 >30s 时 API 重启必失败）：
+
+1. 等待窗 `RESPAWN_WAIT_MS` 30s < 实际停机时长（run 实例清理慢）；
+2. 超时走「强杀兜底」，但 respawn 助手由旧网关进程内拉起——旧网关是其**父进程**，
+   `killProcess` 防自残守卫（不杀 self/ancestor）**必然拒绝**，该兜底在 API 重启路径上
+   结构性永远走不通；
+3. `killProcess` 返回值（是否确认退出）被丢弃——「拒绝杀（进程在优雅退出轨道）」与
+   「杀了没死（真卡死）」同判为失败，不拉替代进程。
+
+**修复**：
+
+- `RESPAWN_WAIT_MS` 30s → 90s（盖过实测停机 + 余量）；新增 `RESPAWN_GRACE_WAIT_MS` 30s：
+  强杀被守卫拒绝时按「旧网关在优雅退出轨道」处理，**继续等退出、退完照样收敛重拉**；
+  两窗尽仍活才 fail-loud（诚实保留，不半重启）。
+- respawn 消费 `killProcess` 返回值（确认退出 / 拒绝杀分流）；日志区分两种情形。
+- WebUI `ServiceRestartButton` 恢复轮询封顶 90s → 150s（对齐 respawn 最坏路径
+  90s 退出窗 + 30s 拒杀宽限 + 启动 ~10s + 恢复识别）。
+- 测试：新增「拒杀后自行退完照样重拉（现场回归）」「拒杀且两窗尽仍活 fail-loud」两个
+  时序分支用例（deps 注入，不真杀进程）。
+
 ## v0.156.2 (2026-12-18)
 
 ### feat(webui): live endpoint composition preview on settings page (embedding + rerank)
