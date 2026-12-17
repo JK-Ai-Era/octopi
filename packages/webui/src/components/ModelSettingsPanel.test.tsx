@@ -305,7 +305,7 @@ describe('ModelSettingsPanel · 端点拼接预览', () => {
     const section = screen
       .getByText('重排模型（models.rerank）')
       .closest('.set-levels') as HTMLElement;
-    fireEvent.change(within(section).getByPlaceholderText('http://127.0.0.1:18380'), {
+    fireEvent.change(within(section).getByPlaceholderText('http://localhost:8080'), {
       target: { value: 'http://127.0.0.1:18380/v1/rerank' },
     });
     expect(screen.getByTestId('rerank-endpoint-preview').textContent).toBe(
@@ -313,7 +313,7 @@ describe('ModelSettingsPanel · 端点拼接预览', () => {
     );
 
     // 正确填法（base 只到主机）→ 预览即真实请求
-    fireEvent.change(within(section).getByPlaceholderText('http://127.0.0.1:18380'), {
+    fireEvent.change(within(section).getByPlaceholderText('http://localhost:8080'), {
       target: { value: 'http://127.0.0.1:18380' },
     });
     expect(screen.getByTestId('rerank-endpoint-preview').textContent).toBe(

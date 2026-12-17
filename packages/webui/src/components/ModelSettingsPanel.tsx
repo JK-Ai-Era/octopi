@@ -1224,7 +1224,7 @@ export function ModelSettingsPanel() {
             className="set-input mono"
             value={rerank.baseUrl}
             onChange={(e) => setRer({ baseUrl: e.target.value })}
-            placeholder="http://127.0.0.1:18380"
+            placeholder="http://localhost:8080"
           />
           <span className="small muted">{t('modelSettings.rerankBaseUrlHint')}</span>
         </label>

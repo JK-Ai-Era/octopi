@@ -87,7 +87,7 @@ export const zh = {
     '知识库混合检索的精排段共用；未配置时检索维持融合排序。独立填写，不继承 provider。重排分只可批内排序，不做阈值、不跨批比较。',
   'modelSettings.rerankNotConfigured': '当前未配置：检索维持融合排序。',
   'modelSettings.rerankBaseUrlHint':
-    'API 前缀（不带版本段）；llama.cpp 填 http://127.0.0.1:18380——缺省 path 自带 /v1/rerank。',
+    'API 前缀（不带版本段，只填到 主机:端口）；缺省 path 自带 /v1/rerank。',
   'modelSettings.rerankPathHint':
     '缺省 cohere/voyage=/v1/rerank、tei=/rerank（已含版本段）；llama.cpp 留空即可，或显式填 /v1/rerank 并把 Base URL 只填主机。',
   'modelSettings.rerankTopNPlaceholder': '精排条数（如 8）',
@@ -324,7 +324,7 @@ export const en: Record<keyof typeof zh, string> = {
     'Shared by the precision-rerank stage of knowledge hybrid retrieval; without it, retrieval keeps fusion ordering. Fill independently (no provider inheritance). Rerank scores are batch-ordinal only — never thresholds, never cross-batch.',
   'modelSettings.rerankNotConfigured': 'Not configured: retrieval keeps fusion ordering.',
   'modelSettings.rerankBaseUrlHint':
-    'API prefix (no version segment); for llama.cpp use http://127.0.0.1:18380 — the default path already includes /v1/rerank.',
+    'API prefix (no version segment; host:port only); the default path already includes /v1/rerank.',
   'modelSettings.rerankPathHint':
     'Defaults to cohere/voyage=/v1/rerank, tei=/rerank (version segment included); leave empty for llama.cpp, or set /v1/rerank explicitly with Base URL as the bare host.',
   'modelSettings.rerankTopNPlaceholder': 'Top N (e.g. 8)',

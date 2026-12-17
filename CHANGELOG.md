@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.156.4 (2026-12-18)
+
+### fix(webui): drop machine-specific port from rerank Base URL hint
+
+- rerank 分区 Base URL 提示不再写死 `127.0.0.1:18380`（个人部署端口会误导他人），改为通用
+  「主机:端口」描述；placeholder 换成 llama.cpp 官方默认端口示例 `http://localhost:8080`。
+  中英文案 + 面板测试同步。
+
 ## v0.156.3 (2026-12-18)
 
 ### fix(cli): WebUI API 重启必失败——respawn 强杀兜底与其进程位置结构性冲突
