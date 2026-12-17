@@ -6,6 +6,18 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.155.3 (2026-12-17)
+
+### Fixed
+
+- **Service settings connection test no longer reports a false "rejected (HTTP 200)"**:
+  `ServiceSettingsPanel` probed the HTTP adapter's public `/health` liveness probe
+  (`{status:'ok',adapter:'http',…}`, no `ok`/`data` fields) while checking `res.ok && body.ok`,
+  so the check could never succeed against a healthy gateway and always showed the API-Key
+  error copy. The probe now targets the authenticated Web API endpoint `/api/v1/health`
+  (`{ok:true,data:{agents:[…]}}`), with `ServiceSettingsPanel.test.tsx` covering the
+  `/api/v1/health` request, the `ok` success path, 401 rejection, and network failure.
+
 ## v0.155.2 (2026-12-17)
 
 ### Fixed

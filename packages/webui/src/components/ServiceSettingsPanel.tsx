@@ -55,7 +55,8 @@ export function ServiceSettingsPanel(): JSX.Element {
     setTestState({ status: 'busy' });
     try {
       const base = gatewayUrl.trim().replace(/\/$/, '') || resolveDefaultBase();
-      const res = await fetch(`${base}/health`, {
+      // 认证面（Web API）：adapter 的公开 /health 只有 {status:'ok'}，没有 ok/data 形状
+      const res = await fetch(`${base}/api/v1/health`, {
         headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
       });
       const body = (await res.json()) as { ok?: boolean; data?: { agents?: unknown[] } };
