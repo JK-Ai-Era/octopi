@@ -120,6 +120,16 @@ describe('FileFrozenSkillIndexStore', () => {
     const raw = JSON.parse(readFileSync(join(dir, 'sess-2', 'frozen-skill-index.json'), 'utf-8'));
     expect(raw.text).toBe('');
   });
+
+  test('目录名走 toSessionFileName：含 :/@ 的 id 落清洗名目录（与封存搬迁清单同源）', async () => {
+    const id = 'default:ouT@example.im.wechat';
+    await store.save(id, { entries: [], text: 'X', frozenAt: 1 });
+    // jsonl.ts 搬迁清单按 toSessionFileName 找 <base>/frozen-skill-index.json——
+    // 落原始 id 目录会在封存后残留（2026-12-17 实测事故）
+    expect(existsSync(join(dir, 'default_ouT@example.im.wechat', 'frozen-skill-index.json'))).toBe(true);
+    expect(existsSync(join(dir, id, 'frozen-skill-index.json'))).toBe(false);
+    expect((await store.load(id))!.text).toBe('X');
+  });
 });
 
 describe('SkillLayer 冻结（system 份逐字节稳定）', () => {

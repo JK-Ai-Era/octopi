@@ -1,14 +1,16 @@
 /**
  * FrozenSkillIndexStore — 文件实现（session 附属目录）
  *
- * 落点 `<sessionsDir>/<sessionId>/frozen-skill-index.json`：
- * - 随 session 附属目录整体归档/删除（不进归档搬迁清单的独立文件会被漏掉）
+ * 落点 `<sessionsDir>/<toSessionFileName(sessionId)>/frozen-skill-index.json`：
+ * - 随 session 附属目录整体归档/删除（目录名必须与 jsonl.ts 搬迁清单同源
+ *   `toSessionFileName`；用原始 sessionId 拼目录会与搬迁清单失配，封存后残留）
  * - 与 state.json 聚合写回解耦——冻结是 write-once，独立文件 + link（原子
  *   no-clobber）避免与 runner 的 steps/tasks 聚合写发生读-改-写竞态。
  */
 
 import { link, mkdir, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { toSessionFileName } from '@octopi-agent/core/session-filename.js';
 import type {
   FrozenSkillIndex,
   FrozenSkillIndexStore,
@@ -90,9 +92,12 @@ export class FileFrozenSkillIndexStore implements FrozenSkillIndexStore {
   }
 
   private filePath(sessionId: string): string {
+    // 与 JsonlSessionStore/attachments/undo 同一命名单源（session-filename.ts 契约）：
+    // 原始 id 直接拼目录，id 含 `:`/`@` 等字符时与封存搬迁清单（toSessionFileName）
+    // 失配——删除/封存找不到它，隐私残留留在热库
     return join(
       this.sessionsDir,
-      assertPathSegment(sessionId, 'session id'),
+      toSessionFileName(assertPathSegment(sessionId, 'session id')),
       FROZEN_SKILL_INDEX_FILE,
     );
   }

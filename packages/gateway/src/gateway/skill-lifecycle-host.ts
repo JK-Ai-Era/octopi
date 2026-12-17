@@ -89,7 +89,7 @@ export function createSkillLifecycleHost(options?: {
 /**
  * 创建技能索引冻结存取（设计 §7 缓存保护）。
  *
- * 落点 `<sessionsDir>/<id>/frozen-skill-index.json`（session 附属目录，
+ * 落点 `<sessionsDir>/<toSessionFileName(id)>/frozen-skill-index.json`（session 附属目录，
  * 随归档搬迁；write-once 原子落位）。无状态轻量对象，调用方可缓存单例。
  *
  * @param options.sessionsDir - 会话存储目录（**必须**传 store 的真实 sessionsDir——

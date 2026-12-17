@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.154.3 (2026-12-17)
+
+### Fixed
+
+- **`frozen-skill-index` dir naming now matches the seal relocation manifest**: the frozen
+  skill index store wrote `<sessionsDir>/<raw sessionId>/frozen-skill-index.json` while the
+  store/seal relocation manifest looks up `toSessionFileName(sessionId)` — ids containing
+  `:`/`@` (channel sessions) diverged and the file survived deletion/sealing as hot-store
+  residue. The store now derives its path through `toSessionFileName` (single naming source
+  per `session-filename.ts` contract); regression test covers colon-bearing ids.
+
 ## v0.154.2 (2026-12-17)
 
 ### Added
