@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.155.2 (2026-12-17)
+
+### Fixed
+
+- **Trait-addressed delegation no longer fails at execution**: `DelegateService.dispatch()`
+  resolved a `trait` target to a concrete agent but built `DelegateRequest.to` from the raw
+  target, leaving `to.agentId` empty; the child executor only reads `to.agentId` and returned
+  `delegate_request: unresolved target agentId` immediately. The request now carries the
+  resolved `agentId` (the original `trait` is preserved as the addressing source). Covered by
+  a regression assertion in `tests/harness/delegation.test.ts`; delegation tests pass (104/104).
+
 ## v0.155.1 (2026-12-17)
 
 ### Added

@@ -1003,6 +1003,8 @@ describe('capability/trait resolution skips non-callable candidates', () => {
 
     expect(resolvedAgentId).toBe('active');
     expect(seen?.to.trait).toBe('research');
+    // 执行侧（ChildRunExecutor）只认 to.agentId，trait 解析后必须回填解析结果
+    expect(seen?.to.agentId).toBe('active');
   });
 
   it('still rejects when no candidate is callable', async () => {

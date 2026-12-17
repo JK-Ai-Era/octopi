@@ -736,7 +736,12 @@ export class DelegateService {
     const request: DelegateRequest = {
       delegationId,
       from: input.parent,
-      to: input.target,
+      // D2：寻址已解析为具体目标，请求必须携带解析后的 agentId——
+      // 执行侧只看 to.agentId；原 trait 仅作寻址来源保留。
+      to: {
+        agentId: handle.agentId,
+        ...(input.target.trait !== undefined ? { trait: input.target.trait } : {}),
+      },
       childSessionId,
       childRunId,
       task: input.task,
