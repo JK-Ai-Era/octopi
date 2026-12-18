@@ -2468,6 +2468,9 @@ export class SessionAwareRunner {
       // resolvedModel 已在 system assembler 之前解析；此处只组装 run options
       /** 已入 Run 视图、待转录同步确认的 inbox 条目（ack = 入上下文 + 同步成功） */
       const pendingInboxAcks: SessionInboxEntry[] = [];
+      /** 本轮消费入上下文的 inbox triggerId（流内准入锚）：随下一个流事件带出，与
+       *  step.start/step.end 走同一条有序传输（网关不再依赖 IPC 通知的到达顺序） */
+      const pendingAdmittedTriggerIds: string[] = [];
       const flushInboxAcks = (): void => {
         for (const entry of pendingInboxAcks.splice(0)) {
           inboxRun?.inbox.ack(entry);
@@ -2499,6 +2502,13 @@ export class SessionAwareRunner {
               // ack 延到转录同步成功后统一 flush；同步失败/崩溃由 close 的
               // unacked 重投兜底（at-least-once，见 SessionInbox）
               pendingInboxAcks.push(entry);
+              const admittedTriggerId =
+                typeof entry.message.metadata?.triggerId === 'string'
+                  ? entry.message.metadata.triggerId
+                  : entry.id;
+              if (!pendingAdmittedTriggerIds.includes(admittedTriggerId)) {
+                pendingAdmittedTriggerIds.push(admittedTriggerId);
+              }
               if (entry.onEvent) entryObservers.add(entry.onEvent);
             }
           }
@@ -2671,6 +2681,15 @@ export class SessionAwareRunner {
             }
             // 记账供收尾持久化：UI 重开会话恢复显示（三量纲分账，见上）
             lastContextWindow = effectiveRunConfig.contextWindow;
+          }
+
+          // 流内准入锚：已消费入上下文的 inbox triggerId 随下一个流事件带出。
+          // 与 step.start/step.end 同一条有序传输 → 网关按流序武装回复捕获，
+          // 不再依赖 session.inbox.appended（IPC notify）与执行流事件的相对到达顺序。
+          if (pendingAdmittedTriggerIds.length > 0) {
+            const eventData = (adapted.data ?? {}) as Record<string, unknown>;
+            eventData.admittedTriggerIds = pendingAdmittedTriggerIds.splice(0);
+            (adapted as { data?: unknown }).data = eventData;
           }
 
           // 被接续消息的调用方收尾通道（如频道回复捕获）：转发本 Run 事件；

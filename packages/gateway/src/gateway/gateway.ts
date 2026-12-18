@@ -9021,39 +9021,47 @@ export class Gateway {
             // 事件闭包挂上活跃 Run 的流式扇出，晚到回复由调用方既有逻辑恰好发一次。
             // offer 抛错的 fail-open 兜底在 offerToTarget（语义权威点）；这里只管
             // wire 结果翻译（ok:false / 缺 delivery → 'dispatched'）。
-            const res = await this.fleet.control({
-              type: 'inboxOffer',
-              agentId: signal.agentId,
-              sessionId: signal.sessionId,
-              entryId: signal.entryId,
-              human: signal.human,
-              triggerType: signal.triggerType,
-              modelOverride: signal.modelOverride,
-              modelProvider: signal.modelProvider,
-              message: signal.message,
-              trigger: signal.trigger,
-            });
-            if (!res.ok) return 'dispatched';
+            // 回复捕获先**预约登记** pending（早于 RPC）：子进程可能在响应回到网关
+            // 之前就已消费条目、把流内准入锚随 step.start 送出——登记晚于流事件会
+            // 永久漏捕（armed 时找不到 pending）。非 continued 结果一律撤销登记。
+            const triggerId = signal.trigger?.id ?? signal.entryId ?? '';
+            const registered = signal.onEvent
+              ? this.registerPendingContinuation(signal.sessionId, triggerId, signal.onEvent)
+              : false;
+            const cancelProvisional = (): void => {
+              if (registered) this.cancelPendingContinuation(triggerId);
+            };
+            const res = await this.fleet
+              .control({
+                type: 'inboxOffer',
+                agentId: signal.agentId,
+                sessionId: signal.sessionId,
+                entryId: signal.entryId,
+                human: signal.human,
+                triggerType: signal.triggerType,
+                modelOverride: signal.modelOverride,
+                modelProvider: signal.modelProvider,
+                message: signal.message,
+                trigger: signal.trigger,
+              })
+              .catch((err: unknown) => {
+                cancelProvisional();
+                throw err;
+              });
+            if (!res.ok) {
+              cancelProvisional();
+              return 'dispatched';
+            }
             const delivery = (res.result as { delivery?: 'continued' | 'dispatched' | 'duplicate' } | undefined)
               ?.delivery ?? 'dispatched';
-            if (delivery === 'continued') {
-              if (signal.onEvent) {
-                // 回复捕获挂 pending（MAJ-1 修复）：此刻只证明「已受理」，未证明
-                // 「已入上下文」——终答生成期的插话会被 inbox 排队到 run 关闭重投。
-                // 以 session.inbox.appended（注入锚）或本 trigger 成为新 run 输入为
-                // 准入信号（armContinuationListeners），此后首个终态 step.end 才是
-                // 本条的回答（错捕/漏捕见 attachContinuationListener 判据注释）。
-                this.registerPendingContinuation(
-                  signal.sessionId,
-                  signal.trigger?.id ?? signal.entryId ?? '',
-                  signal.onEvent,
-                );
-              }
-              try {
-                signal.onAdmitted?.('continued');
-              } catch {
-                // 通知回执抛错不得影响投递语义（admitted 后再翻 'dispatched' = 双投）
-              }
+            if (delivery !== 'continued') {
+              cancelProvisional();
+              return delivery;
+            }
+            try {
+              signal.onAdmitted?.('continued');
+            } catch {
+              // 通知回执抛错不得影响投递语义（admitted 后再翻 'dispatched' = 双投）
             }
             return delivery;
           },
@@ -9064,17 +9072,27 @@ export class Gateway {
   }
 
   // ── continued 插话的回复捕获（service-topology-p2 §2.1-1；MAJ-1 修复后形态）──
-  // pending：已受理（offer 'continued'）**未证实入上下文**——终答生成期的插话会由
-  // inbox 排队到 run 关闭重投，此阶段不得转发生答（否则把上一条回答错发给插话）。
-  // armed：**已证实入上下文**（session.inbox.appended 注入锚 / 本 trigger 成为新 run
-  // 输入）——此后首个终态 step.end 即本条回答，喂晚到回复闭包恰好发一次。
+  // pending：已受理（offer 'continued'，在 RPC 之前预约登记）**未证实入上下文**——
+  // 终答生成期的插话会由 inbox 排队到 run 关闭重投，此阶段不得转发生答（否则把上一条
+  // 回答错发给插话）。
+  // armed：**已证实入上下文**——准入锚来自**执行流内**（runner 在下一个流事件 data 上
+  // 带出 admittedTriggerIds；或本 trigger 成为新 run 输入时 remoteExecute 的
+  // req.triggers），与 step.start/step.end 走同一条有序传输（HTTP NDJSON），不再依赖
+  // IPC session.inbox.appended 与执行流事件的相对到达顺序（跨通道乱序会漏掉 step.start /
+  // step.end，曾致晚到回复偶发缺失）。armed 记录绑定武装它的那条 run 流（streamToken），
+  // 不接收其他 run 流的事件——旧 run 迟到的 engine.end 不得误杀新 run 的捕获。
+  // 此后首个终态 step.end 即本条回答，喂晚到回复闭包恰好发一次。
   private readonly pendingContinuations = new Map<
     string,
     { sessionId: string; onEvent: (event: AgentEvent) => void; timer: ReturnType<typeof setTimeout> }
   >();
   private readonly runContinuationListeners = new Map<
     string,
-    Set<{ fn: (event: AgentEvent) => void; timer: ReturnType<typeof setTimeout> }>
+    Set<{
+      fn: (event: AgentEvent) => void;
+      timer: ReturnType<typeof setTimeout>;
+      streamToken: symbol;
+    }>
   >();
 
   /**
@@ -9083,23 +9101,25 @@ export class Gateway {
    * 判据（MAJ-1 修正版，2026-11-14 实测定案）：offer 'continued' 只证明「已受理」——
    * followUp 续命缝（agent.ts getFollowUpMessages 同喂 consumeMessages）会在纯文本
    * 收尾分支消费条目后**再** yield 上一 turn 的收尾 step.end（旧答），故：
-   * ①准入锚 = session.inbox.appended（注入）/ 本 trigger 成为新 run 输入；
+   * ①准入锚 = 执行流内 admittedTriggerIds（注入）/ 本 trigger 成为新 run 输入；
    * ②arm 后首个 `step.start` 之前到达的 step.end 一律不转发不触发（= 旧答收尾）；
    * ③回答 = 其后首个终态 step.end（content 非空、非 error、非 pre_tools）。
-   * 顺序正确性由生成器拉驱动保证：旧答 assistant_message 先于 appended 扇出，
-   * 旧答 step.end 先于下一 turn 的 step.start。
+   * 顺序正确性由同一条有序执行流保证：旧答 assistant_message → 消费注入并带出
+   * admittedTriggerIds → 旧答 step.end → 下一 turn 的 step.start。
    *
    * @param sessionId - 目标会话
    * @param triggerId - 插话 trigger id（与注入消息 metadata.triggerId / run 输入 id 对齐）
    * @param onEvent - 原派发的事件闭包
-   * @returns void
+   * @returns 是否登记成功（triggerId 为空时不登记）
    */
   private registerPendingContinuation(
     sessionId: string,
     triggerId: string,
     onEvent: (event: AgentEvent) => void,
-  ): void {
-    if (!triggerId) return;
+  ): boolean {
+    if (!triggerId) return false;
+    const existing = this.pendingContinuations.get(triggerId);
+    if (existing) clearTimeout(existing.timer);
     const timer = setTimeout(() => {
       this.pendingContinuations.delete(triggerId);
       console.warn(
@@ -9108,17 +9128,32 @@ export class Gateway {
     }, 15 * 60 * 1000);
     timer.unref?.();
     this.pendingContinuations.set(triggerId, { sessionId, onEvent, timer });
+    return true;
+  }
+
+  /** 撤销预约登记的 pending（offer 结果非 continued：本条消息走全新 Run/丢弃） */
+  private cancelPendingContinuation(triggerId: string): void {
+    const pending = this.pendingContinuations.get(triggerId);
+    if (!pending) return;
+    this.pendingContinuations.delete(triggerId);
+    clearTimeout(pending.timer);
   }
 
   /**
-   * 准入信号：条目已入上下文（session.inbox.appended 注入锚 / 触发新 run 的初始输入）。
-   * pending 转 armed——此后的事件流才喂回复捕获闭包（错捕判据见 registerPendingContinuation）。
+   * 准入信号（执行流内）：条目已入上下文（流事件携带 admittedTriggerIds，或本 trigger
+   * 成为新 run 初始输入）。pending 转 armed 并绑定该 run 流——此后该流的事件才喂回复
+   * 捕获闭包（错捕判据见 registerPendingContinuation）。
    *
    * @param sessionId - 会话
    * @param triggerIds - 已入上下文的 trigger id 集
+   * @param streamToken - 武装来源 run 流的身份（事件扇出按流过滤）
    * @returns void
    */
-  private armContinuationListeners(sessionId: string, triggerIds: string[]): void {
+  private armContinuationListeners(
+    sessionId: string,
+    triggerIds: string[],
+    streamToken: symbol,
+  ): void {
     for (const triggerId of triggerIds) {
       const pending = this.pendingContinuations.get(triggerId);
       if (!pending) continue;
@@ -9129,10 +9164,12 @@ export class Gateway {
       const record: {
         fn: (event: AgentEvent) => void;
         timer: ReturnType<typeof setTimeout>;
+        streamToken: symbol;
         sawStepStart: boolean;
       } = {
         fn: () => undefined,
         timer: setTimeout(() => undefined, 0),
+        streamToken,
         sawStepStart: false,
       };
       clearTimeout(record.timer);
@@ -9191,7 +9228,11 @@ export class Gateway {
   /** 摘除 armed 记录并清空空槽（防按会话无界驻留，MIN-2） */
   private dropContinuationRecord(
     sessionId: string,
-    record: { fn: (event: AgentEvent) => void; timer: ReturnType<typeof setTimeout> },
+    record: {
+      fn: (event: AgentEvent) => void;
+      timer: ReturnType<typeof setTimeout>;
+      streamToken: symbol;
+    },
   ): void {
     const set = this.runContinuationListeners.get(sessionId);
     if (!set) return;
@@ -9201,16 +9242,19 @@ export class Gateway {
 
   /**
    * 活跃 Run 的流式扇出（remoteExecute 流经事件喂 armed 插话闭包）。
+   * 只喂绑定在**本条流**上的记录：旧 run 的迟到事件不得误伤新 run 的捕获。
    *
    * @param sessionId - run 所属会话
    * @param event - 流经事件
+   * @param streamToken - 本条 run 流的身份
    * @returns void
    */
-  private fanoutContinuationEvents(sessionId: string, event: AgentEvent): void {
+  private fanoutContinuationEvents(sessionId: string, event: AgentEvent, streamToken: symbol): void {
     if (event.type === 'llm_stream_delta' || event.type === 'llm_thinking_delta') return;
     const set = this.runContinuationListeners.get(sessionId);
     if (!set || set.size === 0) return;
     for (const record of [...set]) {
+      if (record.streamToken !== streamToken) continue;
       try {
         record.fn(event);
       } catch {
@@ -9246,11 +9290,14 @@ export class Gateway {
     req: import('@octopi-agent/engine/harness/activation/index.js').RunRequest,
     signal?: AbortSignal,
   ): AsyncIterable<AgentEvent> {
-    // 准入信号（MAJ-1）：本 run 的初始输入含待捕获的插话 trigger（inbox 重投/重试
-    // 形态）——条目已入上下文，回复捕获自此转 armed（注入形态的准入在 session_event）。
+    // 本条 run 流身份：armed 捕获只吃这条流的事件（旧 run 迟到事件不误杀新 run 捕获）。
+    const streamToken = Symbol(`run:${req.requestId}`);
+    // 准入信号（MAJ-1）：本 run 的初始输入含待捕获的插话 trigger（inbox 重投/新 run
+    // 形态）——条目已入上下文，回复捕获自此转 armed（注入形态的准入随流内事件带出）。
     this.armContinuationListeners(
       req.sessionId,
       req.triggers.map((t) => t.id),
+      streamToken,
     );
     const backend = this.getRunBackend();
     const iter = backend.startRun(req);
@@ -9266,7 +9313,22 @@ export class Gateway {
         // 观测 fail-open：镜像失败不中断执行流
       }
     };
-    const fanout = (event: AgentEvent): void => this.fanoutContinuationEvents(req.sessionId, event);
+    // 流内准入锚（与 step.start/step.end 同一有序传输）：runner 在消费 inbox 条目后的
+    // 下一个流事件 data 上带出 admittedTriggerIds——先武装，再扇出同一事件
+    //（armed 记录因此能看到随后的本步 step.start）。
+    const admitFromStream = (event: AgentEvent): void => {
+      if (event.type === 'llm_stream_delta' || event.type === 'llm_thinking_delta') return;
+      const ids = (event.data as { admittedTriggerIds?: unknown } | undefined)?.admittedTriggerIds;
+      if (!Array.isArray(ids)) return;
+      const triggerIds = ids.filter((v): v is string => typeof v === 'string' && v.length > 0);
+      if (triggerIds.length > 0) {
+        this.armContinuationListeners(req.sessionId, triggerIds, streamToken);
+      }
+    };
+    const fanout = (event: AgentEvent): void => {
+      admitFromStream(event);
+      this.fanoutContinuationEvents(req.sessionId, event, streamToken);
+    };
     const onAbort = (): void => {
       void backend
         .control({ type: 'abort', sessionId: req.sessionId, reason: 'caller_aborted' })
@@ -9509,18 +9571,9 @@ export class Gateway {
         return;
       case 'session_event': {
         const ev = n.event;
-        // 准入信号（MAJ-1）：session.inbox.appended = 条目注入活跃 run 上下文的锚点
-        // （runner 在 drain 消费时刻发射，messages[].metadata.triggerId = 插话 trigger
-        // id）——此刻才证实「已入上下文」，回复捕获 pending 转 armed。
-        if (ev.type === 'session.inbox.appended') {
-          const messages =
-            (ev.data as { messages?: Array<{ metadata?: { triggerId?: unknown } }> } | undefined)
-              ?.messages ?? [];
-          const ids = messages
-            .map((m) => (typeof m.metadata?.triggerId === 'string' ? m.metadata.triggerId : undefined))
-            .filter((v): v is string => v !== undefined);
-          if (ids.length > 0) this.armContinuationListeners(n.sessionId, ids);
-        }
+        // 注意：session.inbox.appended 仅作观测/展示事件，不承担回复捕获准入——
+        // 它走 IPC notify，而 step.start/step.end 走 HTTP 执行流，两者到达顺序无保证；
+        // 准入锚已改走流内 admittedTriggerIds（见 remoteExecute.admitFromStream）。
         // 跨进程 Observer 桥（run 专属事件：layers.assembled / tool.exec.update /
         // compact 进度等，不进 execute 流）：镜像喂 gateway hub + 重建
         // lastContextLayers（上下文页签 REST 数据源）。WS 广播走下方既有路径。

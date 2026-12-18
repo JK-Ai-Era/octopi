@@ -203,6 +203,61 @@ describe('inbox 插话接续（Runner × Dispatcher）', () => {
     expect(loaded!.messages[iT2]!.metadata?.turnId).toBe('t2');
   });
 
+  it('流内准入锚：消费 inbox 条目后，下一个流事件携带 admittedTriggerIds', async () => {
+    const { store } = await setup();
+    const agent = scriptedAgent([
+      { event: { type: 'step_start', timestamp: Date.now() } },
+      { seam: true, event: { type: 'step_end', timestamp: Date.now(), usage: undefined } },
+      { event: { type: 'step_start', timestamp: Date.now() } },
+      { event: { type: 'step_end', timestamp: Date.now(), usage: undefined } },
+    ]);
+    const runner = new SessionAwareRunner(agent, {} as never, store);
+
+    const initial = userEntry('init', 'hi');
+    const binding: SessionInboxBinding = {
+      inbox: new SessionInbox(() => {}),
+      runId: 'r1',
+      entries: [initial],
+    };
+    const events = runner.handle(
+      's1',
+      initial.message,
+      { systemPrompt: '', agentId: 'a1', sessionId: 's1' },
+      undefined,
+      binding,
+      initial,
+    );
+
+    await events.next(); // 首个 step.start：run 已持锁、inbox 已打开
+    expect(
+      binding.inbox.offer({
+        agentId: 'a1',
+        sessionId: 's1',
+        entryId: 't-inter',
+        human: true,
+        message: {
+          role: 'user',
+          content: 'interject!',
+          timestamp: Date.now(),
+          metadata: { triggerId: 't-inter' },
+        },
+      }),
+    ).toBe('continued');
+
+    const rest: Array<{ type: string; data?: Record<string, unknown> }> = [];
+    for await (const ev of events) {
+      rest.push(ev as unknown as { type: string; data?: Record<string, unknown> });
+    }
+    const anchored = rest.filter((e) => Array.isArray(e.data?.admittedTriggerIds));
+    expect(anchored).toHaveLength(1);
+    expect(anchored[0]!.data!.admittedTriggerIds).toEqual(['t-inter']);
+    // 锚随消费后的首个流事件带出一次，且早于回答 turn 的 step.start（同一条有序流）
+    const idxAnchor = rest.indexOf(anchored[0]!);
+    const idxAnswerStepStart = rest.findIndex((e, i) => i > idxAnchor && e.type === 'step.start');
+    expect(idxAnchor).toBeGreaterThanOrEqual(0);
+    expect(idxAnswerStepStart).toBeGreaterThan(idxAnchor);
+  });
+
   it('委派结果消费/初始同步触发 deliveryAck（surfaced 因果锚点）', async () => {
     const { store } = await setup();
     const agent = scriptedAgent([

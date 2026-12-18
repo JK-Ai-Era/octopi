@@ -299,6 +299,58 @@ describe('活跃插话跨进程注入（§2.1-1）', () => {
     expect(replies.filter((r) => r.replyToId === 'mb').map((r) => r.content)).toEqual(['ANSWER_MARK']);
   }, 30_000);
 
+  it('跨通道乱序回归锚：session.inbox.appended 通知迟到，晚到回复仍恰好一次送达', async () => {
+    // 人为放大跨通道乱序：IPC notify 的 session_event 处理延后 150ms（真实运行时
+    // IPC 管道与 HTTP 执行流无有序保证；修复前 arm 晚于 step.start/step.end → mb 丢回复）
+    const g = gateway as unknown as {
+      handleRunHostNotify: (n: unknown, instanceId: string) => Promise<void>;
+    };
+    const original = g.handleRunHostNotify;
+    let delayedNotify: Promise<void> | null = null;
+    g.handleRunHostNotify = (n: unknown, instanceId: string) => {
+      const note = n as { type?: string; event?: { type?: string } };
+      if (note.type === 'session_event' && note.event?.type === 'session.inbox.appended') {
+        delayedNotify = new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            void original.call(gateway, n, instanceId).finally(resolve);
+          }, 150);
+          timer.unref?.();
+        });
+        return delayedNotify;
+      }
+      return original.call(gateway, n, instanceId);
+    };
+    try {
+      const first = setScript([
+        { kind: 'hold-tool-call' },
+        { kind: 'final', content: 'ANSWER_AFTER_DELAYED_NOTIFY' },
+      ]);
+
+      const sendA = gateway.send(msg('MSG_A_MARK', 'ma'));
+      await first;
+      await gateway.send(msg('INTERJECT_MARK', 'mb'));
+      releaseHeld();
+      await sendA;
+
+      await waitFor(
+        () =>
+          chan.sent.some(
+            (r) => r.replyToId === 'mb' && r.content === 'ANSWER_AFTER_DELAYED_NOTIFY',
+          ),
+        10_000,
+        () => JSON.stringify(chan.sent.map((r) => ({ to: r.replyToId, content: r.content }))),
+      );
+      expect(
+        chan.sent
+          .filter((r) => r.replyToId === 'mb')
+          .map((r) => r.content),
+      ).toEqual(['ANSWER_AFTER_DELAYED_NOTIFY']);
+    } finally {
+      g.handleRunHostNotify = original;
+      await delayedNotify;
+    }
+  }, 30_000);
+
   it("判据①'（MAJ-1 回归锚）：终答生成期插话不误捕旧答——重投补达真实回答", async () => {
     void setScript([
       { kind: 'hold-final', content: 'ANSWER_OLD' },

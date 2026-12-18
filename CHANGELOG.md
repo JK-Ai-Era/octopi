@@ -6,6 +6,35 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.7 (2026-12-18)
+
+### fix(gateway): interjection late-reply capture — admission anchor moved into the run event stream
+
+- **Root cause**: reply capture for a continued human interjection depended on the relative
+  arrival order of `session.inbox.appended` (fork IPC notify) and `step.start`/`step.end`
+  (HTTP NDJSON run stream). The two transports give no ordering guarantee: when
+  `step.start`/`step.end` were processed first, the armed continuation listener missed its
+  step boundary and the late reply to the interjecting message was silently dropped (observed
+  as an occasional CI failure in `tests/interjection-inbox.test.ts`; same risk in production).
+- **Fix**:
+  - Runner attaches the consumed inbox trigger ids (`admittedTriggerIds`) to its next adapted
+    stream event — the same ordered stream as `step.start`/`step.end`. The gateway arms the
+    continuation listener from that in-band marker before fanning out the event; the IPC
+    `session.inbox.appended` event is now observation/UI-only. Stream events after inbox
+    consumption gain an optional `data.admittedTriggerIds` field.
+  - Pending continuation capture is registered **before** the `inboxOffer` RPC and cancelled
+    on non-`continued` results, closing the window where the run child consumes the entry
+    before the gateway registers the capture.
+  - Armed listeners bind to the run stream that armed them (`streamToken`), so late events
+    from another run stream (e.g. the previous run's `engine.end`) cannot drop a new run's
+    capture.
+- **Verification**: new regression tests cover the runner in-stream anchor
+  (`tests/harness/run-inbox-interject.test.ts`) and the delayed-IPC-notify late reply
+  (`tests/interjection-inbox.test.ts`, fails before the fix). Full suite 7477 passed / 9
+  skipped; `npm run lint` green.
+
+---
+
 ## v0.157.6 (2026-12-18)
 
 ### fix(providers): stream-guard dispatch/intercept triage — no more content forgery; clean wrong-name calls self-heal via tool-layer correction, intercepted pseudo blocks via structured records + bounded retry
