@@ -74,6 +74,7 @@ Knowledge 数据面是 **独立 HTTP Service**（唯一写者），不是 Gatewa
 | **多 Gateway** | 同一 Service（或共享远程 baseUrl）可挂多 Gateway；写路径不双开 |
 
 - **契约**（内部规格，不对外）：token → `(tenantId, gatewayId)`；业务键不从 body 伪造
+- **登记归属**（现状语义）：行上打登记网关的戳（`registered_by`）。一个网关只能看到自己登记的源与显式 `public` 的源——兄弟网关的私有源**即使同租户也互不可见**。该戳同时管管理权（改/删）与进度事件可见性。单网关部署永远观察不到这层漏斗。
 - **装配**：`knowledge.service.manageLocal`（默认 `true`）→ 本机 **fork 子进程**拉起 Service，缺省端口 **18280**；`manageLocal: false` + `baseUrl` → 只连远程；二者皆无 → 知识面 `disabled`
 - **单写者**：`knowledge.db.writer.lock`（由 **Service 进程**持有，不是 Gateway）
 - **状态**：`ready` / `degraded` / `disabled`（`knowledge.required` fail-closed 已生效：非 `ready` 拒新 run，每次拒绝记 `ops.knowledge.run_refused` 审计；manageLocal 故障**自愈**（指数退避自动重启），`degraded` 为过渡态——生命周期以状态标记显示在 WebUI 顶栏。已知边界：子进程假死（存活但不健康）不在自愈范围——自愈仅由进程退出/启动失败触发）

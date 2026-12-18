@@ -6,6 +6,22 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.14 (2026-12-19)
+
+### docs(knowledge): document multi-gateway registration ownership semantics
+
+- The **Multiple Gateways** line (one Service backing many Gateways) previously carried no
+  visibility semantics at all, which silently misled: a sibling gateway does **not** share
+  the view. `docs/knowledge.md` (+ zh mirror) now state the current behavior plainly: rows
+  are stamped with the registering `gatewayId` (`registered_by`); a gateway sees its own
+  sources plus `public` ones — other gateways' private sources stay invisible even within
+  the same tenant; the stamp also gates management (update/delete) and progress-event
+  visibility; single-gateway deployments never observe the funnel.
+- Described as-is (current behavior), not as intent. The tenant↔gateway relationship and
+  the funnel's convergence roadmap (tenant + mounts visibility, `registered_by` demoted to
+  an audit field) are pinned in the internal design record (arch/multi-tenancy.md §9.2,
+  not tracked here); docs flip to the new semantics when that lands.
+
 ## v0.157.13 (2026-12-19)
 
 ### feat(knowledge): runtime degrade warns ride the Service IPC channel to the parent

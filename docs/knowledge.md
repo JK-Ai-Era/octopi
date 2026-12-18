@@ -73,6 +73,7 @@ The Knowledge data plane is a **standalone HTTP Service** (sole writer), not an 
 | **Multiple Gateways** | The same Service (or a shared remote baseUrl) can back multiple Gateways; the write path is never double-opened |
 
 - **Contract** (internal spec, not public): token → `(tenantId, gatewayId)`; business keys must not be forged from the body
+- **Registration ownership** (current semantics): rows are stamped with the registering `gatewayId` (`registered_by`). A gateway sees sources it registered or that are marked `public` — a sibling gateway's private sources stay invisible **even within the same tenant**. The stamp also gates management (update/delete) and progress-event visibility. Single-gateway deployments never observe this funnel.
 - **Wiring**: `knowledge.service.manageLocal` (default `true`) → **fork a child process** on this machine to bring up the Service, default port **18280**; `manageLocal: false` + `baseUrl` → connect to remote only; neither → knowledge plane `disabled`
 - **Single writer**: `knowledge.db.writer.lock` (held by the **Service process**, not the Gateway)
 - **State**: `ready` / `degraded` / `disabled` (`knowledge.required` fail-closed is effective: non-`ready` refuses new runs, each refusal audited as `ops.knowledge.run_refused`; manageLocal failures **self-heal** with exponential-backoff restart, so `degraded` is transient — the lifecycle is surfaced as a status pill in the WebUI header. Known boundary: a hung-but-alive child process is not covered — self-heal triggers on process exit/start failure only)
