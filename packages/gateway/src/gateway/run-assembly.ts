@@ -322,6 +322,7 @@ export class RunAssembly {
       modelsConfig: {
         providers: cfg.modelProviders,
         embedding: cfg.embedding,
+        decision: cfg.decision,
       },
       contextEngineConfig: cfg.contextEngine,
       contextAssemblerConfig:

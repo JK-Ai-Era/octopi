@@ -507,6 +507,23 @@ export {
   type RagJudgeVerdict,
   type RagJudgeOptions,
 } from './knowledge/rag-judge.js';
+export {
+  createSystemOneRecallJudge,
+  tryCreateRecallJudgeFromModels,
+  effectiveRecallVerdict,
+  validateRecallDecisions,
+  runRecallJudge,
+  RECALL_JUDGE_VERDICTS,
+  RECALL_JUDGE_DEFAULT_MAX_CANDIDATES,
+  RECALL_JUDGE_DEFAULT_TIMEOUT_MS,
+  RECALL_DROP_MIN_CONFIDENCE,
+  type RecallJudge,
+  type RecallJudgeInput,
+  type RecallJudgeCandidate,
+  type RecallJudgeDecision,
+  type RecallJudgeVerdict,
+  type RecallJudgeOptions,
+} from './memory/recall-judge.js';
 
 // ── Memory 领域类型 ──
 export type { MemoryType, MemoryEntry, MemoryQuery, MemoryStats, MemoryStore } from './memory/types.js';

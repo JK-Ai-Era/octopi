@@ -73,6 +73,25 @@ export {
   STRONG_RELATION_TYPES,
 } from './types.js';
 
+// ── 召回注入门控（RecallJudge） ──
+export {
+  createSystemOneRecallJudge,
+  tryCreateRecallJudgeFromModels,
+  effectiveRecallVerdict,
+  validateRecallDecisions,
+  runRecallJudge,
+  RECALL_JUDGE_VERDICTS,
+  RECALL_JUDGE_DEFAULT_MAX_CANDIDATES,
+  RECALL_JUDGE_DEFAULT_TIMEOUT_MS,
+  RECALL_DROP_MIN_CONFIDENCE,
+  type RecallJudge,
+  type RecallJudgeInput,
+  type RecallJudgeCandidate,
+  type RecallJudgeDecision,
+  type RecallJudgeVerdict,
+  type RecallJudgeOptions,
+} from './recall-judge.js';
+
 // ── Wisdom 门控 / 策略 / 形成 ──
 export {
   evaluateWisdomGate,

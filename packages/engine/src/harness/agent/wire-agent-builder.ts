@@ -220,6 +220,7 @@ export interface AgentWireSpec {
   modelsConfig?: {
     providers?: ModelsConfig['providers'];
     embedding?: ModelsConfig['embedding'];
+    decision?: ModelsConfig['decision'];
   };
 
   contextEngineConfig?: ContextEngineConfig;
@@ -546,6 +547,7 @@ async function wireContextStores(
     modelsConfig?: {
       providers?: ModelsConfig['providers'];
       embedding?: ModelsConfig['embedding'];
+      decision?: ModelsConfig['decision'];
     };
     memoryConfig?: HarnessConfig['memory'];
     wisdomConfig?: HarnessConfig['wisdom'];
@@ -589,6 +591,23 @@ async function wireContextStores(
       calibration: input.memoryConfig?.retrieval?.calibration,
     });
     builder.memoryStore(memoryStore);
+    // 召回注入门控（memory.recallJudge）：auto/缺省 = 配置了 models.decision 即对
+    // 记忆召回注入三档把关（显式 memory_search 不过闸）；off = 显式关闭。
+    // 创建期配置错显式降级 null（warn），装配照常（现状注入）。
+    if (input.memoryConfig?.recallJudge !== 'off') {
+      const { tryCreateRecallJudgeFromModels } = await import('../memory/recall-judge.js');
+      const judge = tryCreateRecallJudgeFromModels({
+        decision: input.modelsConfig?.decision,
+        providers: input.modelsConfig?.providers ?? {},
+      });
+      if (judge) {
+        builder.memoryRecallJudge(judge, {
+          ...(input.memoryConfig?.recallJudgeTimeoutMs !== undefined
+            ? { timeoutMs: input.memoryConfig.recallJudgeTimeoutMs }
+            : {}),
+        });
+      }
+    }
     // 注入遥测 sink（OP-RECALL-3 R6）：AgentDatabase 直接实现 LayerInjectTelemetry；
     // 与 wisdom/cognition 启用状态无关（两层共用，缺省关层就不消费）
     builder.injectTelemetry(db);

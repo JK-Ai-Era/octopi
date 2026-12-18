@@ -209,7 +209,9 @@
     },
     "confidence": {
       "injectMinScore": 0.55
-    }
+    },
+    "recallJudge": "auto",
+    "recallJudgeTimeoutMs": 8000
   },
 
   "subsystems": {

@@ -6,6 +6,58 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.17 (2026-12-19)
+
+### feat(memory): recall injection gate — per-candidate decision-model verdicts before injection
+
+- **What**: recalls that pass the confidence floor are now gated right before injection when
+  a decision model is configured (`models.decision`, TypeSafe System One). One single-forward
+  judgment per turn scores each candidate `adopt` (inject as-is) / `demote` (inject last,
+  marked `⚠ 降权`, cut first under budget pressure) / `drop` (not injected; `memory_search`
+  still surfaces it). The gate runs on the **injection path only** — explicit `memory_search`
+  is never gated (same philosophy as the landscape gate).
+- **Protocol**: state = query + candidate memories (`ref: m0..mN`, real data not prompts),
+  one `choice` question per candidate (within the 16-question protocol ceiling; overflow
+  candidates stay ungated = current behavior). Verdicts are validated as a unique subset of
+  the candidate ids; any protocol violation is thrown to the degrade path — a bad verdict is
+  never trusted to drop a memory.
+- **Conservative mapping** (`effectiveRecallVerdict`, single source): a `drop` verdict with
+  confidence < 0.8 is executed as `demote`. Rationale from real-Artemis smoke: marginal
+  entries get `drop` verdicts in the coin-flip confidence band (0.53), and the cost
+  asymmetry is sharp — dropping wrongly loses a user directive silently, demoting wrongly
+  only adds marked noise. High-confidence drops (0.99 for off-topic) are still executed.
+- **Degrade contract** (same shape as RagJudge): judge failure / timeout / protocol
+  violation → warn + today's ungated injection. The recall is never thinned because the
+  gate broke. Per-judgment timeout default 8s (measured on the local 9B router: ~3.1s
+  steady, ~5s cold) — `memory.recallJudgeTimeoutMs` overrides.
+- **Config**: `memory.recallJudge: 'auto' | 'off'` (default `auto` = gated whenever
+  `models.decision` is configured; `off` never) + `memory.recallJudgeTimeoutMs`. Wired via
+  `wire-agent-builder` (models.decision incl. provider key inheritance; gateway passes
+  `cfg.decision` through).
+- **Independent review** (Tester, del-a61cbe92 — MAJOR B-1/B-2/B-3 + MINOR B-4/B-5/B-6/B-7
+  all verified and dispositioned): B-1 — verdict/confidence are now validated at the consumer
+  entry (`runRecallJudge`, single source for all judge implementations), and
+  `effectiveRecallVerdict` treats non-finite confidence conservatively as `demote` (a NaN
+  `drop` can never delete a memory); B-2 — the judge's query now carries the fallback query
+  (candidates rescued via earlier-intent/topic-hint fallback were being judged against the
+  acknowledgment utterance alone); B-3 — a `Promise.race` guard bounds the assembly path even
+  against a hung custom judge, `ctx.signal` cancellation reaches the HTTP request
+  (`AbortSignal.any`), and consecutive judge failures back off (3 failures → 60s skip) so an
+  unreachable decision endpoint no longer costs every turn a full timeout; B-4 — all-drop
+  now warns (`recall judge dropped all N`) since the manifest is unreachable on a null layer;
+  B-5 — two fake-coverage fixtures fixed (unknown-id case actually mutates; timeout override
+  now asserted at the client) plus duplicate-id / NaN / 0.8-boundary / hang / abort cases;
+  B-6 — `octopi.example.json` gained the `memory.recallJudge` keys; B-7 — `memory/index.ts`
+  re-exports the recall-judge surface (aligned with the RagJudge precedent).
+- **Tests**: `tests/memory/recall-judge.test.ts` (18) — protocol shape, per-candidate
+  verdict mapping, timeout defaults, overflow subset contract, protocol-violation degrade,
+  three-verdict layer disposition, low-confidence-drop→demote, fallback-query visibility,
+  all-drop warn, failure backoff, hung-judge guard, factory degradation.
+  Real-Artemis smoke additionally verified per-index verdict discrimination end-to-end
+  (relevant `adopt` 0.998 / off-topic `drop` 0.997 / marginal → demoted by the mapping).
+- Docs: `docs/memory.md` + `docs/memory.zh.md` (Read Path gate paragraph + config table +
+  overflow semantics); `octopi.example.json` template in sync with the schema.
+
 ## v0.157.16 (2026-12-19)
 
 ### fix(session): close the cross-process RMW window on the sessions.json meta index (design-record gap §9.1-14)

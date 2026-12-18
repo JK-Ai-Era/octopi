@@ -160,6 +160,10 @@ export function createDefaultSystemPromptAssembler(options?: {
   /** 注入遥测 sink（OP-RECALL-3 R6；缺省不计数） */
   injectTelemetry?: LayerInjectTelemetry;
   memoryLimit?: number;
+  /** 召回门控（decision 三档判决：adopt/demote/drop）；缺省不过闸 = 现状注入 */
+  memoryRecallJudge?: import('../memory/recall-judge.js').RecallJudge;
+  /** 门控单次判断超时 ms（注入路径每轮发生；超时降级回现状注入） */
+  memoryRecallJudgeTimeoutMs?: number;
   knowledgeMaxEntries?: number;
   knowledgeGroupByScope?: boolean;
   knowledgeShowProgress?: 'off' | 'bucket' | 'exact';
@@ -320,6 +324,8 @@ export function createDefaultSystemPromptAssembler(options?: {
           new MemoryLayer({
             store: options.memoryStore,
             limit: options.memoryLimit,
+            judge: options.memoryRecallJudge,
+            judgeTimeoutMs: options.memoryRecallJudgeTimeoutMs,
           }),
         );
       }

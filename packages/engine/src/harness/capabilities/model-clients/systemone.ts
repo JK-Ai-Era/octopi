@@ -138,7 +138,7 @@ export interface SystemOneClient {
   decide(
     state: SystemOneState,
     questions: Record<string, SystemOneQuestion>,
-    opts?: { model?: string; timeoutMs?: number },
+    opts?: { model?: string; timeoutMs?: number; signal?: AbortSignal },
   ): Promise<SystemOneResult>;
 }
 
@@ -431,7 +431,7 @@ class HttpSystemOneClient implements SystemOneClient {
   async decide(
     state: SystemOneState,
     questions: Record<string, SystemOneQuestion>,
-    opts?: { model?: string; timeoutMs?: number },
+    opts?: { model?: string; timeoutMs?: number; signal?: AbortSignal },
   ): Promise<SystemOneResult> {
     if (state === null || state === undefined) {
       throw new Error('SystemOne state must not be empty');
@@ -457,7 +457,10 @@ class HttpSystemOneClient implements SystemOneClient {
       method: 'POST',
       headers: this.buildHeaders(),
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(opts?.timeoutMs ?? this.opts.timeoutMs),
+      // 超时与调用方取消并联：run 取消时请求立即中止，不必等满超时（评审 B-3）
+      signal: opts?.signal
+        ? AbortSignal.any([AbortSignal.timeout(opts?.timeoutMs ?? this.opts.timeoutMs), opts.signal])
+        : AbortSignal.timeout(opts?.timeoutMs ?? this.opts.timeoutMs),
     });
     // 读回响应体失败不掩盖主错误路径：保持空串仅作状态/解析两路的附注来源
     const rawText = await res.text().catch(() => '');

@@ -155,6 +155,14 @@ export const KnowledgeConfigSchema = z.object({
 
 export const MemoryConfigSchema = z.object({
   profile: z.enum(['personal_assistant', 'embedded_interactive', 'embedded_headless']).optional(),
+  /**
+   * 召回注入门控（decision 模型三档判决 adopt/demote/drop）：
+   * auto = 配置了 models.decision 即对记忆召回注入把关（显式 memory_search 不过闸）；
+   * off = 显式关闭。把关失败/超时降级回现状注入。
+   */
+  recallJudge: z.enum(['auto', 'off']).optional(),
+  /** 门控单次判断超时 ms（注入路径每轮发生；超时降级回现状注入） */
+  recallJudgeTimeoutMs: z.number().int().positive().optional(),
   /** 自动补录脉搏（硬收敛 / idle / 覆盖差）；false 时省 LLM 成本，govern 仍可跑 */
   backfill: z
     .object({

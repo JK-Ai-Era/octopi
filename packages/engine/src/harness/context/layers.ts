@@ -31,6 +31,16 @@ import {
 } from './layer-types.js';
 import { HeuristicTokenEstimator } from './token-estimator.js';
 import type { MemoryStore, ConceptGraphStore } from '../memory/types.js';
+import type { RecallJudge, RecallJudgeDecision } from '../memory/recall-judge.js';
+import {
+  effectiveRecallVerdict,
+  runRecallJudge,
+  RECALL_JUDGE_DEFAULT_TIMEOUT_MS,
+} from '../memory/recall-judge.js';
+
+/** judge 连续失败退避（评审 B-3）：端点不可用时不再每轮白等满超时 */
+const JUDGE_BACKOFF_AFTER_FAILURES = 3;
+const JUDGE_BACKOFF_MS = 60_000;
 import { deriveQuerySeeds, normName } from '../memory/cognition-seeds.js';
 import { formatWisdomBody } from '../memory/wisdom-formation.js';
 import { formatMemoryTimeSuffix } from '../memory/time-format.js';
@@ -408,17 +418,28 @@ export class MemoryLayer extends BaseLayer {
   private readonly limit: number;
   /** 向量相关性地板；默认见 retrieval-rank（与 search 工具相比更严） */
   private readonly minSimilarity?: number;
+  /** 召回门控（decision 三档判决）；缺省不过闸 = 现状注入 */
+  private readonly judge?: RecallJudge;
+  /** 门控单次判断超时（注入路径每轮发生；超时降级回现状注入） */
+  private readonly judgeTimeoutMs?: number;
+  /** 连续失败计数与退避截止（judge 故障时的失败面收缩） */
+  private judgeFailures = 0;
+  private judgeBackoffUntil = 0;
 
   constructor(options: {
     store: MemoryStore;
     limit?: number;
     order?: number;
     minSimilarity?: number;
+    judge?: RecallJudge;
+    judgeTimeoutMs?: number;
   }) {
     super('memory', { order: options.order, placement: 'snapshot' });
     this.store = options.store;
     this.limit = options.limit ?? 5;
     this.minSimilarity = options.minSimilarity;
+    this.judge = options.judge;
+    this.judgeTimeoutMs = options.judgeTimeoutMs;
   }
 
   async assemble(ctx: LayerAssembleContext): Promise<LayerContent | null> {
@@ -440,23 +461,116 @@ export class MemoryLayer extends BaseLayer {
       minSimilarity: this.minSimilarity,
     });
     const { injectFilter } = await import('../memory/confidence.js');
-    const injectable = entries.filter((e) => injectFilter(e));
+    let injectable = entries.filter((e) => injectFilter(e));
     if (injectable.length === 0) return null;
 
-    const body = injectable
-      .map((m: { type: string; content: string; futureUse?: string; createdAt?: number; asOf?: number; conflictWith?: string[] }) => {
+    // 召回门控（decision 三档判决：adopt/demote/drop）：只作用于**注入路径**，
+    // 显式 memory_search 不过闸。失败降级回现状（全部照常注入 + warn）——
+    // 把关失败绝不能变成记忆缺条；判决违例同判（绝不带着坏判决丢记忆）。
+    const demoted = new Set<string>();
+    let droppedCount = 0;
+    if (this.judge && Date.now() >= this.judgeBackoffUntil) {
+      try {
+        // judge 的检索语料 = 主 query + 回退 query（评审 B-2）：回退救回的候选是按
+        // 更早用户意图/任务主题召回的，只看主 query 会被误判无关
+        const judgeQuery =
+          fallbackQuery && fallbackQuery !== ctx.query.trim()
+            ? `${ctx.query}\n${fallbackQuery}`
+            : ctx.query ?? '';
+        // runRecallJudge（单源）：守约验真 + 总超时兜底 + 取消传递
+        const decisions = await runRecallJudge(
+          this.judge,
+          {
+            query: judgeQuery,
+            candidates: injectable.map((m) => ({
+              id: m.id,
+              type: m.type,
+              content: m.content,
+              futureUse: m.futureUse,
+              asOf: m.asOf,
+              createdAt: m.createdAt,
+            })),
+          },
+          {
+            timeoutMs: this.judgeTimeoutMs ?? RECALL_JUDGE_DEFAULT_TIMEOUT_MS,
+            signal: ctx.signal,
+          },
+        );
+        this.judgeFailures = 0; // 成功清零：退避只记连续故障
+        const decisionById = new Map<string, RecallJudgeDecision>(decisions.map((d) => [d.id, d]));
+        const kept: typeof injectable = [];
+        for (const m of injectable) {
+          const decision = decisionById.get(m.id);
+          // 未获判决（超出 judge 单前向上限）= adopt 现状；低置信 drop 保守降 demote
+          const verdict = decision ? effectiveRecallVerdict(decision) : 'adopt';
+          if (verdict === 'drop') {
+            droppedCount += 1;
+            continue;
+          }
+          if (verdict === 'demote') demoted.add(m.id);
+          kept.push(m);
+        }
+        injectable = kept;
+      } catch (err) {
+        this.noteJudgeFailure(err);
+        demoted.clear();
+        droppedCount = 0;
+      }
+    }
+    if (injectable.length === 0) {
+      // 丢弃不静默（评审 B-4）：全 drop 时 manifest 不可达，warn 留痕可区分
+      // 「本来无召回」与「判官全删了」
+      if (droppedCount > 0) {
+        console.warn(`[Memory] recall judge dropped all ${droppedCount} recalled candidates`);
+      }
+      return null;
+    }
+
+    // 降权排后：预算截断先裁降权条目（adopt 在前保原序，demote 尾随保原序）
+    const ordered = [
+      ...injectable.filter((m) => !demoted.has(m.id)),
+      ...injectable.filter((m) => demoted.has(m.id)),
+    ];
+
+    const body = ordered
+      .map((m: { id: string; type: string; content: string; futureUse?: string; createdAt?: number; asOf?: number; conflictWith?: string[] }) => {
         const when = m.futureUse ? ` (when: ${m.futureUse})` : '';
         // OP-2 暴露①：语义对立待裁决标注随注入带出（会话内 ask_user 裁决的触发面）
         const conflict = m.conflictWith?.length ? ' ⚠ 冲突待裁决' : '';
-        return `- [${m.type}] ${m.content}${when}${formatMemoryTimeSuffix(m)}${conflict}`;
+        // 门控降权标注（判决档位透明；降权 = 可用但谨慎参考）
+        const demote = demoted.has(m.id) ? ' ⚠ 降权' : '';
+        return `- [${m.type}] ${m.content}${when}${formatMemoryTimeSuffix(m)}${conflict}${demote}`;
       })
       .join('\n');
     const text = `# 相关记忆\n\n${body}`;
-    const { text: truncated, dropped } = this.truncateToBudget(text, ctx.tokenBudget);
+    const { text: truncated, dropped: truncNote } = this.truncateToBudget(text, ctx.tokenBudget);
+    // 丢弃不静默：门控丢弃数记入 manifest dropped（预算截断注记同列）
+    const dropped = [truncNote, droppedCount > 0 ? `recall-judge: dropped ${droppedCount}` : undefined]
+      .filter(Boolean)
+      .join('; ');
     return this.content(truncated, {
-      dropped,
-      sources: injectable.map((e: { id: string }) => e.id),
+      dropped: dropped || undefined,
+      sources: ordered.map((e) => e.id),
     });
+  }
+
+  /**
+   * judge 故障记账（评审 B-3）：连续失败到阈值进入退避窗口，期间直接走现状注入
+   * ——decision 端点不可用时不再每轮白等满超时。退避到期自动重试。
+   */
+  private noteJudgeFailure(err: unknown): void {
+    const msg = err instanceof Error ? err.message : String(err);
+    this.judgeFailures += 1;
+    if (this.judgeFailures >= JUDGE_BACKOFF_AFTER_FAILURES) {
+      this.judgeFailures = 0;
+      this.judgeBackoffUntil = Date.now() + JUDGE_BACKOFF_MS;
+      console.warn(
+        `[Memory] recall judge backing off ${JUDGE_BACKOFF_MS}ms after ` +
+          `${JUDGE_BACKOFF_AFTER_FAILURES} consecutive failures (last: ${msg}); injecting ungated meanwhile`,
+      );
+    } else {
+      console.warn(`[Memory] recall judge degraded to ungated injection: ${msg}`);
+    }
   }
 }
 
@@ -793,6 +907,10 @@ export interface CreateDefaultLayersOptions {
   knowledgeGroupByScope?: boolean;
   knowledgeShowProgress?: 'off' | 'bucket' | 'exact';
   memoryStore?: MemoryStore;
+  /** 召回门控（decision 三档判决）；缺省不过闸 */
+  memoryRecallJudge?: RecallJudge;
+  /** 门控单次判断超时（注入路径每轮发生） */
+  memoryRecallJudgeTimeoutMs?: number;
   cognitionStore?: ConceptGraphStore;
   wisdomStore?: import('../memory/types.js').WisdomStore;
   wisdomCoreMaxItems?: number;
@@ -860,7 +978,13 @@ export function createDefaultLayers(options: CreateDefaultLayersOptions): Contex
     );
   }
   if (options.memoryStore) {
-    layers.push(new MemoryLayer({ store: options.memoryStore }));
+    layers.push(
+      new MemoryLayer({
+        store: options.memoryStore,
+        judge: options.memoryRecallJudge,
+        judgeTimeoutMs: options.memoryRecallJudgeTimeoutMs,
+      }),
+    );
   }
   if (options.runtimeText) {
     layers.push(new RuntimeLayer({ getText: options.runtimeText }));

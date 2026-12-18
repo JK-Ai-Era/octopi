@@ -1119,6 +1119,14 @@ export interface HarnessConfig {
   /** Memory 写入/置信度策略 */
   memory?: {
     profile?: 'personal_assistant' | 'embedded_interactive' | 'embedded_headless';
+    /**
+     * 召回注入门控（decision 模型三档判决 adopt/demote/drop）：
+     * auto = 配置了 models.decision 即把关（显式 memory_search 不过闸）；off = 显式关闭。
+     * 把关失败/超时降级回现状注入。
+     */
+    recallJudge?: 'auto' | 'off';
+    /** 门控单次判断超时 ms（注入路径每轮发生；超时降级回现状注入） */
+    recallJudgeTimeoutMs?: number;
     /** 自动补录开关（默认 true）；false 时不启动 BackfillTrigger */
     backfill?: {
       enabled?: boolean;

@@ -87,6 +87,8 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
 
 **召回 query**：默认 = 最近用户消息；若该句是纯应答（「继续」「好」），回看最多 2 条更早用户意图，并拼接任务主题线索（未闭合 goal + 当前步骤）。独立新问题只用本句，不掺任务/上文。
 
+**召回注入门控（`memory.recallJudge`）**：配置了**决策模型**（`models.decision`，TypeSafe System One）时，通过置信地板的每次召回在注入前还要过一道门控——每轮单次前向对逐条候选判 `adopt`（照常注入）/ `demote`（排到末尾、标注 `⚠ 降权`、预算紧张时先裁）/ `drop`（不注入；无损失——`memory_search` 仍能搜到）。门控**只作用于注入路径**：显式 `memory_search` 永不过闸。**保守映射**：置信度低于 `0.8` 的 `drop` 判决按 `demote` 处置——丢一条记忆会静默丢掉一条用户指令，降权只是多几行带标注的噪音（本机 9B 实测：边缘样本的 `drop` 判决常落在抛硬币置信区）。判决失败/超时/协议违例一律降级回现状注入（warn，召回绝不因把关坏了而缺条）。`auto`（默认）= 配置了 `models.decision` 即把关；`off` = 从不。成本：每轮有召回候选时一次决策前向（本机 9B 约 3s；超时缺省 8s，`recallJudgeTimeoutMs`）。单轮候选超出 16 问协议上限的部分不门控（= 照常注入）。
+
 ---
 
 ## 5. 治理（Steward.govern）
@@ -127,6 +129,8 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
       "limits": { "fact": 200, "method": 100, "norm": 150 }
     },
     "confidence": { "injectMinScore": 0.55 },
+    "recallJudge": "auto",
+    "recallJudgeTimeoutMs": 8000,
     "retrieval": {
       "similarityWeight": 0.65,
       "minKeywordScore": 3,
@@ -147,6 +151,7 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
 | `health.*` | 库存水位 / shadow 积压探测阈值（触发治理双脉搏） |
 | `confidence` / `gates` | 注入分数地板、结构长度 |
 | `retrieval.*` | 检索相关性地板与混合排序（自动注入宁缺毋滥）；`anchorBypass` = 标识符硬匹配地板下再准入；`calibration` = 按部署测量地板 |
+| `recallJudge` / `recallJudgeTimeoutMs` | 召回注入门控（注入前决策模型 `adopt`/`demote`/`drop` 三档；`auto`（默认）= 配置了 `models.decision` 即把关，`off` = 从不；单次判断超时缺省 8s） |
 
 ---
 

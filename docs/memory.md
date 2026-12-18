@@ -87,6 +87,8 @@ The floor itself is **calibrated per deployment**, not a fixed constant (a cosin
 
 **Recall query**: default = the latest user message; if that utterance is a pure acknowledgment (“continue”, “ok”), look back at most 2 earlier user intents and splice task-topic clues (open goals + current step). A standalone new question uses only that sentence, without task/context bleed.
 
+**Recall injection gate (`memory.recallJudge`)**: when a **decision model** is configured (`models.decision`, TypeSafe System One), every recall that passes the confidence floor is further gated before injection — one single-forward judgment per turn scores each candidate `adopt` (inject as-is) / `demote` (inject last, marked `⚠ 降权`, cut first under budget pressure) / `drop` (not injected; nothing is lost — `memory_search` still surfaces it). The gate runs on the **injection path only**: explicit `memory_search` is never gated. **Conservative mapping**: a `drop` verdict with confidence below `0.8` is treated as `demote` — dropping an entry silently loses a user directive, demoting only adds marked noise (local 9B measurements: marginal entries get `drop` verdicts in the coin-flip confidence band). Judge failure, timeout, or a protocol violation degrades to today's ungated injection (warn; the recall is never thinned because the gate broke). `auto` (default) = gate whenever `models.decision` is configured; `off` = never. Cost: one decision forward per turn with recalled candidates (~3s on a local 9B model; timeout default 8s, `recallJudgeTimeoutMs`). Candidates beyond the 16-question protocol ceiling in one turn are left ungated (= injected as-is).
+
 ---
 
 ## 5. Governance (`Steward.govern`)
@@ -127,6 +129,8 @@ Soft-delete only, recoverable, dry-runnable. Governance signals do not pollute t
       "limits": { "fact": 200, "method": 100, "norm": 150 }
     },
     "confidence": { "injectMinScore": 0.55 },
+    "recallJudge": "auto",
+    "recallJudgeTimeoutMs": 8000,
     "retrieval": {
       "similarityWeight": 0.65,
       "minKeywordScore": 3,
@@ -147,6 +151,7 @@ Soft-delete only, recoverable, dry-runnable. Governance signals do not pollute t
 | `health.*` | Inventory levels / shadow backlog probe thresholds (governance dual pulse) |
 | `confidence` / `gates` | Injection score floor, structural lengths |
 | `retrieval.*` | Retrieval relevance floor and hybrid ranking (auto-injection better empty than noisy); `anchorBypass` = identifier hard-match re-admission below the floor; `calibration` = per-deployment floor measurement |
+| `recallJudge` / `recallJudgeTimeoutMs` | Recall injection gate (decision model `adopt`/`demote`/`drop` before injection; `auto` (default) = gated when `models.decision` is configured, `off` = never; timeout per judgment, default 8s) |
 
 ---
 

@@ -592,6 +592,9 @@ export class AgentBuilder {
   private _frozenSkillStore?: import('../context/skill-freeze.js').FrozenSkillIndexStore;
   /** 记忆检索（注入 system prompt MemoryLayer） */
   private _memoryStore?: import('../memory/types.js').MemoryStore;
+  /** 召回门控（decision 三档判决：adopt/demote/drop；注入前把关） */
+  private _memoryRecallJudge?: import('../memory/recall-judge.js').RecallJudge;
+  private _memoryRecallJudgeTimeoutMs?: number;
   private _backfillCoverage?: import('../memory/backfill-coverage.js').BackfillCoverageStore;
   private _constitutionConfig?: import('../../config.js').ConstitutionConfig | null;
   private _memoryConfig?: import('../../config.js').HarnessConfig['memory'];
@@ -916,6 +919,22 @@ export class AgentBuilder {
       store,
       () => getRunScope()?.toolRuntime?.memoryEffects,
     );
+    return this;
+  }
+
+  /**
+   * 注入召回门控（memory 召回后、注入前的 decision 三档判决）。
+   * 显式 memory_search 不过闸；judge 故障降级回现状注入。
+   *
+   * @param judge - 门控实现（null = 不过闸）
+   * @param opts.timeoutMs - 单次判断超时（注入路径每轮发生）
+   */
+  memoryRecallJudge(
+    judge: import('../memory/recall-judge.js').RecallJudge | null,
+    opts?: { timeoutMs?: number },
+  ): this {
+    this._memoryRecallJudge = judge ?? undefined;
+    this._memoryRecallJudgeTimeoutMs = opts?.timeoutMs;
     return this;
   }
 
@@ -1638,6 +1657,8 @@ export class AgentBuilder {
       getSkillAvailableTools: skillManager ? skillAvailableTools : undefined,
       frozenSkillStore: this._frozenSkillStore,
       memoryStore,
+      memoryRecallJudge: this._memoryRecallJudge,
+      memoryRecallJudgeTimeoutMs: this._memoryRecallJudgeTimeoutMs,
       knowledgeCatalog,
       knowledgeMaxEntries: this._knowledgeCatalogOpts?.maxEntries,
       knowledgeGroupByScope: this._knowledgeCatalogOpts?.groupByScope,
