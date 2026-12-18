@@ -87,14 +87,18 @@ export { DefaultContextAssembler, truncateTextToTokens } from './assembler.js';
 export type { DefaultContextAssemblerConfig } from './assembler.js';
 export {
   ALL_LAYER_IDS,
+  MESSAGE_SLOT_PREVIEW_CHARS,
   buildContextLayersSnapshot,
+  buildMessageSlotView,
   deriveLayerStatus,
   emptyContextLayersSnapshot,
+  withMessageSlots,
 } from './layer-snapshot.js';
 export type {
   ContextLayersSnapshot,
   LayerRuntimeView,
   LayerUiStatus,
+  MessageSlotView,
 } from './layer-snapshot.js';
 export { probeContextLayerHealth, probeAgentHomeHealth } from './layer-health.js';
 export type {

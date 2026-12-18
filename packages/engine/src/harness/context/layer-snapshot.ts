@@ -7,6 +7,8 @@
 
 import type { AssembleManifest, ContextLayerId, LayerManifestEntry } from './layer-types.js';
 import { LAYER_ORDER, LAYER_PRIORITY } from './layer-types.js';
+import type { SlotTag } from './turn-envelope.js';
+import { estimateTextTokens } from './token-estimate-fns.js';
 
 /** 全量层 id（含 Information 之外的契约层；UI 始终展示这 7 行） */
 export const ALL_LAYER_IDS: readonly ContextLayerId[] = [
@@ -60,9 +62,83 @@ export interface ContextLayersSnapshot {
   /** 恒为契约层顺序，便于 UI 直接渲染 */
   layers: LayerRuntimeView[];
   enabledLayerIds: ContextLayerId[];
+  /**
+   * 消息侧插槽（turn_context 中非 ContextLayer 承载的槽：knowledge_grounding / session_attachments）。
+   * 与 layers 并列、独立分账（usedSlotTokens）；不进入 system prompt。
+   */
+  messageSlots?: MessageSlotView[];
+  /** 消息插槽实际使用 token（与 usedSnapshotTokens 分开记账） */
+  usedSlotTokens?: number;
   /** 装配失败回退字符串拼接时为 true */
   fallback?: boolean;
   fallbackError?: string;
+}
+
+/** 消息插槽视图（易变组内的非层槽位） */
+export interface MessageSlotView {
+  tag: SlotTag;
+  status: 'included' | 'empty';
+  included: boolean;
+  tokens: number;
+  chars: number;
+  /** 槽位专属元信息（knowledge_grounding：mode / query / hitCount / coverage / sources） */
+  meta?: Record<string, unknown>;
+  /** 正文截断预览（WS 携带；不进入模型输入） */
+  preview?: string;
+  /** 正文全文（通常仅 REST；WS 广播前剥离） */
+  content?: string;
+}
+
+/** 消息插槽预览字符数（与层 preview 同口径） */
+export const MESSAGE_SLOT_PREVIEW_CHARS = 400;
+
+/**
+ * 构造单条消息插槽视图（正文为空返回 null——空槽不进 turn_context）
+ *
+ * @param params.tag - 槽位标签（SLOT_TAGS）
+ * @param params.body - 槽位正文（与写入 turn_context 的正文同源）
+ * @param params.meta - 槽位专属元信息
+ * @returns MessageSlotView 或 null
+ */
+export function buildMessageSlotView(params: {
+  tag: SlotTag;
+  body: string;
+  meta?: Record<string, unknown>;
+}): MessageSlotView | null {
+  const body = params.body.trim();
+  if (!body) return null;
+  return {
+    tag: params.tag,
+    status: 'included',
+    included: true,
+    tokens: estimateTextTokens(body),
+    chars: body.length,
+    ...(params.meta ? { meta: params.meta } : {}),
+    preview: body.slice(0, MESSAGE_SLOT_PREVIEW_CHARS),
+    content: body,
+  };
+}
+
+/**
+ * 把消息插槽合并进快照（覆盖旧 slots；空数组清除）
+ *
+ * @param snapshot - 装配层快照
+ * @param slots - 本轮消息槽位视图
+ * @returns 新快照（含 messageSlots / usedSlotTokens）
+ */
+export function withMessageSlots(
+  snapshot: ContextLayersSnapshot,
+  slots: readonly MessageSlotView[],
+): ContextLayersSnapshot {
+  const messageSlots = slots.length > 0 ? [...slots] : undefined;
+  const usedSlotTokens = messageSlots
+    ? messageSlots.reduce((sum, slot) => sum + slot.tokens, 0)
+    : 0;
+  return {
+    ...snapshot,
+    messageSlots,
+    usedSlotTokens: usedSlotTokens > 0 ? usedSlotTokens : undefined,
+  };
 }
 
 /**

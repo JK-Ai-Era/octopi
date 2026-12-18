@@ -59,6 +59,11 @@ export interface SystemPromptAssembleInput {
    * 留 system prompt（缓存稳定前缀）。
    */
   runtimeAnchors?: string;
+  /**
+   * 插件 before_prompt_build 贡献正文（调用方已按插件快照预算截断）。
+   * 并入易变 runtime 层正文，随 snapshot 层进 manifest 记账（不再由调用方拼在槽外）。
+   */
+  pluginRuntimeSnapshot?: string;
   /** 显式配置的上下文窗口；未知时省略 */
   contextWindow?: number;
   /**
@@ -82,6 +87,11 @@ export interface SystemPromptAssembleOutput {
    * 层内容仍会装配（不硬裁）；**不要**据此丢弃 systemPrompt。
    */
   skippedBudget?: boolean;
+  /**
+   * true = input.pluginRuntimeSnapshot 已并入快照 runtime 层（调用方不得再把插件正文
+   * 拼到 turn_context 槽外）。自定义 assembler 不返回此字段时按 false 处理（保持旧拼接）。
+   */
+  pluginSnapshotIncluded?: boolean;
 }
 
 const DEFAULT_SYSTEM_BUDGET_RATIO = 0.22;
@@ -209,7 +219,9 @@ export function createDefaultSystemPromptAssembler(options?: {
     async assemble(input) {
       const hasPersona = Boolean((input.persona ?? '').trim());
       const hasInjected = Boolean(
-        (input.injectedContext ?? '').trim() || (input.runtimeAnchors ?? '').trim(),
+        (input.injectedContext ?? '').trim() ||
+          (input.runtimeAnchors ?? '').trim() ||
+          (input.pluginRuntimeSnapshot ?? '').trim(),
       );
       let hasSkill = false;
       if (getSkillPromptText) {
@@ -320,7 +332,11 @@ export function createDefaultSystemPromptAssembler(options?: {
       );
       layers.push(
         new RuntimeLayer({
-          getText: () => input.volatileContext ?? input.injectedContext ?? '',
+          getText: () => {
+            const base = input.volatileContext ?? input.injectedContext ?? '';
+            const plugin = input.pluginRuntimeSnapshot ?? '';
+            return [base, plugin].filter((t) => t.trim().length > 0).join('\n\n');
+          },
           placement: 'snapshot',
         }),
       );
@@ -395,6 +411,7 @@ export function createDefaultSystemPromptAssembler(options?: {
         runtimeSnapshot,
         manifest,
         skippedBudget,
+        pluginSnapshotIncluded: Boolean((input.pluginRuntimeSnapshot ?? '').trim()),
       };
     },
   };

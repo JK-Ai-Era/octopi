@@ -5,9 +5,12 @@
 import { describe, it, expect } from 'vitest';
 import {
   ALL_LAYER_IDS,
+  MESSAGE_SLOT_PREVIEW_CHARS,
   buildContextLayersSnapshot,
+  buildMessageSlotView,
   deriveLayerStatus,
   emptyContextLayersSnapshot,
+  withMessageSlots,
 } from '@octopi-agent/engine/harness/context/layer-snapshot.js';
 import type { AssembleManifest } from '@octopi-agent/engine/harness/context/layer-types.js';
 
@@ -126,5 +129,41 @@ describe('emptyContextLayersSnapshot', () => {
     const snap = emptyContextLayersSnapshot('s2');
     expect(snap.sessionId).toBe('s2');
     expect(snap.layers.every((l) => l.status === 'idle')).toBe(true);
+  });
+});
+
+describe('message slots view', () => {
+  it('buildMessageSlotView 空正文返回 null', () => {
+    expect(buildMessageSlotView({ tag: 'knowledge_grounding', body: '   ' })).toBeNull();
+  });
+
+  it('buildMessageSlotView 产出 tokens/chars/preview/content 与 meta', () => {
+    const longBody = `<knowledge-grounding>\n${'x'.repeat(MESSAGE_SLOT_PREVIEW_CHARS + 50)}\n</knowledge-grounding>`;
+    const slot = buildMessageSlotView({
+      tag: 'knowledge_grounding',
+      body: longBody,
+      meta: { mode: 'inject', hitCount: 2 },
+    });
+    expect(slot).not.toBeNull();
+    expect(slot!.included).toBe(true);
+    expect(slot!.tokens).toBeGreaterThan(0);
+    expect(slot!.chars).toBe(longBody.length);
+    expect(slot!.preview?.length).toBe(MESSAGE_SLOT_PREVIEW_CHARS);
+    expect(slot!.content).toBe(longBody);
+    expect(slot!.meta).toEqual({ mode: 'inject', hitCount: 2 });
+  });
+
+  it('withMessageSlots 合并进快照并汇总 usedSlotTokens；空数组清除', () => {
+    const base = buildContextLayersSnapshot({ manifest: manifest() });
+    const slot = buildMessageSlotView({ tag: 'session_attachments', body: 'attachment body' })!;
+    const merged = withMessageSlots(base, [slot]);
+    expect(merged.messageSlots).toHaveLength(1);
+    expect(merged.usedSlotTokens).toBe(slot.tokens);
+    // 原快照不被改
+    expect(base.messageSlots).toBeUndefined();
+
+    const cleared = withMessageSlots(merged, []);
+    expect(cleared.messageSlots).toBeUndefined();
+    expect(cleared.usedSlotTokens).toBeUndefined();
   });
 });

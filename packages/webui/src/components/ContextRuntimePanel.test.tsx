@@ -117,4 +117,58 @@ describe('ContextRuntimePanel 压缩 elapsed tick', () => {
       cleanup();
     }
   });
+
+  it('易变组渲染消息插槽子块并独立分账 usedSlotTokens', () => {
+    const inspector = {
+      compact: { active: false },
+      contextLayers: {
+        sessionId: 's1',
+        systemBudget: 8000,
+        usedTokens: 100,
+        usedSnapshotTokens: 100,
+        usedSlotTokens: 200,
+        shares: {},
+        enabledLayerIds: ['memory'],
+        layers: [
+          {
+            id: 'memory',
+            placement: 'snapshot',
+            status: 'included',
+            included: true,
+            tokens: 100,
+            priority: 30,
+            order: 60,
+            droppable: true,
+          },
+        ],
+        messageSlots: [
+          {
+            tag: 'knowledge_grounding',
+            status: 'included',
+            included: true,
+            tokens: 120,
+            chars: 480,
+            meta: { mode: 'inject', hitCount: 2 },
+            preview: 'preview text',
+          },
+          {
+            tag: 'session_attachments',
+            status: 'included',
+            included: true,
+            tokens: 80,
+            chars: 320,
+            preview: 'attachment preview',
+          },
+        ],
+      },
+    } as unknown as InspectorState;
+
+    renderPanel(inspector);
+    expect(screen.getByText('消息插槽 · turn_context')).toBeTruthy();
+    expect(screen.getByText('知识检索')).toBeTruthy();
+    expect(screen.getByText('会话附件')).toBeTruthy();
+    expect(screen.getByText('used · 插槽')).toBeTruthy();
+    expect(screen.getAllByText(/knowledge_grounding/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/session_attachments/).length).toBeGreaterThan(0);
+  });
 });

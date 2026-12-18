@@ -29,8 +29,8 @@ import {
 } from './types.js';
 import { buildRunMessagesSnapshot, buildRunScopeView } from './run-snapshot.js';
 import type { RunScope } from '../../run/run-scope.js';
-import type { ContextLayersSnapshot } from '../../context/layer-snapshot.js';
-import { buildContextLayersSnapshot } from '../../context/layer-snapshot.js';
+import type { ContextLayersSnapshot, MessageSlotView } from '../../context/layer-snapshot.js';
+import { buildContextLayersSnapshot, withMessageSlots } from '../../context/layer-snapshot.js';
 import type { AssembleManifest, ContextLayerId } from '../../context/layer-types.js';
 
 const SECURITY_EVENT_TYPES = new Set([
@@ -521,6 +521,25 @@ export class ObserverHub {
   }
 
   /**
+   * turn_context 消息插槽（knowledge_grounding / session_attachments）→ 合并进本会话快照
+   */
+  rememberContextSlots(sessionId: string, event: AgentEvent): void {
+    if (!this.isEnabled() || !this.config.channels['context.layers']) return;
+    const data = event.data as { slots?: MessageSlotView[] } | undefined;
+    if (!data?.slots) return;
+    const existing = this.contextLayersBySession.get(sessionId);
+    if (!existing) return;
+    try {
+      this.contextLayersBySession.set(
+        sessionId,
+        stripLayerPayload(withMessageSlots(existing, data.slots), this.config.payload),
+      );
+    } catch (err) {
+      this.warn('rememberContextSlots', err);
+    }
+  }
+
+  /**
    * 读取会话七层快照（REST 真源之一）
    */
   getContextLayers(sessionId: string): ContextLayersSnapshot | null {
@@ -535,6 +554,9 @@ export class ObserverHub {
 
     if (event.type === 'context.layers.assembled' && event.sessionId) {
       this.rememberContextLayers(event.sessionId, event);
+    }
+    if (event.type === 'context.slots.assembled' && event.sessionId) {
+      this.rememberContextSlots(event.sessionId, event);
     }
 
     if (
@@ -1207,6 +1229,16 @@ function stripLayerPayload(
       if (!payload.layerPreview) delete next.preview;
       return next;
     }),
+    ...(snapshot.messageSlots
+      ? {
+          messageSlots: snapshot.messageSlots.map((slot) => {
+            const next = { ...slot };
+            if (!payload.layerContent) delete next.content;
+            if (!payload.layerPreview) delete next.preview;
+            return next;
+          }),
+        }
+      : {}),
   };
 }
 

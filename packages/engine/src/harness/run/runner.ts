@@ -35,6 +35,7 @@ import { stripLegacyRichContent } from '../context/tool-result-body.js';
 import { OpsAuditJournal, OpsAuditFileExportSink, type OpsAuditEvent, type OpsAuditExportSink } from '../extension/execution-environment/ops-audit.js';
 import { getOctopiHome } from '../../paths.js';
 import { extractLayerQuery } from '../context/layer-types.js';
+import { buildMessageSlotView } from '../context/layer-snapshot.js';
 import {
   formatTurnEndContent,
   formatTurnId,
@@ -745,6 +746,8 @@ export class SessionAwareRunner {
     volatileContext?: string;
     /** E8：稳定运行时锚点（留 system prompt） */
     runtimeAnchors?: string;
+    /** 插件 before_prompt_build 贡献正文（并入快照 runtime 层记账） */
+    pluginRuntimeSnapshot?: string;
     contextWindow?: number;
     /** 任务主题线索（Memory/Cognition 检索 query） */
     topicHints?: string;
@@ -757,6 +760,8 @@ export class SessionAwareRunner {
     runtimeSnapshot?: string;
     manifest?: import('../context/layer-types.js').AssembleManifest;
     skippedBudget?: boolean;
+    /** true = 输入插件快照已并入快照 runtime 层（槽正文不重复拼接） */
+    pluginSnapshotIncluded?: boolean;
   }>;
   /** Assembler 层缓存清理钩子（可选接线；与 contextDetachIndex 无关） */
   private systemPromptAssemblerClear?: (sessionId: string) => void;
@@ -1124,6 +1129,8 @@ export class SessionAwareRunner {
       volatileContext?: string;
       /** E8：稳定运行时锚点（留 system prompt） */
       runtimeAnchors?: string;
+      /** 插件 before_prompt_build 贡献正文（并入快照 runtime 层记账） */
+      pluginRuntimeSnapshot?: string;
       contextWindow?: number;
       topicHints?: string;
       signal?: AbortSignal;
@@ -1132,6 +1139,8 @@ export class SessionAwareRunner {
       /** E8：本轮易变快照（消息尾部插槽送达） */
       runtimeSnapshot?: string;
       manifest?: import('../context/layer-types.js').AssembleManifest;
+      /** true = 输入插件快照已并入快照 runtime 层（槽正文不重复拼接） */
+      pluginSnapshotIncluded?: boolean;
     }>,
     clearSession?: (sessionId: string) => void,
   ): void {
@@ -1866,6 +1875,8 @@ export class SessionAwareRunner {
 
       const runId = createRunId(sessionId, _agentId);
       let pluginRuntimeSnapshot = '';
+      /** 插件贡献已并入快照 runtime 层（assembler 消费）→ 槽正文不再重复拼接 */
+      let pluginSnapshotEmbedded = false;
       if (extensionHooks) {
         const collected = await extensionHooks.collect('before_prompt_build', {
           sessionId,
@@ -1907,11 +1918,13 @@ export class SessionAwareRunner {
             injectedContext: effectiveRunConfig.injectedContext,
             volatileContext: runtimeVolatileText,
             runtimeAnchors: runtimeAnchorsText,
+            pluginRuntimeSnapshot,
             contextWindow: effectiveRunConfig.contextWindow,
             topicHints,
             signal,
           });
           runContext.systemPrompt = assembled.systemPrompt;
+          pluginSnapshotEmbedded = assembled.pluginSnapshotIncluded === true;
           runtimeSnapshotText = assembled.runtimeSnapshot?.trim()
             ? assembled.runtimeSnapshot
             : null;
@@ -2279,10 +2292,61 @@ export class SessionAwareRunner {
           }
         }
 
+        const runtimeSnapshotSlotBody = [
+          runtimeSnapshotText,
+          pluginSnapshotEmbedded ? '' : pluginRuntimeSnapshot,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+        const groundingSlotBody =
+          pendingGrounding && pendingGrounding.mode !== 'none' && pendingGrounding.text?.trim()
+            ? pendingGrounding.text
+            : '';
+
+        // 消息插槽视图（易变组亚侧架）：与写入 turn_context 的正文同源，别二次计算
+        const messageSlots = [
+          buildMessageSlotView({
+            tag: 'knowledge_grounding',
+            body: groundingSlotBody,
+            ...(groundingSlotBody && pendingGrounding
+              ? {
+                  meta: {
+                    mode: pendingGrounding.mode,
+                    query: pendingGrounding.query,
+                    hitCount: pendingGrounding.hits.length,
+                    ...(pendingGrounding.coverage !== undefined
+                      ? { coverage: pendingGrounding.coverage }
+                      : {}),
+                    ...(pendingGrounding.hits.length > 0
+                      ? { sources: [...new Set(pendingGrounding.hits.map((h) => h.path))] }
+                      : {}),
+                  },
+                }
+              : {}),
+          }),
+          buildMessageSlotView({ tag: 'session_attachments', body: attachmentText ?? '' }),
+        ].filter((slot): slot is NonNullable<typeof slot> => slot !== null);
+        if (messageSlots.length > 0) {
+          const usedSlotTokens = messageSlots.reduce((sum, slot) => sum + slot.tokens, 0);
+          this.emitObserved({
+            type: 'context.slots.assembled',
+            timestamp: Date.now(),
+            agentId: _agentId,
+            sessionId,
+            data: {
+              sessionId,
+              agentId: _agentId,
+              assembledAt: Date.now(),
+              slots: messageSlots,
+              usedSlotTokens: usedSlotTokens > 0 ? usedSlotTokens : undefined,
+            },
+          });
+        }
+
         const slotsXml = joinSlotXml([
           {
             tag: 'runtime_snapshot',
-            body: [runtimeSnapshotText, pluginRuntimeSnapshot].filter(Boolean).join('\n\n'),
+            body: runtimeSnapshotSlotBody,
           },
           {
             tag: 'session_attachments',
@@ -2290,10 +2354,7 @@ export class SessionAwareRunner {
           },
           {
             tag: 'knowledge_grounding',
-            body:
-              pendingGrounding && pendingGrounding.mode !== 'none' && pendingGrounding.text?.trim()
-                ? pendingGrounding.text
-                : '',
+            body: groundingSlotBody,
           },
         ]);
         const turnContextXml = formatTurnContextXml({

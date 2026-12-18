@@ -92,7 +92,8 @@ interface ContextLayer {
 **预算推导（每轮，`createDefaultSystemPromptAssembler`）：**
 
 - **systemBudget**：`context.contextAssembler.systemBudgetTokens`（绝对值，优先）→ 否则 `systemBudgetRatio`（默认 `0.22`，schema 范围 0.05–0.5）× `contextWindow`，下限 2000。窗口未知且无绝对预算 → `skippedBudget: true`：层照常装配但**不做** token 硬裁（窗口未知从不构成丢 system prompt 的理由）。
-- **快照组（E8）**：`placement: 'snapshot'` 的层作为**第二组**单独装配，独立预算 `context.contextAssembler.snapshotBudgetTokens`（默认不限），产出 `runtimeSnapshot` 送入本轮 `<turn_context>`；manifest 记录 `usedSnapshotTokens` 与逐条 `placement`。
+- **快照组（E8）**：`placement: 'snapshot'` 的层作为**第二组**单独装配，独立预算 `context.contextAssembler.snapshotBudgetTokens`（默认不限），产出 `runtimeSnapshot` 送入本轮 `<turn_context>`；manifest 记录 `usedSnapshotTokens` 与逐条 `placement`。`pluginRuntimeSnapshot`（插件 `before_prompt_build` 贡献）传入装配器并入快照 `RuntimeLayer` 正文，随该层计入 `usedSnapshotTokens`（不再拼在层外）。
+- **消息插槽（turn_context 中非 ContextLayer 的载体）**：自动召回语料（`knowledge_grounding`）与会话附件文本（`session_attachments`）作为 turn 信封槽位送达，不是 ContextLayer。槽正文定形后 Runner 发出 `context.slots.assembled`（`MessageSlotView[]`），Gateway/Store 合并进 `ContextLayersSnapshot.messageSlots` / `usedSlotTokens`（与 `usedSnapshotTokens` 分开记账）。grounding 元信息带 `mode / query / hitCount / coverage / sources`。
 
 **预算语义（system 组，`DefaultContextAssembler`）：**
 
@@ -118,7 +119,7 @@ interface ContextLayer {
 
 - manifest 旋钮（`context.contextAssembler.*`）：`includeLayerPreview`（默认开——截断预览）配 `layerPreviewChars`（默认 400），以及 `includeLayerContent`（默认开——`manifest.layers[].content` 存全文，供 Web 上下文检查器；**绝不进模型输入**）
 - 逐条 `budgetTokens` 只在该层配置了 `layerShares` 硬顶时写入（缺省 = 无单层配额）；`manifest.shares` 同样只记显式配置的比例
-- **WS 广播 `context.layers.assembled` 会剥离 `content`**（preview 保留）；UI 点选层时经 `GET /sessions/:id/context/layers` 拉取全文
+- **WS 广播 `context.layers.assembled` 与 `context.slots.assembled` 会剥离 `content`**（preview 保留）；UI 点选层/插槽时经 `GET /sessions/:id/context/layers` 拉取全文
 - `manifest.query` / `manifest.querySource`（OP-RECALL-3 R1 装配日志）：本轮 layer query 实文（≤600 字摘录，归因窗口以此为单源）与来源标注（`trigger` / `messages` / `fallback` / `topicHints` / `thin` / `empty`）
 - **装配实录归档**：`context.layers.assembled` 打平落 `<sid>.events.jsonl`（与 run 时间线同行形），剥离层 `content` **与 `preview`**——层摘录不落盘、不随会话归档包迁移（隐私保留决策，2026-12-07）
 - Gateway `lastContextLayers` FIFO 上限 256 session
@@ -132,7 +133,7 @@ interface ContextLayer {
 | `PersonaLayer` | 包装已加载人格文本 | 文件监听（仍归 PersonaSource） |
 | `SkillLayer` | 包装 `formatForPrompt()` | 按任务匹配加载全文 |
 | `RuntimeLayer` | 包装每轮动态注入（双实例：锚点 `'system'` / 易变 `'snapshot'`） | — |
-| `PluginRuntimeSnapshotLayer` | Plugin Collect 贡献作为预算内 Runtime 快照（`<plugin-contribution>`，XML 转义防伪造成兄弟标签） | systemPrompt 覆写——贡献绝不打补丁进 system prompt |
+| `PluginRuntimeSnapshotLayer` | Plugin Collect 贡献作为预算内 Runtime 快照（`<plugin-contribution>`，XML 转义防伪造成兄弟标签）；Runner 将渲染正文传入装配器并入快照 `RuntimeLayer`（随 manifest / `usedSnapshotTokens` 记账） | systemPrompt 覆写——贡献绝不打补丁进 system prompt |
 | `KnowledgeLayer` | `KnowledgeCatalogProvider` → Tier 0 catalog 格式化 | 内容检索 / embedding（归 Knowledge 服务） |
 | `MemoryLayer` | `retrieve({text, limit, minSimilarity})` + 置信注入过滤（shadow/deleted 排除） | 衰减策略调参（曲线在 `memory/decay-policy.ts`，由 govern 执行） |
 | `CognitionLayer` | `spreadingActivate` + 召回双模式渲染：概念卡（`名字（kind）：description`）+ 强关系行（`A —[rel]→ B (关系一句话)`）；术语触发定义卡 + 1–2 跳影响面邻域；弱边只作成员资格（无「相关：…」折叠行）；释义/名字单行化；行级装箱截断（整行原子、连通子图成组按激活分取舍、尾部 in-band「已省略 N 个概念 / M 条关系」标注）；语义种子显式开启（`semanticSeedCount` 缺省 0=暂关，等 OP-9R） | 共现升格、假因果写入（归 cognition-gates） |

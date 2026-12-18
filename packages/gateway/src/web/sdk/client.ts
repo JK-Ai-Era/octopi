@@ -738,6 +738,19 @@ export interface LayerRuntimeViewDto {
   content?: string;
 }
 
+/** 消息插槽视图（turn_context 非 ContextLayer 槽：knowledge_grounding / session_attachments） */
+export interface MessageSlotViewDto {
+  tag: 'runtime_snapshot' | 'session_attachments' | 'knowledge_grounding';
+  status: 'included' | 'empty';
+  included: boolean;
+  tokens: number;
+  chars: number;
+  meta?: Record<string, unknown>;
+  preview?: string;
+  /** 槽位正文全文（通常仅 REST；WS 广播前剥离） */
+  content?: string;
+}
+
 export interface ContextLayersSnapshotDto {
   sessionId: string;
   assembledAt?: number;
@@ -750,6 +763,10 @@ export interface ContextLayersSnapshotDto {
   query?: string;
   layers: LayerRuntimeViewDto[];
   enabledLayerIds: LayerRuntimeViewDto['id'][];
+  /** 消息插槽（易变组内非层槽位） */
+  messageSlots?: MessageSlotViewDto[];
+  /** 消息插槽实际使用 token（与 usedSnapshotTokens 分开记账） */
+  usedSlotTokens?: number;
   fallback?: boolean;
   fallbackError?: string;
 }

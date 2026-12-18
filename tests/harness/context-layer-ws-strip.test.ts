@@ -45,4 +45,23 @@ describe('WS strip layer content', () => {
     expect(p?.preview).toBeTruthy();
     expect(p?.included).toBe(true);
   });
+
+  it('消息插槽剥离 content 后 preview 与 meta 保留', () => {
+    const slots = [
+      {
+        tag: 'knowledge_grounding' as const,
+        status: 'included' as const,
+        included: true,
+        tokens: 10,
+        chars: 40,
+        meta: { mode: 'inject' },
+        preview: 'preview…',
+        content: 'full secret grounding text',
+      },
+    ];
+    const stripped = slots.map(({ content: _c, ...rest }) => rest);
+    expect(stripped[0]).not.toHaveProperty('content');
+    expect(stripped[0]?.preview).toBe('preview…');
+    expect(stripped[0]?.meta).toEqual({ mode: 'inject' });
+  });
 });

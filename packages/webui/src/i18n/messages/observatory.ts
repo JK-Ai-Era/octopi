@@ -182,7 +182,7 @@ export const zh = {
   'contextRuntime.assemblyHint': 'AssembleManifest 为真源 · 按 placement 分组（system / 本轮快照）',
   'contextRuntime.snapshotShort': '快照',
   'contextRuntime.budgetLedgerHint':
-    '分账：system 组计入 usedTokens（缓存稳定前缀）；本轮快照组计入 usedSnapshotTokens（易变，缺省无预算上限）。',
+    '分账：system 组计入 usedTokens（缓存稳定前缀）；本轮易变组计入 usedSnapshotTokens（层）+ usedSlotTokens（消息插槽），缺省无预算上限。',
   'contextRuntime.systemGroupTitle': 'System · 缓存稳定前缀（产品 L1–L7）',
   'contextRuntime.systemGroupHint': '跨轮逐字节稳定 · 前缀缓存命中 → 延迟与成本双赢（宪法 E8）',
   'contextRuntime.noSystemLayers': '本轮 system 组无层纳入',
@@ -190,11 +190,22 @@ export const zh = {
   'contextRuntime.snapshotGroupTitle': '本轮快照 · 易变（content 尾部）',
   'contextRuntime.snapshotGroupHintLead': '每轮重建 · 装配进本轮 ',
   'contextRuntime.snapshotGroupHintTail':
-    '（消息尾部），不进 system prompt；含 query 择取（记忆/认知/智慧）与 Run 易变注入（datetime / 任务）',
+    '（消息尾部），不进 system prompt；含 query 择取（记忆/认知/智慧）、Run 易变注入（datetime / 任务）与消息插槽（knowledge_grounding / session_attachments）',
   'contextRuntime.noSnapshotLayers': '本轮快照组无层纳入',
-  'contextRuntime.snapshotTotalLegend': '合计 {tokens} tok · 预算未随快照下发（不画预算条）',
+  'contextRuntime.snapshotTotalLegend':
+    '易变组合计 {tokens} tok（层 + 插槽）· 预算未随快照下发（不画预算条）',
   'contextRuntime.snapshotGroupEmpty':
     '无快照组条目：本会话快照为空，或该装配早于 E8（旧快照无 placement）。',
+  'contextRuntime.messageSlotsTitle': '消息插槽 · turn_context',
+  'contextRuntime.messageSlotsHint':
+    '非 ContextLayer 承载的消息侧槽位（knowledge_grounding / session_attachments）；不进 system prompt，独立分账',
+  'contextRuntime.slotShort': '插槽',
+  'contextRuntime.slotPlacementLabel': '易变 · 插槽',
+  'contextRuntime.slotKnowledgeGrounding': '知识检索',
+  'contextRuntime.slotSessionAttachments': '会话附件',
+  'contextRuntime.slotRuntimeSnapshot': '运行时快照',
+  'contextRuntime.slotContentTitle': '插槽内容',
+  'contextRuntime.slotNoBody': '本插槽本轮无正文。',
   'contextRuntime.informationTitle': 'Information · 消息窗口（产品第 8 层）',
   'contextRuntime.informationLead1': '产品第 8 层。session 正文与消息历史。由 ',
   'contextRuntime.informationLead2': ' 做选择 / 压缩 / 主动摘要；',
@@ -463,7 +474,7 @@ export const en: Record<keyof typeof zh, string> = {
     'AssembleManifest is the source of truth · grouped by placement (system / this-turn snapshot)',
   'contextRuntime.snapshotShort': 'snapshot',
   'contextRuntime.budgetLedgerHint':
-    'Accounting: the system group counts toward usedTokens (cache-stable prefix); the this-turn snapshot group counts toward usedSnapshotTokens (volatile, no budget cap by default).',
+    'Accounting: the system group counts toward usedTokens (cache-stable prefix); the this-turn volatile group counts toward usedSnapshotTokens (layers) + usedSlotTokens (message slots), no budget cap by default.',
   'contextRuntime.systemGroupTitle': 'System · cache-stable prefix (product L1–L7)',
   'contextRuntime.systemGroupHint':
     'Byte-stable across turns · prefix cache hits → lower latency and cost (constitution E8)',
@@ -473,12 +484,22 @@ export const en: Record<keyof typeof zh, string> = {
   'contextRuntime.snapshotGroupTitle': 'This-turn snapshot · volatile (content tail)',
   'contextRuntime.snapshotGroupHintLead': 'Rebuilt every turn · assembled into this turn’s ',
   'contextRuntime.snapshotGroupHintTail':
-    ' (message tail), never in the system prompt; includes query-based picks (memory/cognition/wisdom) and Run-volatile injections (datetime / tasks)',
+    ' (message tail), never in the system prompt; includes query-based picks (memory/cognition/wisdom), Run-volatile injections (datetime / tasks) and message slots (knowledge_grounding / session_attachments)',
   'contextRuntime.noSnapshotLayers': 'No layers included in the snapshot group this turn',
   'contextRuntime.snapshotTotalLegend':
-    'Total {tokens} tok · budget not delivered with the snapshot (no budget bar)',
+    'Volatile total {tokens} tok (layers + slots) · budget not delivered with the snapshot (no budget bar)',
   'contextRuntime.snapshotGroupEmpty':
     'No snapshot-group entries: this session’s snapshot is empty, or the assembly predates E8 (old snapshots have no placement).',
+  'contextRuntime.messageSlotsTitle': 'Message slots · turn_context',
+  'contextRuntime.messageSlotsHint':
+    'Message-side slots not carried by ContextLayers (knowledge_grounding / session_attachments); never in the system prompt, accounted separately',
+  'contextRuntime.slotShort': 'slots',
+  'contextRuntime.slotPlacementLabel': 'Volatile · slot',
+  'contextRuntime.slotKnowledgeGrounding': 'Knowledge retrieval',
+  'contextRuntime.slotSessionAttachments': 'Session attachments',
+  'contextRuntime.slotRuntimeSnapshot': 'Runtime snapshot',
+  'contextRuntime.slotContentTitle': 'Slot content',
+  'contextRuntime.slotNoBody': 'No body for this slot in this turn.',
   'contextRuntime.informationTitle': 'Information · message window (product layer 8)',
   'contextRuntime.informationLead1':
     'Product layer 8. Session body and message history, processed by ',

@@ -42,7 +42,10 @@ import { applyLiveRunOverlay } from '../conversation/live-overlay.js';
 import type { ConversationItem, SystemConversationItem, ToolConversationItem, UserConversationItem, ViewMode } from '../conversation/types.js';
 import {
   buildContextLayersSnapshot,
+  emptyContextLayersSnapshot,
+  withMessageSlots,
   type ContextLayersSnapshot,
+  type MessageSlotView,
 } from '@octopi-agent/engine/harness/context/layer-snapshot.js';
 import type {
   AssembleManifest,
@@ -2265,6 +2268,22 @@ export class OctopiRuntimeStore extends EventTarget {
         }
         break;
       }
+      case 'context.slots.assembled': {
+        const d = event.data as
+          | { slots?: MessageSlotView[]; assembledAt?: number }
+          | undefined;
+        if (d?.slots) {
+          const base =
+            this.chat.inspector.contextLayers ??
+            emptyContextLayersSnapshot(this.chat.sessionId ?? eventSessionId ?? '');
+          this.chat.inspector = {
+            ...this.chat.inspector,
+            contextLayers: withMessageSlots(base, d.slots),
+          };
+          inspectorChanged = true;
+        }
+        break;
+      }
       case 'run.scope.ready': {
         const d = event.data as
           | {
@@ -2440,6 +2459,15 @@ export class OctopiRuntimeStore extends EventTarget {
         inspector = {
           ...inspector,
           contextLayers: snapshot,
+        };
+      }
+    } else if (event.type === 'context.slots.assembled') {
+      const d = event.data as { slots?: MessageSlotView[] } | undefined;
+      if (d?.slots) {
+        const base = inspector.contextLayers ?? emptyContextLayersSnapshot(sessionId);
+        inspector = {
+          ...inspector,
+          contextLayers: withMessageSlots(base, d.slots),
         };
       }
     } else if (event.type === 'step.end') {

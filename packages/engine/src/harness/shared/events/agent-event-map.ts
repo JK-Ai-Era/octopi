@@ -322,6 +322,19 @@ export interface AgentEventMap {
     fallbackError?: string;
   };
   /**
+   * turn_context 消息侧插槽定形（knowledge_grounding / session_attachments）
+   *
+   * 与 context.layers.assembled 同属上下文面板易变组快照源：Runner 在槽正文
+   * 定形后补发，Gateway/Store 合并进同一 ContextLayersSnapshot.messageSlots。
+   */
+  'context.slots.assembled': {
+    sessionId: string;
+    agentId?: string;
+    assembledAt?: number;
+    slots: import('../../context/layer-snapshot.js').MessageSlotView[];
+    usedSlotTokens?: number;
+  };
+  /**
    * Run 作用域观测快照（摘要；全文经 REST run/scope/messages）
    * Observer 通道：开发/调试；不进入模型输入。
    */
@@ -437,6 +450,7 @@ export const AgentEvents = {
   CONTEXT_COMPACT_END: 'context.compact.end',
   CONTEXT_COMPACT_ERROR: 'context.compact.error',
   CONTEXT_LAYERS_ASSEMBLED: 'context.layers.assembled',
+  CONTEXT_SLOTS_ASSEMBLED: 'context.slots.assembled',
   RUN_SCOPE_READY: 'run.scope.ready',
   RUN_SCOPE_MESSAGES: 'run.scope.messages',
   RUN_SCOPE_LLM: 'run.scope.llm',

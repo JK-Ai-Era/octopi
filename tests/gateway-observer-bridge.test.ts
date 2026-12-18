@@ -139,6 +139,68 @@ describe('gateway 跨进程 Observer 桥', () => {
     expect(snapshot).not.toBeNull();
   });
 
+  it('session_event（context.slots.assembled）→ 合并进 lastContextLayers（REST 保留全文）', async () => {
+    const layersEvent = {
+      type: 'context.layers.assembled',
+      timestamp: Date.now(),
+      agentId: 'assistant',
+      sessionId: 's-slots2',
+      data: {
+        sessionId: 's-slots2',
+        agentId: 'assistant',
+        manifest: {
+          sessionId: 's-slots2',
+          systemBudget: 1000,
+          usedTokens: 120,
+          shares: { persona: 120 },
+          layers: [{ id: 'persona', tokens: 120, sources: [] }],
+        },
+        enabledLayerIds: ['persona'],
+        query: 'test query',
+        assembledAt: Date.now(),
+      },
+    };
+    const slotsEvent = {
+      type: 'context.slots.assembled',
+      timestamp: Date.now(),
+      agentId: 'assistant',
+      sessionId: 's-slots2',
+      data: {
+        sessionId: 's-slots2',
+        agentId: 'assistant',
+        assembledAt: Date.now(),
+        slots: [
+          {
+            tag: 'knowledge_grounding',
+            status: 'included',
+            included: true,
+            tokens: 90,
+            chars: 360,
+            meta: { mode: 'inject', hitCount: 1 },
+            preview: 'preview…',
+            content: 'full grounding text',
+          },
+        ],
+        usedSlotTokens: 90,
+      },
+    };
+    const internals = gateway as unknown as GatewayInternals;
+    await internals.handleRunHostNotify(
+      { type: 'session_event', sessionId: 's-slots2', event: layersEvent },
+      'run-0',
+    );
+    await internals.handleRunHostNotify(
+      { type: 'session_event', sessionId: 's-slots2', event: slotsEvent },
+      'run-0',
+    );
+
+    const snapshot = gateway.getSessionContextLayers('s-slots2');
+    expect(snapshot?.messageSlots).toHaveLength(1);
+    expect(snapshot?.messageSlots?.[0]?.tag).toBe('knowledge_grounding');
+    expect(snapshot?.messageSlots?.[0]?.content).toBe('full grounding text');
+    expect(snapshot?.usedSlotTokens).toBe(90);
+  });
+
   it('session_event（tool.exec.update 等专属事件）喂 hub timeline', async () => {
     const readyEvent = {
       type: 'run.scope.ready',

@@ -30,6 +30,7 @@ const MAP_KEYS = [
   'context.compact.end',
   'context.compact.error',
   'context.layers.assembled',
+  'context.slots.assembled',
   'run.scope.ready',
   'run.scope.messages',
   'run.scope.llm',

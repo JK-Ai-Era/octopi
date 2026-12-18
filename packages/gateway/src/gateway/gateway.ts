@@ -57,7 +57,10 @@ import type { HookContext } from '@octopi-agent/engine/harness/shared/types/hook
 import type { AgentEvent } from '@octopi-agent/core/primitives/event-bus.js';
 import {
   buildContextLayersSnapshot,
+  emptyContextLayersSnapshot,
+  withMessageSlots,
   type ContextLayersSnapshot,
+  type MessageSlotView,
 } from '@octopi-agent/engine/harness/context/layer-snapshot.js';
 import type {
   AssembleManifest,
@@ -1158,6 +1161,9 @@ export class Gateway {
       if (event.type === 'context.layers.assembled' && event.sessionId) {
         this.rememberContextLayers(event.sessionId, event);
       }
+      if (event.type === 'context.slots.assembled' && event.sessionId) {
+        this.rememberContextSlots(event.sessionId, event);
+      }
       // Observer 通道：Runner 在 emit 时直采 Hub（避免与 bus 双计 timeline/lifecycle）
       // Gateway 只保留产品 Context Map；不再二次 ingestEvent
       // Runtime 的统一 run-event 是所有 Trigger（含后台续跑）的唯一 WS 扇出口。
@@ -1182,7 +1188,8 @@ export class Gateway {
       ) {
         // WS 不广播层正文全文（content）；点选层时 UI 经 REST 拉取
         const out =
-          event.type === 'context.layers.assembled'
+          event.type === 'context.layers.assembled' ||
+          event.type === 'context.slots.assembled'
             ? stripLayerContentFromEvent(event)
             : event;
         for (const adapter of this.streamingAdapters) {
@@ -7864,6 +7871,24 @@ export class Gateway {
     );
   }
 
+  /**
+   * turn_context 消息插槽（knowledge_grounding / session_attachments）→ 合并进会话快照。
+   * 层快照尚未到达（乱序）时以空快照承载插槽，避免插槽静默不可见。
+   */
+  private rememberContextSlots(sessionId: string, event: AgentEvent): void {
+    const data = event.data as { slots?: MessageSlotView[] } | undefined;
+    if (!data?.slots) return;
+    if (
+      !this.lastContextLayers.has(sessionId) &&
+      this.lastContextLayers.size >= Gateway.MAX_CONTEXT_LAYERS_SESSIONS
+    ) {
+      const oldest = this.lastContextLayers.keys().next().value;
+      if (oldest !== undefined) this.lastContextLayers.delete(oldest);
+    }
+    const base = this.lastContextLayers.get(sessionId) ?? emptyContextLayersSnapshot(sessionId);
+    this.lastContextLayers.set(sessionId, withMessageSlots(base, data.slots));
+  }
+
   async queryMemory(_options: { q: string; limit: number }): Promise<Record<string, unknown> | null> {
     return null;
   }
@@ -9514,6 +9539,9 @@ export class Gateway {
           // in-process run 需同步补，否则取证面静默缺口）。
           void this.archiveRunEvents(ev.sessionId, [toAssembledArchiveRow(ev)]);
         }
+        if (ev.type === 'context.slots.assembled' && ev.sessionId) {
+          this.rememberContextSlots(ev.sessionId, ev);
+        }
         this.emitEvent(ev);
         for (const adapter of this.streamingAdapters) {
           // 层正文不上 WS（与 runtime.run.event 扇出同契约）：正文经 REST /context/layers 取
@@ -10092,26 +10120,44 @@ export class Gateway {
 }
 
 /**
- * WS 广播前剥离 context.layers.assembled 里的层正文 content
+ * WS 广播前剥离 context.layers.assembled 的层正文 content 与
+ * context.slots.assembled 的插槽正文 content
  *
- * Gateway 缓存/REST 仍保留全文；UI 点选层时经 REST 拉取。
+ * Gateway 缓存/REST 仍保留全文；UI 点选层/插槽时经 REST 拉取。
  * preview 保留在 WS，便于未点选时浏览摘要。
  */
 function stripLayerContentFromEvent(event: AgentEvent): AgentEvent {
   const data = event.data as
-    | { manifest?: AssembleManifest; [k: string]: unknown }
+    | {
+        manifest?: AssembleManifest;
+        slots?: Array<Record<string, unknown>>;
+        [k: string]: unknown;
+      }
     | undefined;
-  if (!data?.manifest?.layers) return event;
-  return {
-    ...event,
-    data: {
-      ...data,
-      manifest: {
-        ...data.manifest,
-        layers: data.manifest.layers.map(({ content: _content, ...rest }) => rest),
+  if (!data) return event;
+  let next = event;
+  if (data.manifest?.layers) {
+    next = {
+      ...next,
+      data: {
+        ...(next.data as Record<string, unknown>),
+        manifest: {
+          ...data.manifest,
+          layers: data.manifest.layers.map(({ content: _content, ...rest }) => rest),
+        },
       },
-    },
-  } as AgentEvent;
+    } as AgentEvent;
+  }
+  if (Array.isArray(data.slots)) {
+    next = {
+      ...next,
+      data: {
+        ...(next.data as Record<string, unknown>),
+        slots: data.slots.map(({ content: _content, ...rest }) => rest),
+      },
+    } as AgentEvent;
+  }
+  return next;
 }
 
 /**

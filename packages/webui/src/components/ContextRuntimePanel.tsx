@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type {
   LayerRuntimeViewDto,
+  MessageSlotViewDto,
 } from '@octopi-agent/gateway/web/sdk/client';
 import type { InspectorState } from '@octopi-agent/gateway/web/runtime/store';
 import type { ViewMode } from '@octopi-agent/gateway/web/conversation/types';
@@ -63,6 +64,22 @@ const PLACEMENT_META: Record<
 };
 
 type LayerRow = LayerRuntimeViewDto & { placement?: 'system' | 'snapshot' };
+
+/** turn_context 消息插槽（非 ContextLayer 槽位）标签与配色 */
+const SLOT_META: Record<string, { labelKey: MessageKey; hue: string }> = {
+  knowledge_grounding: { labelKey: 'contextRuntime.slotKnowledgeGrounding', hue: '#0ea5e9' },
+  session_attachments: { labelKey: 'contextRuntime.slotSessionAttachments', hue: '#f59e0b' },
+  runtime_snapshot: { labelKey: 'contextRuntime.slotRuntimeSnapshot', hue: '#94a3b8' },
+};
+
+function slotDisplayName(tag: string, t: (key: MessageKey) => string): string {
+  const meta = SLOT_META[tag];
+  return meta ? t(meta.labelKey) : tag;
+}
+
+function slotHue(tag: string): string {
+  return SLOT_META[tag]?.hue ?? '#94a3b8';
+}
 
 /**
  * 摘要请求体量：优先显示 **token 估算**（与会话顶栏同一把尺子）。
@@ -151,6 +168,8 @@ export function ContextRuntimePanel({
   const t = useT();
   /** 展开中的层（单开手风琴）：null = 全部收起 */
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  /** 展开中的消息插槽（与层手风琴分开） */
+  const [expandedSlot, setExpandedSlot] = useState<string | null>(null);
   const [showRaw, setShowRaw] = useState(false);
   const [loadingContent, setLoadingContent] = useState(false);
   // M-5（2026-11-07 评审）：elapsed 不能只在 render 期计算——provider 静默期没有任何
@@ -182,11 +201,31 @@ export function ContextRuntimePanel({
     }
   };
 
+  const toggleSlot = async (slot: MessageSlotViewDto) => {
+    if (expandedSlot === slot.tag) {
+      setExpandedSlot(null);
+      return;
+    }
+    setExpandedSlot(slot.tag);
+    if (slot.content || !onRefreshLayers) return;
+    setLoadingContent(true);
+    try {
+      await onRefreshLayers();
+    } finally {
+      setLoadingContent(false);
+    }
+  };
+
   const systemRows = layers.filter((l) => rowPlacement(l) === 'system');
   const snapshotRows = layers.filter((l) => rowPlacement(l) === 'snapshot');
+  const messageSlots = snapshot?.messageSlots ?? [];
   const systemIncluded = systemRows.filter((l) => l.included);
   const snapshotIncluded = snapshotRows.filter((l) => l.included);
   const snapshotUsed = snapshot?.usedSnapshotTokens ?? 0;
+  const slotUsed =
+    snapshot?.usedSlotTokens ?? messageSlots.reduce((sum, slot) => sum + slot.tokens, 0);
+  /** 易变组总计 = 快照层 + 消息插槽 */
+  const volatileTotal = snapshotUsed + slotUsed;
 
   const compact = inspector.compact;
   // P3：进行中要能回答「在等什么、等了多久、发出去多大」——三样都来自后端事件，
@@ -390,6 +429,119 @@ export function ContextRuntimePanel({
     );
   };
 
+  const renderSlotBand = (slot: MessageSlotViewDto) => {
+    const isOpen = expandedSlot === slot.tag;
+    const status = STATUS_META[slot.status] ?? STATUS_META.idle;
+    const placement = PLACEMENT_META.snapshot;
+    const pct =
+      volatileTotal > 0 ? Math.min(100, (slot.tokens / Math.max(volatileTotal, 1)) * 100) : 0;
+    return (
+      <button
+        key={slot.tag}
+        type="button"
+        className={`ctx-band ctx-band-carrier ${isOpen ? 'ctx-band-selected' : ''}`}
+        aria-expanded={isOpen}
+        onClick={() => {
+          void toggleSlot(slot);
+        }}
+      >
+        <div className="ctx-band-stripe" style={{ background: slotHue(slot.tag) }} />
+        <div className="ctx-band-body">
+          <div className="ctx-band-top">
+            <div className="ctx-band-name">
+              {slotDisplayName(slot.tag, t)}
+              <span className="ctx-band-id">{slot.tag}</span>
+            </div>
+            <div className="ctx-band-top-right">
+              <span className={`ctx-badge ${status.cls}`}>{t(status.labelKey)}</span>
+              <span className="ctx-band-caret" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+            </div>
+          </div>
+          <div className="ctx-band-meta">
+            <span className={`ctx-placement ${placement.cls}`}>{t('contextRuntime.slotPlacementLabel')}</span>
+            <span>tokens {formatTokens(slot.tokens)}</span>
+            <span>{slot.chars} chars</span>
+          </div>
+          <div className="ctx-tok-row">
+            <div className="ctx-tok-track">
+              <div
+                className="ctx-tok-fill"
+                style={{ width: `${Math.max(pct, 0.4)}%`, background: slotHue(slot.tag) }}
+              />
+            </div>
+            <div className="ctx-tok-label">pool</div>
+          </div>
+        </div>
+      </button>
+    );
+  };
+
+  const renderSlotDetail = (slot: MessageSlotViewDto) => {
+    const metaEntries = Object.entries(slot.meta ?? {}).filter(
+      ([, v]) => v !== undefined && v !== null,
+    );
+    return (
+      <div className="ctx-detail ctx-detail-inline">
+        <div className="ctx-kv">
+          <span className="k">tag</span>
+          <span className="v">{slot.tag}</span>
+          <span className="k">placement</span>
+          <span className={`v ${PLACEMENT_META.snapshot.cls}`}>
+            {t('contextRuntime.slotPlacementLabel')}
+          </span>
+          <span className="k">tokens</span>
+          <span className="v">{formatTokens(slot.tokens)}</span>
+          <span className="k">chars</span>
+          <span className="v">{slot.chars}</span>
+          {metaEntries.map(([k, v]) => (
+            <Fragment key={k}>
+              <span className="k">{k}</span>
+              <span className="v">{Array.isArray(v) ? v.join(', ') : String(v)}</span>
+            </Fragment>
+          ))}
+        </div>
+        <div className="ctx-section-title" style={{ marginTop: 10 }}>
+          {t('contextRuntime.slotContentTitle')}
+        </div>
+        {loadingContent ? (
+          <div className="small muted" style={{ marginTop: 6 }}>
+            {t('contextRuntime.loadingLayerContent')}
+          </div>
+        ) : slot.content ? (
+          <div className="ctx-layer-content">
+            <div className="ctx-layer-content-meta">
+              <span className="mono">
+                {slot.content.length} chars · {formatTokens(slot.tokens)} tokens
+              </span>
+            </div>
+            <pre className="ctx-layer-content-body">{slot.content}</pre>
+          </div>
+        ) : slot.preview ? (
+          <div className="ctx-layer-content">
+            <div className="ctx-layer-content-meta">
+              <span className="mono muted">{t('contextRuntime.previewNoFullText')}</span>
+            </div>
+            <pre className="ctx-layer-content-body">{slot.preview}</pre>
+          </div>
+        ) : (
+          <div className="small muted" style={{ marginTop: 6 }}>
+            {t('contextRuntime.slotNoBody')}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderSlotItem = (slot: MessageSlotViewDto) => {
+    const isOpen = expandedSlot === slot.tag;
+    return (
+      <div key={slot.tag} className={`ctx-stack-item ${isOpen ? 'is-open' : ''}`}>
+        {renderSlotBand(slot)}
+        {isOpen && renderSlotDetail(slot)}
+      </div>
+    );
+  };
+
   return (
     <div className="ctx-runtime">
       <section className="panel sidebar-section">
@@ -490,6 +642,12 @@ export function ContextRuntimePanel({
             </div>
           </div>
           <div className="ctx-metric">
+            <div className="k">used · {t('contextRuntime.slotShort')}</div>
+            <div className="v">
+              {snapshot?.usedSlotTokens != null ? formatTokens(snapshot.usedSlotTokens) : '—'}
+            </div>
+          </div>
+          <div className="ctx-metric">
             <div className="k">included</div>
             <div className="v">
               {snapshot
@@ -564,13 +722,13 @@ export function ContextRuntimePanel({
             <span className="mono">&lt;turn_context&gt;</span>
             {t('contextRuntime.snapshotGroupHintTail')}
           </div>
-          {snapshotRows.length > 0 ? (
+          {snapshotRows.length > 0 || messageSlots.length > 0 ? (
             <>
               <div className="ctx-budget">
                 <div className="ctx-budget-bar ctx-budget-bar-snapshot">
                   {snapshotIncluded.filter((l) => l.tokens > 0).map((l) => {
                     const meta = LAYER_META[l.id];
-                    const denom = Math.max(snapshotUsed, 1);
+                    const denom = Math.max(volatileTotal, 1);
                     const pct = (l.tokens / denom) * 100;
                     return (
                       <div
@@ -578,6 +736,18 @@ export function ContextRuntimePanel({
                         className="ctx-budget-seg"
                         title={`${layerDisplayName(l, meta.labelKey)}${rowRoleLabel(l) ? ` · ${rowRoleLabel(l)}` : ''} ${l.tokens}`}
                         style={{ width: `${Math.max(pct, 0.4)}%`, background: meta.hue }}
+                      />
+                    );
+                  })}
+                  {messageSlots.filter((s) => s.tokens > 0).map((s) => {
+                    const denom = Math.max(volatileTotal, 1);
+                    const pct = (s.tokens / denom) * 100;
+                    return (
+                      <div
+                        key={`slot-${s.tag}`}
+                        className="ctx-budget-seg"
+                        title={`${slotDisplayName(s.tag, t)} ${s.tokens}`}
+                        style={{ width: `${Math.max(pct, 0.4)}%`, background: slotHue(s.tag) }}
                       />
                     );
                   })}
@@ -590,15 +760,32 @@ export function ContextRuntimePanel({
                       {rowRoleLabel(l) ? ` · ${rowRoleLabel(l)}` : ''} {formatTokens(l.tokens)}
                     </span>
                   ))}
-                  {!snapshotIncluded.length && (
+                  {messageSlots.filter((s) => s.tokens > 0).map((s) => (
+                    <span key={`slot-${s.tag}`}>
+                      <i className="ctx-dot" style={{ background: slotHue(s.tag) }} />
+                      {slotDisplayName(s.tag, t)} {formatTokens(s.tokens)}
+                    </span>
+                  ))}
+                  {!snapshotIncluded.length && !messageSlots.length && (
                     <span className="muted">{t('contextRuntime.noSnapshotLayers')}</span>
                   )}
                   <span className="muted">
-                    {t('contextRuntime.snapshotTotalLegend', { tokens: formatTokens(snapshotUsed) })}
+                    {t('contextRuntime.snapshotTotalLegend', { tokens: formatTokens(volatileTotal) })}
                   </span>
                 </div>
               </div>
-              <div className="ctx-stack">{snapshotRows.map(renderLayerItem)}</div>
+              {snapshotRows.length > 0 && (
+                <div className="ctx-stack">{snapshotRows.map(renderLayerItem)}</div>
+              )}
+              {messageSlots.length > 0 && (
+                <div style={{ marginTop: 10 }}>
+                  <div className="ctx-section-title">{t('contextRuntime.messageSlotsTitle')}</div>
+                  <div className="small muted" style={{ marginBottom: 6 }}>
+                    {t('contextRuntime.messageSlotsHint')}
+                  </div>
+                  <div className="ctx-stack">{messageSlots.map(renderSlotItem)}</div>
+                </div>
+              )}
             </>
           ) : (
             <div className="ctx-empty">

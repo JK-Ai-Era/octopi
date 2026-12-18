@@ -91,7 +91,8 @@ Design invariants:
 **Budget derivation (per turn, `createDefaultSystemPromptAssembler`):**
 
 - **systemBudget**: `context.contextAssembler.systemBudgetTokens` (absolute, wins) → else `systemBudgetRatio` (default `0.22`, schema range 0.05–0.5) × `contextWindow` with a floor of 2000. Window unknown and no absolute budget → `skippedBudget: true`: layers still assemble but are **not** token-trimmed (an unknown window never justifies dropping the system prompt).
-- **Snapshot group (E8)**: `placement: 'snapshot'` layers are assembled as a **second group** with their own budget `context.contextAssembler.snapshotBudgetTokens` (default: unlimited), returned as `runtimeSnapshot` and delivered in the per-turn `<turn_context>`; the manifest records `usedSnapshotTokens` and per-entry `placement`.
+- **Snapshot group (E8)**: `placement: 'snapshot'` layers are assembled as a **second group** with their own budget `context.contextAssembler.snapshotBudgetTokens` (default: unlimited), returned as `runtimeSnapshot` and delivered in the per-turn `<turn_context>`; the manifest records `usedSnapshotTokens` and per-entry `placement`. `pluginRuntimeSnapshot` (plugin `before_prompt_build` contributions) is passed into the assembler and folded into the snapshot `RuntimeLayer` body, so it is counted in that layer and `usedSnapshotTokens` rather than appended outside the layer.
+- **Message slots (turn_context carriers that are not ContextLayers)**: Runnable grounding text (`knowledge_grounding`) and session attachment text (`session_attachments`) are delivered as slots of the turn envelope, not as layers. After all slot bodies are finalized, Runner emits `context.slots.assembled` with `MessageSlotView[]`; Gateway/Store merge it into `ContextLayersSnapshot.messageSlots` / `usedSlotTokens` (separate accounting from `usedSnapshotTokens`). Grounding meta carries `mode / query / hitCount / coverage / sources`.
 
 **Budget semantics (system group, `DefaultContextAssembler`):**
 
@@ -117,7 +118,7 @@ Design invariants:
 
 - Manifest knobs (`context.contextAssembler.*`): `includeLayerPreview` (default on — truncated body) with `layerPreviewChars` (default 400), and `includeLayerContent` (default on — full body in `manifest.layers[].content` for the Web context inspector; **never model input**)
 - Per-entry `budgetTokens` is written only for layers with a configured `layerShares` hard cap (absent = no per-layer quota); `manifest.shares` likewise records only explicitly configured shares
-- **WS broadcast of `context.layers.assembled` strips `content`** (preview is kept); when the UI selects a layer it fetches the full text via `GET /sessions/:id/context/layers`
+- **WS broadcast of `context.layers.assembled` and `context.slots.assembled` strips `content`** (preview is kept); when the UI selects a layer or slot it fetches the full text via `GET /sessions/:id/context/layers`
 - `manifest.query` / `manifest.querySource` (OP-RECALL-3 R1 assembly log): the layer query actually used (≤600-char excerpt, single source for the attribution window) plus its provenance (`trigger` / `messages` / `fallback` / `topicHints` / `thin` / `empty`)
 - **Assembly records are archived** into `<sid>.events.jsonl` (flattened payload, same shape as the run timeline) with layer `content` **and `preview` stripped** — layer excerpts are never persisted to disk or session archive bundles (privacy decision, 2026-12-07)
 - Gateway `lastContextLayers` FIFO cap is 256 sessions
@@ -131,7 +132,7 @@ Design invariants:
 | `PersonaLayer` | Wraps the already-loaded persona text | File watching (still on PersonaSource) |
 | `SkillLayer` | Wraps `formatForPrompt()` | Task-matched full-text loading |
 | `RuntimeLayer` | Wraps per-turn dynamic injection (dual instance: anchors `'system'` / volatile `'snapshot'`) | — |
-| `PluginRuntimeSnapshotLayer` | Plugin Collect contributions as a budgeted Runtime snapshot (`<plugin-contribution>`, XML-escaped so a plugin cannot forge sibling tags) | systemPrompt override — contributions never patch the system prompt |
+| `PluginRuntimeSnapshotLayer` | Plugin Collect contributions as a budgeted Runtime snapshot (`<plugin-contribution>`, XML-escaped so a plugin cannot forge sibling tags); Runner passes the rendered text into the assembler, where it is folded into the snapshot `RuntimeLayer` (accounted in manifest / `usedSnapshotTokens`) | systemPrompt override — contributions never patch the system prompt |
 | `KnowledgeLayer` | `KnowledgeCatalogProvider` → Tier 0 catalog formatting | Content retrieval / embedding (Knowledge service) |
 | `MemoryLayer` | `retrieve({text, limit, minSimilarity})` + confidence inject filter (shadow/deleted excluded) | Tuning decay policy (curve in `memory/decay-policy.ts`, executed by govern) |
 | `CognitionLayer` | `spreadingActivate` + dual-mode recall rendered as concept cards (`name（kind）：description`) and strong relation lines (`A —[rel]→ B (gloss)`); term-triggered definition cards + 1–2 hop blast-radius neighborhood; weak edges contribute membership only (no "related: …" fold line); gloss/name single-lined; line-atomic packing truncation (whole lines only, connected-subgraph groups dropped by activation, in-band "已省略 N 个概念 / M 条关系" note); semantic seeds opt-in (`semanticSeedCount`, default 0 = off, awaiting OP-9R) | Co-occurrence promotion, fake-causal writes (cognition-gates) |
