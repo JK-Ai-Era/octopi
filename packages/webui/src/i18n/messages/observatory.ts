@@ -183,7 +183,7 @@ export const zh = {
   'contextRuntime.snapshotShort': '快照',
   'contextRuntime.budgetLedgerHint':
     '分账：system 组计入 usedTokens（缓存稳定前缀）；本轮易变组计入 usedSnapshotTokens（层）+ usedSlotTokens（消息插槽），缺省无预算上限。',
-  'contextRuntime.systemGroupTitle': 'System · 缓存稳定前缀（产品 L1–L7）',
+  'contextRuntime.systemGroupTitle': 'System · 缓存稳定前缀',
   'contextRuntime.systemGroupHint': '跨轮逐字节稳定 · 前缀缓存命中 → 延迟与成本双赢（宪法 E8）',
   'contextRuntime.noSystemLayers': '本轮 system 组无层纳入',
   'contextRuntime.systemGroupEmpty': '装配完成后，这里按 order 显示 system 组契约层（缓存稳定前缀）。',
@@ -477,7 +477,7 @@ export const en: Record<keyof typeof zh, string> = {
   'contextRuntime.snapshotShort': 'snapshot',
   'contextRuntime.budgetLedgerHint':
     'Accounting: the system group counts toward usedTokens (cache-stable prefix); the this-turn volatile group counts toward usedSnapshotTokens (layers) + usedSlotTokens (message slots), no budget cap by default.',
-  'contextRuntime.systemGroupTitle': 'System · cache-stable prefix (product L1–L7)',
+  'contextRuntime.systemGroupTitle': 'System · cache-stable prefix',
   'contextRuntime.systemGroupHint':
     'Byte-stable across turns · prefix cache hits → lower latency and cost (constitution E8)',
   'contextRuntime.noSystemLayers': 'No layers included in the system group this turn',

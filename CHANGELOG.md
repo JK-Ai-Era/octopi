@@ -6,6 +6,13 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.5 (2026-12-18)
+
+### fix(webui): drop the "(product L1–L7)" suffix from the System group title
+
+- The Context panel's System group heading now reads "System · 缓存稳定前缀" / "System ·
+  cache-stable prefix" without the "(product L1–L7)" annotation.
+
 ## v0.157.4 (2026-12-18)
 
 ### fix(webui): always render the message-slots sub-block with an explicit empty state
