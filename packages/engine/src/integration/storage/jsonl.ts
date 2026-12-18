@@ -16,6 +16,7 @@ import { access, mkdir, readFile, writeFile, unlink, rename, appendFile, stat } 
 import { join } from 'node:path';
 import type { SessionStore, SessionListFilter } from '@octopi-agent/core/interfaces/session-store.js';
 import { atomicTmpPath, atomicWriteFile } from './atomic-tmp.js';
+import { withFileLock } from './file-lock.js';
 import type { SessionData } from '@octopi-agent/engine/harness/session/types.js';
 import { DEFAULT_TENANT_ID } from '@octopi-agent/core/types.js';
 import type { SessionMeta } from '@octopi-agent/core/types.js';
@@ -85,8 +86,9 @@ function slimSteps(steps: unknown): SessionData['steps'] {
  * 即损坏整份元索引（评审 del-3c3fcfeb MAJ-1/2）。锁序恒为 session 锁 → meta 锁；
  * meta 锁内不取任何 session 锁，无死锁环。回归锚 tests/session-store-write-race.test.ts。
  *
- * 已知边界（勿当已闭）：**跨进程**窗口仍在——gateway 与 run-serve 子进程同写一份
- * sessions.json，本锁不跨进程；收口走 P2-1 session-serve 或 flock，登记
+ * 已知边界（勿当已闭）：跨进程互斥由 file-lock.ts 的 O_EXCL 锁文件保证（2026-12-19
+ * 起，本函数体内双层互斥），**单机**成立域与 atomic-tmp 同前提；多机共享同一
+ * OCTOPI_HOME（P2 拓扑）时随 P2-1 session-serve 换真锁服务，登记
  * arch/multi-tenancy.md §9.1-14。
  *
  * @param metaPath - 元索引文件路径（锁键）
@@ -97,7 +99,12 @@ const metaWriteQueues = new Map<string, Promise<void>>();
 
 function withMetaLock<T>(metaPath: string, fn: () => Promise<T>): Promise<T> {
   const prev = metaWriteQueues.get(metaPath) ?? Promise.resolve();
-  const run = prev.then(fn, fn);
+  // 双层互斥：进程内队列（同进程多实例快路径，不空转锁文件）+
+  // 跨进程文件锁（gateway 与 run-serve 子进程 RMW 窗口，§9.1-14）
+  const run = prev.then(
+    () => withFileLock(`${metaPath}.lock`, fn),
+    () => withFileLock(`${metaPath}.lock`, fn),
+  );
   metaWriteQueues.set(
     metaPath,
     run.then(
@@ -700,6 +707,9 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
    */
   async restoreMeta(meta: SessionMeta): Promise<void> {
     const metaPath = this.metaFile();
+    // 锁文件与元索引同目录：目录必须先在（否则全新空目录上 open 锁文件 ENOENT，
+    // 评审 A-2——旧路径由 writeMetaIndex 内 mkdir 兜底，锁先于写先行后不再可达）
+    await mkdir(this.sessionsDir, { recursive: true });
     await withMetaLock(metaPath, async () => {
       const allMeta = await this.readMetaIndex();
       allMeta[meta.id] = meta;

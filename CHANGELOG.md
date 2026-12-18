@@ -6,6 +6,46 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.16 (2026-12-19)
+
+### fix(session): close the cross-process RMW window on the sessions.json meta index (design-record gap §9.1-14)
+
+- **Problem**: `withMetaLock`'s meta-index read-modify-write queue serialized writers only
+  *within* one process. gateway and run-serve child processes both write `sessions.json`
+  (the per-session meta index): concurrent RMW read-old-write-old silently dropped entries
+  (ms-scale window; session data files were never lost — only the index). The T5 drill
+  recorded this on 2026-11-14 and parked it as §9.1-14.
+- **Fix**: `integration/storage/file-lock.ts` — a cross-process advisory lock built on
+  `open(lockPath, 'wx')` (O_CREAT|O_EXCL) with stale-lock reclaim (mtime beyond 10s **and**
+  the recorded holder pid is dead) and fail-loud acquire timeout. `withMetaLock` now runs
+  every meta RMW inside `withFileLock` — in-process queue (fast path) + OS-level
+  cross-process exclusion as one choke point for all four meta RMW sites. Release
+  verifies lock ownership (pid match) before unlink.
+- **Declared premise**: single machine (pid liveness is only meaningful locally — same
+  premise as `atomic-tmp`). Multi-machine shared OCTOPI_HOME remains P2-1 session-serve's
+  single-writer territory. Residual risk (documented): pid reuse can briefly wedge a
+  stale lock; the acquire timeout fails loud with a clear message instead of writing
+  unlocked.
+- **Independent review** (Tester, del-a61cbe92: 1 BLOCKER / 2 MAJOR / 5 MINOR — all verified
+  and dispositioned): BLOCKER A-1 — the first draft's stale reclaim (`stat → read → unlink`)
+  had an unlink ABA race: two reclaimers could both pass the staleness check and the second
+  one would delete the first reclaimer's *fresh* lock, re-opening the exact RMW window this
+  change closes. Fixed by serializing reclaimers under an O_EXCL `${lock}.reclaim` guard with
+  a re-check inside (the unlink is now bound to the staleness verdict), plus link-based
+  acquisition (lock content appears atomically — no half-written lock state). MAJOR A-2:
+  `restoreMeta` on an empty sessions dir now mkdirs before locking. MINOR A-3/A-4/A-5
+  (orphan-free acquire on write failure, non-ENOENT release errors surface as warn, no
+  half-lock window) fixed by the same redesign; A-6 (child processes load `dist`, not the
+  vitest src alias) guarded by a dist-freshness assertion; A-7 gaps covered by three new
+  anchors (double-reclaimer race, alive-holder no-steal on aged mtime, handover-safe release).
+  Two residual windows are documented in the module header (pid reuse; guard-reclaim
+  triple-interleave) — both fail loud rather than corrupt.
+- **Tests**: `tests/session-store-cross-process-lock.test.ts` (9) — real child-process
+  collision (3 processes × 8 saves, no entry lost, no lock residue) plus the four lock
+  semantics and the reclaim-race anchor. Negative-control evidence: with the lock temporarily
+  removed the collision anchor reproduces the loss (`run-a-5..7` entries gone), proving
+  the race condition in the anchor is real.
+
 ## v0.157.15 (2026-12-19)
 
 ### fix(knowledge): stamp source ownership at register; fold the patch-UPDATE side channels into upsertRow
