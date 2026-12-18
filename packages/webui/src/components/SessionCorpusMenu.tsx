@@ -2,7 +2,7 @@
  * 会话 composer「语料」快挂 — 本会话 overlay 默认；跨会话显式升级
  * 规格：arch/knowledge-admin-ui.md §2.3
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { OctopiClient, type KnowledgeSessionVisibilityItemDto } from '@octopi-agent/gateway/web/sdk/client';
 import { resolveDefaultBase } from '../gateway-base';
 import { getConsoleKey, getRegistryToken } from '../console-key';
@@ -32,26 +32,38 @@ export function SessionCorpusMenu({
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [overrides, setOverrides] = useState<KnowledgeSessionVisibilityItemDto[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const refreshSeq = useRef(0);
   const t = useT();
 
   const refresh = useCallback(async () => {
     if (!sessionId) return;
+    const seq = ++refreshSeq.current;
     try {
       setError(null);
       const [projs, vis] = await Promise.all([
         client.listKnowledgeProjects(agentId),
         client.getKnowledgeSessionVisibility(agentId, sessionId),
       ]);
+      if (seq !== refreshSeq.current) return;
       setProjects(projs);
       setOverrides(vis);
     } catch (err) {
+      if (seq !== refreshSeq.current) return;
       setError(err instanceof Error ? err.message : String(err));
     }
   }, [agentId, client, sessionId]);
 
+  // 挂载与会话切换即加载，chip 不依赖打开弹层才拉数据
   useEffect(() => {
-    if (open) void refresh();
-  }, [open, refresh]);
+    setProjects([]);
+    setOverrides([]);
+    void refresh();
+  }, [refresh]);
+
+  const toggleOpen = () => {
+    if (!open) void refresh();
+    setOpen(!open);
+  };
 
   if (!sessionId) return null;
 
@@ -167,7 +179,7 @@ export function SessionCorpusMenu({
       <button
         type="button"
         className={open ? 'btn-tab btn-tab-active corpus-chip' : 'btn-tab corpus-chip'}
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggleOpen}
         title={t('sessionCorpusMenu.chipTitle')}
       >
         {chipLabel}

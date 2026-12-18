@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.9 (2026-12-18)
+
+### fix(webui): load session corpus chip on mount instead of waiting for popover click
+
+- **Why**: `SessionCorpusMenu` refreshed only when the popover opened (`if (open) void refresh()`), so opening or refreshing the page left the composer「语料」chip showing `0` until the user clicked it.
+- **Change**: the chip now loads on mount and whenever the session is established/switched, while opening the popover still refreshes to pick up external changes. A request sequence guard prevents stale responses from overwriting a newer session's state.
+- **Test**: new `SessionCorpusMenu.test.tsx` covers mount load and delayed `sessionId` establishment.
+
 ## v0.157.8 (2026-12-18)
 
 ### feat(attachments): session attachment limit recalibration — 32 files / 100MB per file / 500MB total, plus near-cap usage hint
