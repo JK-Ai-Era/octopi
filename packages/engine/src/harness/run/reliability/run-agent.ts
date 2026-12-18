@@ -18,6 +18,8 @@
 
 import type { Message, ToolCall } from '@octopi-agent/core/types.js';
 import { getTextContent } from '@octopi-agent/core/types.js';
+import type { InterceptedToolCall } from '@octopi-agent/core/interfaces/model-provider.js';
+import { formatUnknownToolError, suggestToolNames } from '@octopi-agent/core/loop/index.js';
 import type {
   AgentContext,
   AgentLoopConfig,
@@ -76,6 +78,17 @@ export interface ReliabilityConfig {
     maxAttempts: number;
     steerInstruction: string;
   };
+  /**
+   * stream-guard 拦截续跑（2026-12 网关抽取器事故兜底的自愈缝）：被拦伪块
+   * 不派发、不回灌正文，纠错提示经 followUp/上下文回传让模型自愈续跑；
+   * maxAttempts 为零调用轮的连续限次，耗尽后显式停止（绝不静默 completed）。
+   * maxAttempts<=0 = 不接管（think executor 等特殊用途子 run：不提示、不停机、
+   * 自然收尾，与 emptyResponseRetry: 0 同语义）。
+   */
+  interceptionRetry: {
+    maxAttempts: number;
+    steerInstruction: string;
+  };
   /** No-op 检测阈值 */
   noopThreshold: number;
   /** 工具循环检测 */
@@ -124,6 +137,13 @@ export const DEFAULT_RELIABILITY_CONFIG: ReliabilityConfig = {
   emptyResponseRetry: {
     maxAttempts: 2,
     steerInstruction: 'You have not provided a response. Please summarize your findings and respond to the user.',
+  },
+  interceptionRetry: {
+    maxAttempts: 2,
+    steerInstruction:
+      'A tool-call-shaped artifact in the model transport was intercepted and NOT executed. ' +
+      'If you intended a tool call: re-issue it now with a registered tool name and valid JSON arguments. ' +
+      'If it was quoted example text in your answer: continue your task from where you left off.',
   },
   noopThreshold: 3,
   loopDetection: {
@@ -180,6 +200,10 @@ interface ReliabilityState {
   planningOnlyAttempts: number;
   emptyResponseAttempts: number;
   emptyResponseSteerInjected: boolean;
+  /** stream-guard 拦截续跑：连续「零调用拦截轮」计数（限次耗尽显式停止） */
+  interceptionAttempts: number;
+  /** stream-guard 拦截续跑：混合轮（真调用+拦截）纠错提示已注入次数（上限 = maxAttempts） */
+  interceptionMixedSteers: number;
   consecutiveNoops: number;
   toolCallHistory: ToolCallRecord[];
   loopCriticalTriggered: boolean;
@@ -413,11 +437,63 @@ function clipSecurityDescription(description: string): string {
   return `${description.slice(0, SECURITY_DESC_MAX_CHARS)}…（已截断，完整原文见 security_blocked 审计事件）`;
 }
 
+/**
+ * 从 assistant 消息 metadata 取 stream-guard 拦截留痕（loop 透传，结构化）。
+ *
+ * @param message - 本轮 assistant 消息
+ * @returns 拦截记录列表（无拦截时为空数组）
+ */
+function readStreamGuardInterceptions(message: Message): readonly InterceptedToolCall[] {
+  const meta = message.metadata as { streamGuard?: { intercepted?: InterceptedToolCall[] } } | undefined;
+  return meta?.streamGuard?.intercepted ?? [];
+}
+
+/**
+ * 组装拦截纠错提示（自愈续跑的核心信息）：发生了什么、未执行、下一步做什么。
+ * 原始碎片只截断回显并显式标注不可信——工具调用形状文本进上下文会被模型模仿
+ * （实测 `edit` 错名出现 33 次并被逐轮模仿），必须显式圈出「不是你说过的话」；
+ * 错名给共享措辞的近似建议（formatUnknownToolError——与工具层 not-found 同一份文案）。
+ *
+ * @param interceptions - 本轮拦截记录
+ * @param instruction - 配置的纠错指令（双分支：重发调用 or 继续任务）
+ * @param registeredNames - 当前注册工具名（近似建议候选）
+ * @returns 回传给模型的纠错提示正文
+ */
+function composeInterceptionSteer(
+  interceptions: readonly InterceptedToolCall[],
+  instruction: string,
+  registeredNames: readonly string[],
+): string {
+  const FRAGMENT_ECHO_LIMIT = 200;
+  const MAX_ARTIFACTS = 5;
+  const echo = (text: string): string =>
+    text.length > FRAGMENT_ECHO_LIMIT ? `${text.slice(0, FRAGMENT_ECHO_LIMIT)}…[truncated]` : text;
+  const shown = interceptions.slice(0, MAX_ARTIFACTS);
+  const overflow = interceptions.length - shown.length;
+  const details = shown.map((it) => {
+    // name 同样截断回显（oversized-name 本身就是拦截判据，全文回显会撑爆上下文）；
+    // 近似建议只对协议长度内的名字计算（超长名的编辑距离既无意义又昂贵）
+    const nameEcho = echo(it.name);
+    const suggestions = it.name.length <= 64 ? suggestToolNames(it.name, registeredNames) : [];
+    return [
+      `- intercepted artifact: name=${JSON.stringify(nameEcho)}, reasons=${it.reasons.join(',')}`,
+      suggestions.length > 0 ? `  ${formatUnknownToolError(nameEcho, suggestions)}` : '',
+      `  raw fragment (untrusted, do NOT repeat as your own words): ${nameEcho} ${echo(it.argumentsJson)}`,
+    ].filter(Boolean).join('\n');
+  });
+  if (overflow > 0) {
+    details.push(`- …and ${overflow} more intercepted artifact(s) (recorded in message metadata)`);
+  }
+  return `${instruction}\n${details.join('\n')}`;
+}
+
 function createInitialState(checkpointInterval = 15): ReliabilityState {
   return {
     planningOnlyAttempts: 0,
     emptyResponseAttempts: 0,
     emptyResponseSteerInjected: false,
+    interceptionAttempts: 0,
+    interceptionMixedSteers: 0,
     consecutiveNoops: 0,
     toolCallHistory: [],
     loopCriticalTriggered: false,
@@ -1149,8 +1225,15 @@ export async function* runAgentWithReliability(
         state.planningOnlyAttempts = 0;
       }
 
+      // stream-guard 拦截留痕（本轮响应）：空响应检测拿它做闸——拦截续跑实际接管
+      // 的轮次（maxAttempts>0 的零调用拦截轮）走针对性纠错提示，不走空响应通用
+      // 提示；未接管（maxAttempts<=0）的拦截轮落回空响应重试的既有语义
+      const interceptions = readStreamGuardInterceptions(ctx.message);
+      const interceptionActive = relConfig.interceptionRetry.maxAttempts > 0;
+      const interceptionSteers = interceptionActive && interceptions.length > 0 && !hasToolCalls;
+
       // 2. 空响应检测
-      if (!hasToolCalls && (!hasContent || contentText.trim().length === 0)) {
+      if (!interceptionSteers && !hasToolCalls && (!hasContent || contentText.trim().length === 0)) {
         if (state.emptyResponseAttempts < relConfig.emptyResponseRetry.maxAttempts) {
           state.emptyResponseAttempts++;
           if (!state.emptyResponseSteerInjected) {
@@ -1166,6 +1249,52 @@ export async function* runAgentWithReliability(
       } else {
         state.emptyResponseAttempts = 0;
         state.emptyResponseSteerInjected = false;
+      }
+
+      // 2b. stream-guard 拦截续跑（自愈缝）：本轮响应含拦截留痕（伪块被拦、未派发、
+      // 未回灌正文——碎片不是模型原文）。纠错提示让模型自愈：重发正确调用或继续任务。
+      if (hasToolCalls || interceptions.length === 0) {
+        // run 在产出（真工具结果）或本轮干净：打断「连续被污染」计数
+        state.interceptionAttempts = 0;
+      }
+      if (interceptions.length > 0 && interceptionActive) {
+        const registeredNames = (ctx.context.tools ?? []).map((t) => t.name);
+        const steer: Message = {
+          role: 'user',
+          content: `[System: ${composeInterceptionSteer(interceptions, relConfig.interceptionRetry.steerInstruction, registeredNames)}]`,
+          timestamp: Date.now(),
+          metadata: { source: 'engineHint' },
+        };
+        if (hasToolCalls) {
+          // 混合轮（真调用 + 拦截）：提示随下一轮上下文带回，只提示不停机。
+          // 提示注入有上限（复用 maxAttempts）：持续污染的长 run 不无限堆积提示；
+          // 超限后拦截记录仍进消息 metadata + provider 告警，只是不再重复多嘴
+          if (state.interceptionMixedSteers < relConfig.interceptionRetry.maxAttempts) {
+            state.interceptionMixedSteers++;
+            ctx.context.messages.push(steer);
+          }
+        } else if (state.interceptionAttempts < relConfig.interceptionRetry.maxAttempts) {
+          // 零调用轮：必须走 followUp 续命缝，否则 loop 按「模型说完了」静默收尾
+          state.interceptionAttempts++;
+          pendingFollowUps.push(steer);
+        } else {
+          // 限次耗尽仍持续被污染：显式停止（可见），绝不静默 completed
+          (state as any)._interceptionLoopStop = true;
+          state.forceCheckpoint = true;
+          // 停止必须可见：只置标志不发声时，用户看到的就是「跑着跑着没了」
+          state.runGuardStop = {
+            reason: `连续 ${state.interceptionAttempts + 1} 次响应含 stream-guard 拦截产物（网关流污染未自愈）`,
+            userMessage: '模型输出持续被工具调用抽取器污染（伪 tool_call 反复被拦截、纠错续跑失败），本轮已停止。请检查模型 Provider/网关链路后重试。',
+          };
+          state.collector.noteExternalSignal({
+            source: 'stream_guard',
+            level: 'critical',
+            detail: `连续 ${state.interceptionAttempts + 1} 次拦截`,
+            timestamp: Date.now(),
+          });
+        }
+        // maxAttempts <= 0：特殊用途子 run（think executor）显式不接管拦截续跑
+        // （与 emptyResponseRetry: 0 同语义）：不提示、不停机，自然收尾
       }
 
       // 3. No-op 检测
@@ -1369,6 +1498,10 @@ export async function* runAgentWithReliability(
       }
       // 4. No-op 循环超限 → 停止
       if ((state as any)._noopLoopStop) {
+        return true;
+      }
+      // 4b. stream-guard 拦截续跑限次耗尽 → 停止
+      if ((state as any)._interceptionLoopStop) {
         return true;
       }
       // 5. 用户的停止条件

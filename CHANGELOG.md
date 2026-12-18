@@ -6,6 +6,44 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.6 (2026-12-18)
+
+### fix(providers): stream-guard dispatch/intercept triage — no more content forgery; clean wrong-name calls self-heal via tool-layer correction, intercepted pseudo blocks via structured records + bounded retry
+
+- **Root cause** (user-reported regression): since v0.138.10 the stream-guard treated every
+  tool call whose name was missing from the request's registered tool list as a gateway-extractor
+  pseudo block and restored `name {args}` lossy text into assistant `content`/`reasoning`. A
+  model misnaming a tool (`read`≠`file_read`) was therefore forged into the transcript as text,
+  the turn ended with zero tool calls, and the loop closed the run as `completed` — the task
+  died silently. Tool-call-shaped text in the transcript is also imitated by the model
+  (measured: `edit` misfires ×33, see `core/loop/tool-name-suggestion.ts`).
+- **New semantics** (`stream-guard` dispatch/intercept triage, documented give-ups):
+  - Fragment-shaped artifacts (malformed/oversized/missing-id names, or any tool call on a
+    no-tools request) are **intercepted**: never dispatched and never written into content or
+    reasoning (M6 provenance restore removed as well) — recorded as `InterceptedToolCall`
+    (reasons + raw fragment) flowing `done.intercepted → LLMResponse.intercepted → assistant
+    message metadata.streamGuard`.
+  - Shape-clean calls with wrong names or bad argument JSON are **dispatched** to the existing
+    tool-layer correction channels (`Tool "x" not found. Did you mean "file_read"?` /
+    arguments parse errors), restoring the pre-v0.138.10 self-heal loop.
+  - A shape-clean torn fragment whose name happens to be registered will really execute —
+    the guard is not a security boundary (tool-policy allow-list + HITL gates are); declared
+    in the module header alongside the dispatch give-up.
+- **Self-heal continuation** (`reliability.interceptionRetry`, default maxAttempts 2): the
+  interception record is echoed back as a correction hint (dual-branch: re-issue the call with
+  a registered name / continue the task; fragment echo truncated and labeled untrusted) via
+  the followUp seam on zero-tool turns and capped direct injection on mixed turns, so the run
+  continues instead of dying. Consecutive unproductive intercepted turns exhaust `maxAttempts`
+  and stop **visibly** (`run_guard_stopped` + user-facing reason), never as `completed`.
+  `maxAttempts<=0` opts sub-runs out entirely (think executor; same semantics as
+  `emptyResponseRetry: 0`).
+- **Chat-path parity**: bad argument JSON in chat responses now carries `argumentsParseError`
+  (the loop refuses execution and feeds the error back) instead of being silently swallowed
+  into `{}` and executed with empty args.
+- **Request hygiene**: empty assistant messages (no content, no tool calls, no reasoning) are
+  filtered from LLM requests — `normalizeMessagesForLlm` aligned with ContextEngine's
+  `shouldSkipMessage`; strict endpoints reject empty text.
+
 ## v0.157.5 (2026-12-18)
 
 ### fix(webui): drop the "(product L1–L7)" suffix from the System group title

@@ -21,6 +21,7 @@ import type {
   LLMResponse,
   LLMStreamChunk,
   LLMToolDefinition,
+  InterceptedToolCall,
 } from '../core/interfaces/model-provider.js';
 import type { AgentLoopEvent } from './types.js';
 import { isContentFilterError } from './canned-refusal.js';
@@ -63,6 +64,8 @@ export async function* callModel(
   let content = '';
   let reasoning = '';
   const toolCallBuffers = new Map<number, { id: string; name: string; argsBuffer: string }>();
+  /** stream-guard 拦截记录（done chunk 携带）：结构化留痕，绝不拼进 content */
+  const intercepted: InterceptedToolCall[] = [];
   let usage: TokenUsage | undefined;
   let finishReason: LLMResponse['finishReason'] | undefined;
 
@@ -222,6 +225,7 @@ export async function* callModel(
           if (chunk.type === 'done') {
             usage = chunk.usage;
             if (chunk.finishReason) finishReason = chunk.finishReason;
+            if (chunk.intercepted?.length) intercepted.push(...chunk.intercepted);
           }
 
           if (chunk.type === 'error') {
@@ -248,8 +252,10 @@ export async function* callModel(
       return yield* fallbackToSync(err instanceof Error ? err.message : 'stream_error');
     }
 
-    // 流正常结束但内容为空且无工具调用 → fallback 到同步调用
-    if (!content && toolCallBuffers.size === 0) {
+    // 流正常结束但内容为空且无工具调用 → fallback 到同步调用。
+    // 有拦截记录时不 fallback：流是活的（产物被 stream-guard 拦下留痕），
+    // 重新问一遍只会撞上同样的污染；自愈续跑归 reliability 的纠错提示。
+    if (!content && toolCallBuffers.size === 0 && intercepted.length === 0) {
       return yield* fallbackToSync('empty_stream');
     }
   } finally {
@@ -290,6 +296,7 @@ export async function* callModel(
     content,
     reasoning: reasoning || undefined,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+    ...(intercepted.length > 0 ? { intercepted } : {}),
     usage,
     model: typeof model.defaultModel === 'string' ? model.defaultModel : 'unknown',
     finishReason: resolvedFinishReason,

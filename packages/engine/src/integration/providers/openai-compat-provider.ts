@@ -21,6 +21,7 @@ import type {
   LLMRequest,
   LLMResponse,
   LLMStreamChunk,
+  InterceptedToolCall,
 } from '@octopi-agent/core/interfaces/model-provider.js';
 import type { ModelInfo, ToolCall } from '@octopi-agent/core/types.js';
 import { tokenUsageFromOpenAi } from './usage.js';
@@ -29,7 +30,6 @@ import {
   judgeToolCall,
   recordSeamHit,
   registeredToolNames,
-  restoreAsContent,
 } from './stream-guard.js';
 import type { VendorSeamHit } from './stream-guard.js';
 import type { PluginProviderFactoryContext } from '../../harness/extension/plugin-ecosystem/plugins/api.js';
@@ -401,9 +401,9 @@ export class OpenAICompatProvider implements ModelProvider {
         return {
           id: call.id as string | undefined,
           name: String(fn.name ?? ''),
-          arguments: typeof fn.arguments === 'string'
-            ? (() => { try { return JSON.parse(fn.arguments); } catch { return {}; } })()
-            : (fn.arguments ?? {}),
+          // 参数原文保留给 toToolCalls 解析：坏 JSON 记 argumentsParseError、
+          // Loop 拒绝执行并纠错回传（此前在此被静默吞成 {} 真实执行）
+          arguments: fn.arguments ?? {},
           rawArgs: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments ?? {}),
         };
       });
@@ -419,9 +419,11 @@ export class OpenAICompatProvider implements ModelProvider {
       let finishReason = mapFinishReason(choice.finish_reason);
       if (finishReason === 'tool_calls' && guarded.kept.length === 0) finishReason = 'stop';
       return {
-        content: [typeof message.content === 'string' ? message.content : '', guarded.restoredText].filter(Boolean).join(''),
+        content: typeof message.content === 'string' ? message.content : '',
         ...(typeof reasoning === 'string' && reasoning ? { reasoning } : {}),
         ...(guarded.kept.length > 0 ? { toolCalls: toToolCalls(guarded.kept as unknown as Array<Record<string, unknown>>) } : {}),
+        // 拦截留痕随响应流转（不回灌 content——碎片不是模型原文）
+        ...(guarded.intercepted.length > 0 ? { intercepted: guarded.intercepted } : {}),
         ...(data.usage ? { usage: tokenUsageFromOpenAi(data.usage) } : {}),
         model: typeof data.model === 'string' ? data.model : request.model ?? this.defaultModel,
         finishReason,
@@ -441,10 +443,12 @@ export class OpenAICompatProvider implements ModelProvider {
       if (!reader) throw new Error('openai-compat: no response body');
       const decoder = new TextDecoder();
       const toolCallBuffers = new Map<string, ToolCallBuffer>();
-      // stream-guard（2026-12 网关抽取器事故兜底）：伪 tool_calls 拦截 + 回灌 content。
+      // stream-guard（2026-12 网关抽取器事故兜底）：伪 tool_calls 分流——碎片形态
+      // 拦截留痕（intercepted，绝不回灌 content），形态干净错名照常派发纠错。
       // 流状态走局部量（provider 实例是注册表单例、并发流共享，挂实例字段会被踩踏）
       const registeredTools = registeredToolNames(request.tools as readonly unknown[] | undefined);
       const seamHits: VendorSeamHit[] = [];
+      const intercepted: InterceptedToolCall[] = [];
       // M2 归一依据：本流真 tool_call 派发计数（伪块不计）
       let dispatchedToolCalls = 0;
       let lastUsage: LLMStreamChunk['usage'];
@@ -461,7 +465,7 @@ export class OpenAICompatProvider implements ModelProvider {
         const payload = line.slice(5).trim();
         if (payload === '[DONE]') {
           for (const buffer of toolCallBuffers.values()) {
-            for (const c of self.guardedFlush(buffer, registeredTools, seamHits)) {
+            for (const c of self.guardedFlush(buffer, registeredTools, seamHits, intercepted)) {
               if (c.type === 'tool_call') dispatchedToolCalls++;
               yield c;
             }
@@ -473,6 +477,7 @@ export class OpenAICompatProvider implements ModelProvider {
             type: 'done',
             usage: lastUsage,
             finishReason: finish === 'tool_calls' && dispatchedToolCalls === 0 ? 'stop' : finish,
+            ...(intercepted.length > 0 ? { intercepted } : {}),
           };
           finished = true;
           return;
@@ -510,7 +515,7 @@ export class OpenAICompatProvider implements ModelProvider {
             if (buffer && tc.id && buffer.id && tc.id !== buffer.id) {
               // 同键出现新 id：先落旧 buffer 再开新（避免拼出坏 JSON）。
               // 半装配冲刷：partial args 判不了 JSON 合法性（M5），只做 name 判据
-              for (const c of self.guardedFlush(buffer, registeredTools, seamHits, true)) {
+              for (const c of self.guardedFlush(buffer, registeredTools, seamHits, intercepted, true)) {
                 if (c.type === 'tool_call') dispatchedToolCalls++;
                 yield c;
               }
@@ -548,7 +553,7 @@ export class OpenAICompatProvider implements ModelProvider {
           }
         }
         for (const buffer of toolCallBuffers.values()) {
-          for (const c of this.guardedFlush(buffer, registeredTools, seamHits)) {
+          for (const c of this.guardedFlush(buffer, registeredTools, seamHits, intercepted)) {
             if (c.type === 'tool_call') dispatchedToolCalls++;
             yield c;
           }
@@ -561,6 +566,7 @@ export class OpenAICompatProvider implements ModelProvider {
           type: 'done',
           usage: lastUsage,
           finishReason: tailFinish === 'tool_calls' && dispatchedToolCalls === 0 ? 'stop' : tailFinish,
+          ...(intercepted.length > 0 ? { intercepted } : {}),
         };
       } finally {
         // 消费方提前 break 时释放底层连接；流已到尽头时 cancel 为空操作
@@ -587,11 +593,12 @@ export class OpenAICompatProvider implements ModelProvider {
   }
 
   /**
-   * stream-guard 守卫冲刷：装配完成的 tool_call 先过伪块判定。
+   * stream-guard 守卫冲刷：装配完成的 tool_call 先过伪块分流判定。
    *
-   * 伪块（2026-12 网关抽取器事故：name 来自被引用文本碎片、id 缺失、
-   * 参数拼不成合法 JSON）拦截不派发，按正文回灌 content 通道；
-   * 真调用走原 `flushToolCall` 路径不变。
+   * 碎片形态（2026-12 网关抽取器事故：name 来自被引用文本碎片、id 缺失、
+   * 参数拼不成合法 JSON）拦截不派发、结构化留痕（interceptedOut，绝不回灌
+   * content——碎片不是模型原文，回灌即伪造）；形态干净的错名/坏参照真调用
+   * 走原 `flushToolCall` 路径派发，由工具层纠错回传自愈。
    *
    * 注册清单与命中记录由调用方（流循环）以参数传入——provider 实例是
    * 注册表单例、并发流共享，流状态绝不能挂实例字段（并发流互相踩踏）。
@@ -599,11 +606,15 @@ export class OpenAICompatProvider implements ModelProvider {
    * @param buffer - 已装配完成的 tool call 缓冲
    * @param registeredTools - 本流请求的注册工具名集合
    * @param seamHitsOut - 本流命中记录（观测用）
+   * @param interceptedOut - 本流拦截留痕（随 done chunk 流转）
+   * @param partial - 半装配冲刷（同键新 id 抢占）：跳过参数判据
+   * @returns 派发的 tool_call chunk；拦截时为空数组（留痕进 interceptedOut）
    */
   private guardedFlush(
     buffer: ToolCallBuffer,
     registeredTools: ReadonlySet<string>,
     seamHitsOut: VendorSeamHit[],
+    interceptedOut: InterceptedToolCall[],
     partial = false,
   ): LLMStreamChunk[] {
     const verdict = judgeToolCall(
@@ -616,9 +627,10 @@ export class OpenAICompatProvider implements ModelProvider {
       // partial args 判不了 JSON 合法性，误判会丢真调用——跳过参数判据，name 判据照常。
       { allowNoArgs: true, requireId: false, skipArgsCheck: partial },
     );
-    if (!verdict.fake) return [this.flushToolCall(buffer)];
+    if (verdict.action !== 'intercept') return [this.flushToolCall(buffer)];
     recordSeamHit(seamHitsOut, verdict, (buffer.name ?? '').length, this.name);
-    return [{ type: 'content', content: restoreAsContent(buffer.name, buffer.argsBuffer) }];
+    interceptedOut.push({ reasons: verdict.reasons, name: buffer.name ?? '', argumentsJson: buffer.argsBuffer });
+    return [];
   }
 
   async isAvailable(): Promise<boolean> {

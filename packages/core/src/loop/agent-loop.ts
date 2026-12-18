@@ -355,7 +355,18 @@ export async function* agentLoop(
       timestamp: Date.now(),
       // 思考过程落 metadata 供回放折叠展示与方言回传；不进 content。
       // 是否回灌 LLM 上下文由 Provider 按方言决定（DeepSeek 带 tools 时要求回传）。
-      ...(response.reasoning ? { metadata: { reasoning: response.reasoning } } : {}),
+      // stream-guard 拦截记录同落 metadata（结构化留痕，绝不进 content）：
+      // Harness 据此组装纠错提示续跑，原始碎片可从 metadata 追回。
+      ...(response.reasoning || response.intercepted?.length
+        ? {
+            metadata: {
+              ...(response.reasoning ? { reasoning: response.reasoning } : {}),
+              ...(response.intercepted?.length
+                ? { streamGuard: { intercepted: response.intercepted } }
+                : {}),
+            },
+          }
+        : {}),
     };
     currentContext.messages.push(assistantMessage);
     // Tool-call responses announce the assistant message before tool events. A
@@ -1025,6 +1036,15 @@ function normalizeMessagesForLlm(messages: import('../core/types.js').Message[])
             },
           })),
         });
+        continue;
+      }
+      // 空 assistant（无内容、无调用、无思考）不进请求：对模型侧无信息可言，严格
+      // 协议端点（anthropic 空文本会拒收）也不收。拦截轮的「空 assistant +
+      // engineHint 续跑」正是此形态；对齐 ContextEngine.shouldSkipMessage 的跳过语义。
+      const emptyContent =
+        (typeof m.content === 'string' && m.content.length === 0) ||
+        (Array.isArray(m.content) && m.content.length === 0);
+      if (emptyContent && !reasoning) {
         continue;
       }
       out.push({

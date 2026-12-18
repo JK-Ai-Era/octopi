@@ -63,9 +63,11 @@ export interface LLMRequest {
   messages: LLMMessage[];
   /**
    * 本次请求注册的工具清单。stream-guard 语义（2026-12 网关抽取器事故兜底）：
-   * 此清单是「合法工具调用」的 ground truth——响应流中 name 不在清单里的
-   * tool_call 会被判伪拦截（fail-closed：省略 tools 时任何 tool_call 都判伪），
-   * 按正文回灌，不派发执行。
+   * 此清单是「合法工具调用」的 ground truth。响应流中呈**碎片形态**的 tool_call
+   * （碎片名/超长名/协议要求下缺 id；以及无 tools 请求中的任何 tool_call——
+   * fail-closed）会被拦截：不派发执行、**不写入任何 model-words 通道**（content/
+   * reasoning——碎片不是模型说过的话），以 {@link InterceptedToolCall} 结构化留痕。
+   * 名字不在清单但形态干净的调用照常派发，由工具层以 "not found" 纠错回传。
    */
   tools?: LLMToolDefinition[];
   temperature?: number;
@@ -76,12 +78,44 @@ export interface LLMRequest {
   signal?: AbortSignal;
 }
 
+/**
+ * stream-guard 拦截判据名（与 engine 侧 VendorSeamReason 同一集合，契约单源）。
+ */
+export type InterceptedToolCallReason =
+  | 'unregistered-name' // name 不在本次请求注册的工具清单
+  | 'malformed-name' // name 非标识符形状（空串/空白/换行/引号/花括号等正文碎片特征）
+  | 'oversized-name' // name 超协议上限（64）
+  | 'missing-id' // tool_use id 为空（仅协议要求 id 时判）
+  | 'invalid-args-json'; // 参数装配后非合法 JSON 对象
+
+/**
+ * 被拦截的伪 tool_call 记录（stream-guard 拦截产物，2026-12 网关抽取器事故兜底）。
+ *
+ * 语义：这是**线上碎片/异常调用形态**的结构化留痕，不是模型说过的话——
+ * 永远不写入 content/reasoning（model-words 通道），只随响应与消息 metadata
+ * 流转，供 Harness 组装纠错提示续跑与观测留痕。
+ */
+export interface InterceptedToolCall {
+  /** 拦截判据（{@link InterceptedToolCallReason}） */
+  reasons: InterceptedToolCallReason[];
+  /** 伪块 name 原文 */
+  name: string;
+  /** 伪块 arguments 原文（可能是碎片） */
+  argumentsJson: string;
+}
+
 /** LLM 响应 */
 export interface LLMResponse {
   content: string;
   /** 推理模型的思考增量汇总；不进 content，不回灌 LLM 上下文 */
   reasoning?: string;
   toolCalls?: ToolCall[];
+  /**
+   * 本轮被 stream-guard 拦截的伪 tool_call 记录。非模型原文，绝不回灌
+   * content/reasoning；由 Harness 组装纠错提示（engineHint）使 run 自愈续跑，
+   * 原始碎片随本记录保留在 assistant 消息 metadata（结构化留痕）。
+   */
+  intercepted?: InterceptedToolCall[];
   usage?: TokenUsage;
   model: string;
   finishReason: 'stop' | 'tool_calls' | 'length' | 'error';
@@ -98,10 +132,10 @@ export interface LLMStreamChunk {
   /** content 或 reasoning 的文本载荷 */
   content?: string;
   /**
-   * 工具调用。注意 provider 流守卫语义：name 不在 LLMRequest.tools 清单里的
-   * tool_call（供应商网关流污染形态）会被拦截改写为 content/reasoning chunk，
-   * 不会以 tool_call 形态出现；全拦截时 done.finishReason 归一为 'stop'，
-   * 与 toolCalls 自洽。
+   * 工具调用。注意 provider 流守卫语义：呈碎片形态的 tool_call（供应商网关
+   * 流污染形态）会被拦截，既不以 tool_call 形态出现，也**不**改写进
+   * content/reasoning（碎片不是模型原文，回灌即伪造）——拦截记录随 done
+   * chunk 的 `intercepted` 返回；全拦截时 done.finishReason 归一为 'stop'。
    */
   toolCall?: {
     id?: string;
@@ -110,6 +144,8 @@ export interface LLMStreamChunk {
     /** 工具调用索引（支持多个并行 tool call） */
     index?: number;
   };
+  /** 仅 done chunk 携带；本轮被拦截的伪 tool_call 记录（见 {@link InterceptedToolCall}） */
+  intercepted?: InterceptedToolCall[];
   usage?: TokenUsage;
   /** 仅 done chunk 携带；流结束原因（与 LLMResponse.finishReason 同构） */
   finishReason?: LLMResponse['finishReason'];
