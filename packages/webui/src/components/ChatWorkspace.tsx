@@ -30,6 +30,7 @@ import { useT } from '../i18n/react';
 import { runStatusLabelKey } from './run-status-label';
 import { countRunningByAgent } from './agent-running';
 import { reduceScrollEvent } from './conversation-follow';
+import { mergeTimelineNodes } from './conversation-timeline';
 import { createViewportAuthority, shouldApplyCompensation } from './viewport-authority';
 import { buildTurnMarkers, historyTurnMarkers, markerKeyOf, type TurnMarker } from './turn-rail';
 import { TurnRail } from './TurnRail';
@@ -983,6 +984,8 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
   const stickToBottomRef = useRef(true);
   /** 最近一次程序滚动钉底后的实际 scrollTop：scroll 回调据此区分自家钉底与用户上滑 */
   const pinnedScrollTopRef = useRef<number | null>(null);
+  /** 同一钉底时刻的 scrollHeight：区分「内容长高把底部推远」与「用户上移视口」 */
+  const pinnedScrollHeightRef = useRef<number | null>(null);
   /** 会话流内容根节点：ResizeObserver 观察其尺寸变化，异步长高时继续跟随 */
   const conversationContentRef = useRef<HTMLDivElement | null>(null);
   /** 视口写权威：分页回顶 restore 与 turn 跳转定位互斥（协议见 viewport-authority.ts）。
@@ -1257,6 +1260,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     el.scrollTop = el.scrollHeight;
     // 浏览器把 scrollTop 钳到 scrollHeight - clientHeight；读回钳后值作为“自家钉底”锚点
     pinnedScrollTopRef.current = el.scrollTop;
+    pinnedScrollHeightRef.current = el.scrollHeight;
   }, []);
 
   /** 新一轮 agent 回复 / 打开会话时恢复粘底跟随 */
@@ -1271,13 +1275,20 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     // 程序滚动（分页回顶 / 跳转定位）的回响不参与跟随意图判定：restore 的盲写
     // 曾把回到底部的用户拽回旧位、其事件把跟随永久打断。仅真实用户滚动定意图
     if (!viewportAuthorityRef.current.isProgrammaticScroll()) {
-      // 归属后再更新跟随意图：自家钉底的回响不得误判成用户上滑（conversation-follow）
+      // 归属后再更新跟随意图：内容增长/自家钉底回响不得误判成用户上滑（conversation-follow）
       const follow = reduceScrollEvent(
-        { stickToBottom: stickToBottomRef.current, pinnedScrollTop: pinnedScrollTopRef.current },
+        {
+          stickToBottom: stickToBottomRef.current,
+          pinnedScrollTop: pinnedScrollTopRef.current,
+          pinnedScrollHeight: pinnedScrollHeightRef.current,
+        },
         { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight },
       );
       stickToBottomRef.current = follow.stickToBottom;
       pinnedScrollTopRef.current = follow.pinnedScrollTop;
+      pinnedScrollHeightRef.current = follow.pinnedScrollHeight;
+      // 内容长高（并发工具卡片/布局变化）把底部推远：立即重钉底，不把最新卡片留在视口外
+      if (follow.repin) scrollToBottom();
     }
 
     // 回底按钮：上滑超过一屏显示；视口所处 turn 同步追踪
@@ -1385,6 +1396,8 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     const token = ++turnJumpTokenRef.current;
     // 跳转即回看历史：显式离开底部，后续输出不再跟随
     stickToBottomRef.current = false;
+    pinnedScrollTopRef.current = null;
+    pinnedScrollHeightRef.current = null;
     // 全程持有视口权威：分页期间无人回顶/加载，平滑滚动尾巴不被 restore 掐断
     const authority = viewportAuthorityRef.current;
     const owner = authority.take();
@@ -1695,6 +1708,9 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
     if (!store) return;
     await store.openSession(sessionId);
     const state = store.getState();
+    // 并发切换（快速点 A→B）：store 以最新一次打开为准；本次请求已被更新的
+    // open 取代时不得回写 activeSessionId / 恢复旧会话 UI 状态
+    if (state.chat.sessionId !== sessionId) return;
     // 打开会话始终从底部开始看
     enableStickToBottom();
     setActiveSessionId(sessionId);
@@ -2926,7 +2942,8 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
                 at: number;
                 node: ReactNode;
               };
-              const nodes: TimelineNode[] = [];
+              const conversationNodes: TimelineNode[] = [];
+              const auxNodes: TimelineNode[] = [];
               const richToolNames = new Set(['html_ui', 'photo_capture']);
               /** 会话首条用户气泡：无更早用户历史，不提供分叉 */
               let firstUserItemId: string | undefined;
@@ -2968,7 +2985,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
                     }
                   />
                 );
-                nodes.push({
+                conversationNodes.push({
                   id: item.id,
                   at: item.createdAt,
                   // 用户气泡挂 turn 定位锚点（data-turn-anchor 与 marker key 同源）
@@ -2984,7 +3001,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
               }
 
               for (const a of approvals.filter((x) => x.status === 'pending')) {
-                nodes.push({
+                auxNodes.push({
                   id: a.id,
                   at: a.createdAt || Date.now(),
                   node: (
@@ -2999,7 +3016,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
               }
 
               for (const q of questions.filter((x) => x.status === 'pending')) {
-                nodes.push({
+                auxNodes.push({
                   id: q.id,
                   at: q.createdAt || Date.now(),
                   node: (
@@ -3017,7 +3034,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
               // §5d：错误卡按时间交错进对话流
               // M-13：只渲染当前会话的错误卡（切会话不串台）
               for (const fe of flowErrors.filter((x) => x.sessionId === (activeSessionId ?? ''))) {
-                nodes.push({
+                auxNodes.push({
                   id: fe.id,
                   at: fe.at,
                   node: <ErrorCard key={fe.id} item={fe} />,
@@ -3027,7 +3044,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
               for (const c of clientToolCalls.filter((x) => x.state === 'pending')) {
                 const client = clientRef.current;
                 if (!client || !activeSessionId) continue;
-                nodes.push({
+                auxNodes.push({
                   id: c.id,
                   at: c.createdAt || Date.now(),
                   node: (
@@ -3060,7 +3077,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
               }
 
               for (const v of renderedWebViews) {
-                nodes.push({
+                auxNodes.push({
                   id: v.id,
                   at: v.createdAt || Date.now(),
                   node: <WebViewPreview key={v.id} view={v} />,
@@ -3068,7 +3085,7 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
               }
 
               for (const f of deliveredFiles) {
-                nodes.push({
+                auxNodes.push({
                   id: `file_${f.ref.fileId}`,
                   at: f.createdAt || Date.now(),
                   node: (
@@ -3087,7 +3104,8 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
                 });
               }
 
-              nodes.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+              // 会话条目保持权威顺序（不按时间戳重排），辅助节点仅按时间交错插入
+              const nodes = mergeTimelineNodes(conversationNodes, auxNodes);
               return nodes.map((n) => n.node);
             })()}
 

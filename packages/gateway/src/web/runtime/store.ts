@@ -334,6 +334,12 @@ export interface ChatState {
 
 interface SessionCacheEntry {
   items: ConversationItem[];
+  /**
+   * 是否由完整会话历史构建（cacheCurrentSession 保存的完整会话 = true）。
+   * false/缺省：等待窗口里临时接事件的占位条目——不得替代服务端历史，
+   * 否则切到运行中会话时会把整段历史替换成窗口内零散的运行时事件。
+   */
+  historySeeded?: boolean;
   viewMode: ViewMode;
   adapterState: AdapterSnapshot;
   inspector: InspectorState;
@@ -356,6 +362,13 @@ export class OctopiRuntimeStore extends EventTarget {
   private historyCursor: string | undefined;
   private historyHasMore = false;
   private historyLoading = false;
+  /** openSession 并发令牌：最新一次发起胜出，迟到的旧打开不得覆盖当前会话 */
+  private openToken = 0;
+  /**
+   * 打开窗口事件缓冲：切换/首次打开在途期间，目标会话的 WS 事件先落这里，
+   * 快照提交后按快照边界重放（避免窗口内事件丢失或写进零散占位缓存）。
+   */
+  private opening: { sessionId: string; token: number; events: AgentEventEnvelope[] } | null = null;
 
   private connectionState: ConnectionState = 'idle';
   private agents: AgentSummary[] = [];
@@ -961,12 +974,20 @@ export class OctopiRuntimeStore extends EventTarget {
    * 事件经 applyEvent 落缓存（M4），切回该会话时可恢复。
    */
   private resetChatState(): void {
+    // 空态复位作废在途 open：旧请求续体不得把已关闭的会话重新提交回来
+    this.openToken += 1;
+    this.opening = null;
     this.currentSession = null;
     this.chat = this.createEmptyChat();
     this.conversationAdapter.reset();
     this.historyCursor = undefined;
     this.historyHasMore = false;
     this.engineActive = false;
+  }
+
+  /** 仅清除属于本令牌的打开缓冲（并发打开时不得误清新请求的缓冲） */
+  private clearOpening(token: number): void {
+    if (this.opening?.token === token) this.opening = null;
   }
 
   /** live chat 重置为空态的事件广播（dropSessionLocal / closeCurrentSession 共用） */
@@ -1055,6 +1076,7 @@ export class OctopiRuntimeStore extends EventTarget {
     );
     this.conversationCache.set(sid, {
       items,
+      historySeeded: true,
       viewMode: this.chat.viewMode,
       adapterState: this.conversationAdapter.getState(),
       inspector: { ...this.chat.inspector },
@@ -1069,365 +1091,357 @@ export class OctopiRuntimeStore extends EventTarget {
     // 重新打开 = 不再是后台切走的会话（M4：其事件回到 live）
     this.detachedSessionIds.delete(sessionId);
     const isSameSession = this.chat.sessionId === sessionId;
-
+    // 并发令牌：最新一次发起胜出，迟到的旧 open 不得覆盖当前会话/写回旧快照
+    const token = ++this.openToken;
     if (!isSameSession) {
-      // 切走：缓存当前会话
+      // 切走：缓存当前会话；目标会话打开窗口内的事件先进缓冲（提交后按边界重放）
       this.cacheCurrentSession();
-      // 为目标会话预建空缓存条目，使 await 窗口内的事件能写入而非丢弃
-      if (!this.conversationCache.has(sessionId)) {
-        this.conversationCache.set(sessionId, {
-          items: [],
-          viewMode: 'history',
-          adapterState: { toolIndex: {}, streamingContent: '' },
-          inspector: {},
-          runStatus: 'idle',
-          modelRetry: null,
-          historyCursor: undefined,
-          historyHasMore: false,
-        });
-      }
+      this.opening = { sessionId, token, events: [] };
     }
     // 同会话重开：live 状态永远不比 cache 旧，不缓存也不 restore/reset
 
-    const view = await this.client.getSession(sessionId);
-
-    let tasks: SessionTaskView[] = [];
-    try {
-      tasks = await this.client.getSessionTasks(sessionId);
-    } catch {
+    /** 拉取会话面板数据（任务 / 日程 / 审批 / 问题 / Client Tool） */
+    const fetchSessionPanels = async (agentId: string) => {
+      let tasks: SessionTaskView[] = [];
       try {
-        tasks = await this.client.getSessionTasks(sessionId, { agentId: view.meta.agentId });
+        tasks = await this.client.getSessionTasks(sessionId);
       } catch {
-        tasks = [];
+        try {
+          tasks = await this.client.getSessionTasks(sessionId, { agentId });
+        } catch {
+          tasks = [];
+        }
       }
-    }
+      let schedules: SessionScheduleView[] = [];
+      try {
+        schedules = await this.client.getSessionSchedules(sessionId);
+      } catch {
+        schedules = [];
+      }
+      const approvals = await this.client.listApprovals(sessionId);
+      const questions = await this.client.listQuestions(sessionId);
+      const clientToolCalls = await this.client.listClientToolCalls(sessionId);
+      return { tasks, schedules, approvals, questions, clientToolCalls };
+    };
 
-    let schedules: SessionScheduleView[] = [];
     try {
-      schedules = await this.client.getSessionSchedules(sessionId);
-    } catch {
-      schedules = [];
-    }
+      const view = await this.client.getSession(sessionId);
+      if (token !== this.openToken) {
+        this.clearOpening(token);
+        return view;
+      }
+      // 精确订阅尽早登记：后续历史快照读取的是订阅生效后的服务端现场
+      this.subscribeSession(sessionId, view.meta.agentId);
 
-    const approvals = await this.client.listApprovals(sessionId);
-    const questions = await this.client.listQuestions(sessionId);
-    const clientToolCalls = await this.client.listClientToolCalls(sessionId);
+      // ── 同会话重开：live 为权威，刷新 tasks/approvals/questions/clientToolCalls ──
+      if (isSameSession) {
+        const { tasks, schedules, approvals, questions, clientToolCalls } =
+          await fetchSessionPanels(view.meta.agentId);
+        if (token !== this.openToken) {
+          this.clearOpening(token);
+          return view;
+        }
+        // 会话元数据与 chat 一起提交（原子）：此后再无可能让两者分属不同会话。
+        // clientToolCalls 单调合并而非整表替换：await 窗口内 live 事件已写入的
+        // call（含拉取后才终态的）不能被拉取快照覆盖回退
+        this.currentSession = view;
+        this.chat = {
+          ...this.chat,
+          tasks,
+          schedules,
+          approvals,
+          questions,
+          clientToolCalls: mergeClientToolCalls(this.chat.clientToolCalls, clientToolCalls),
+        };
+        this.dispatch('session', new SessionEvent('session', { session: this.currentSession }));
+        this.dispatch('tasks', new TasksEvent('tasks', { tasks }));
+        this.dispatch('schedules', new SchedulesEvent('schedules', { schedules }));
+        this.dispatch('approval', new ApprovalEvent('approval', { approvals }));
+        this.dispatch('questions', new QuestionsEvent('questions', { questions }));
+        this.dispatch(
+          'clientToolCalls',
+          new ClientToolCallsEvent('clientToolCalls', { calls: this.chat.clientToolCalls }),
+        );
+        return view;
+      }
 
-    // ── 同会话重开：live 为权威，刷新 tasks/approvals/questions/clientToolCalls ──
-    if (isSameSession) {
-      // 会话元数据与 chat 一起提交（原子）：此后再无可能让两者分属不同会话。
-      // clientToolCalls 单调合并而非整表替换：await 窗口内 live 事件已写入的
-      // call（含拉取后才终态的）不能被拉取快照覆盖回退
+      // ── 切换到其他会话：服务端历史为权威；live 快照补在途运行态；完整缓存补运行时条目 ──
+
+      // 先取历史 + live 快照（含 snapshotAt 边界），再取面板快照：
+      // 面板快照晚于消息快照边界，窗口内缓冲事件按序重放只会推演到同一终态，不回退面板
+      let conversationItems: ConversationItem[] = [];
+      let viewMode: ViewMode = 'history';
+      let historyCursor: string | undefined;
+      let historyHasMore = false;
+      /** 在途 Run 盲窗快照（messages API 附带）；Run 不活跃缺省 */
+      let pageLive: import('../../protocols/live-run-tracker.js').LiveRunOverlay | undefined;
+      /** 快照边界（服务端时钟）：打开窗口只重放 timestamp ≥ snapshotAt 的事件 */
+      let snapshotAt = 0;
+      try {
+        // 打开只取末尾一页；更早历史由向上滚动分页补齐（纯展示，不进 LLM 装配）
+        const page = await this.client.getSessionMessages(sessionId, {
+          limit: HISTORY_PAGE_SIZE,
+          direction: 'backward',
+        });
+        conversationItems = ConversationAdapter.buildHistoryItems(page.messages, sessionId);
+        historyCursor = page.nextCursor;
+        historyHasMore = Boolean(page.hasMore);
+        pageLive = page.live;
+        snapshotAt = typeof page.snapshotAt === 'number' ? page.snapshotAt : 0;
+      } catch {
+        conversationItems = [];
+      }
+      if (token !== this.openToken) {
+        this.clearOpening(token);
+        return view;
+      }
+
+      const { tasks, schedules, approvals, questions, clientToolCalls } =
+        await fetchSessionPanels(view.meta.agentId);
+      if (token !== this.openToken) {
+        this.clearOpening(token);
+        return view;
+      }
+
+      // await 窗口内源会话事件仍走 live 路径（chat.sessionId 未变），
+      // 替换 chat 前重新缓存，确保这些更新不被丢弃
+      this.cacheCurrentSession();
+
+      // 中止轮：用户气泡可编辑重发（唯一权威 = 服务端 abortedTurn；禁止 cache 残留）
+      const abortedTurn = view.abortedTurn;
+      const stripEditResendable = (items: ConversationItem[]): ConversationItem[] =>
+        items.map((it) =>
+          it.role === 'user' && (it as UserConversationItem).editResendable
+            ? { ...it, editResendable: false }
+            : it,
+        );
+      const markAbortedResendable = (items: ConversationItem[]): ConversationItem[] => {
+        if (!abortedTurn || typeof abortedTurn.userMessageIndex !== 'number') return items;
+        const idx = abortedTurn.userMessageIndex;
+        return items.map((it) =>
+          it.role === 'user' && it.sourceIndex === idx
+            ? { ...it, editResendable: true }
+            : it,
+        );
+      };
+      conversationItems = markAbortedResendable(stripEditResendable(conversationItems));
+
+      // 完整缓存（曾由真实会话历史构建）才可补充/替代历史；占位缓存（historySeeded=false）
+      // 只有等待窗口里的零散事件——绝不整段替换服务端历史（以前会丢整段历史/时序错乱）
+      const cached = this.conversationCache.get(sessionId);
+      const cachedComplete = Boolean(
+        cached && cached.historySeeded !== false && cached.items.length > 0,
+      );
+      let usedCacheItems = false;
+      if (cachedComplete && cached) {
+        // 运行时活性（running 工具 / 流式）比「条目数」更能代表真相：
+        // 历史可能更长（含旧轮次已落盘消息），但缓存里的 running 工具尚未写入 store。
+        // 若只比长度，会丢掉 running 状态，切回时被推导成 idle。
+        const cacheHasRuntimeActivity =
+          cached.items.some(
+            (it) => it.role === 'tool' && (it as ToolConversationItem).status === 'running',
+          ) || Boolean(cached.adapterState.streamingContent) || Boolean(cached.adapterState.currentAssistantId);
+
+        if (cacheHasRuntimeActivity || cached.items.length > conversationItems.length) {
+          // cache 只作运行时补充；editResendable 一律以服务端 abortedTurn 为准
+          conversationItems = markAbortedResendable(stripEditResendable(cached.items));
+          historyCursor = cached.historyCursor;
+          historyHasMore = cached.historyHasMore ?? false;
+          viewMode = cached.viewMode === 'history' ? 'hybrid' : cached.viewMode;
+          usedCacheItems = true;
+        } else if (cached.viewMode !== 'history') {
+          viewMode = cached.viewMode;
+        }
+      }
+
+      if (usedCacheItems && cached) {
+        this.conversationAdapter.restoreState(cached.adapterState);
+      } else {
+        this.conversationAdapter.reset();
+        // 占位缓存（窗口内零散事件）用完即删，避免污染后续打开
+        if (cached && (cached.historySeeded === false || cached.items.length === 0)) {
+          this.conversationCache.delete(sessionId);
+        }
+        // 服务端在途 Run 盲窗 overlay：已定形消息由增量落盘保证在盘（history 权威），
+        // live 只补「未定形的流式正文 / 当前工具批次（running + 已结束未入转录）」；
+        // 恢复 adapter 状态让 WS 事件无缝续接
+        if (pageLive) {
+          const overlay = applyLiveRunOverlay(sessionId, conversationItems, pageLive);
+          conversationItems = overlay.items;
+          this.conversationAdapter.restoreState(overlay.adapterState);
+        }
+      }
+
+      // 兜底去重：同 toolCallId 只保留最后一条（历史与缓存可能各有一条）
+      const seenToolIds = new Set<string>();
+      conversationItems = conversationItems.filter((it) => {
+        if (it.role !== 'tool') return true;
+        const tcId = (it as ToolConversationItem).toolCallId;
+        if (seenToolIds.has(tcId)) return false;
+        seenToolIds.add(tcId);
+        return true;
+      });
+
+      const tools = this.deriveTools(conversationItems);
+      const hasRunningTool = tools.some(t => t.status === 'running');
+      const streamingContent = usedCacheItems
+        ? (cached?.adapterState.streamingContent ?? '')
+        : (pageLive?.streamingContent ?? '');
+      // 优先用缓存里的 runStatus（含 waiting：工具结束后下一轮 LLM 尚未吐 token）。
+      // 仅从 items 推导会把 waiting 丢成 idle。无本端缓存时用服务端 live 快照。
+      const cachedStatus = usedCacheItems ? cached?.runStatus : pageLive?.status;
+      const isActiveStatus =
+        cachedStatus === 'tools' || cachedStatus === 'streaming' || cachedStatus === 'waiting' || cachedStatus === 'sending';
+      const derivedRunStatus: RunStatus = hasRunningTool
+        ? 'tools'
+        : streamingContent
+          ? 'streaming'
+          : isActiveStatus
+            ? cachedStatus!
+            : 'idle';
+      // 切回后必须恢复 engineActive，否则迟到的 running/tools 状态会被忽略
+      const nextEngineActive =
+        derivedRunStatus === 'tools' || derivedRunStatus === 'streaming' || derivedRunStatus === 'waiting' || derivedRunStatus === 'sending';
+
+      // 重试状态与 runStatus 同理：只在缓存仍活跃时恢复，
+      // 否则「上次切走时正在重试、回来时 run 早已结束」会留下僵尸角标。
+      const restoredModelRetry = usedCacheItems && nextEngineActive ? (cached?.modelRetry ?? null) : null;
+
+      // 「活动会话」的两个投影（currentSession / chat）必须一起提交：
+      // 此前 currentSession 在 getSession 之后就被赋值，若后续任一 await 抛错，
+      // 会留下 currentSession=新会话、chat=旧会话的双真源，UI 与 rename/pin 补丁各认一个。
       this.currentSession = view;
+      this.engineActive = nextEngineActive;
       this.chat = {
-        ...this.chat,
-        tasks,
-        schedules,
+        sessionId,
+        agentId: view.meta.agentId,
+        viewMode,
+        conversation: conversationItems,
+        streamingContent,
+        runStatus: derivedRunStatus,
+        tools,
         approvals,
         questions,
-        clientToolCalls: mergeClientToolCalls(this.chat.clientToolCalls, clientToolCalls),
+        clientToolCalls,
+        clientStreams: [],
+        clientStreamSamples: new Map(),
+        inspector: {
+          // 持久化的最近一次真值作底（重启/冷打开恢复显示）；运行时缓存（更新）优先
+          ...(typeof view.promptTokensActual === 'number' ? { promptTokensActual: view.promptTokensActual } : {}),
+          ...(typeof view.viewTokensEst === 'number' ? { viewTokensEst: view.viewTokensEst, viewTokensEstSource: 'restore' as const } : {}),
+          ...(typeof view.rawTokens === 'number' ? { rawTokens: view.rawTokens } : {}),
+          ...(typeof view.contextWindow === 'number' ? { contextWindow: view.contextWindow } : {}),
+          ...(cached?.inspector ?? {}),
+          // contextSize 按 asOf 取新（评审 F-3）：持久化底与运行时缓存各可能持更新值，
+          // 缓存不必然更新——谁新听谁的（冷恢复不回退压缩前读数，F8）
+          contextSize: ingestContextSize(
+            ingestContextSize(undefined, view.contextSize),
+            cached?.inspector?.contextSize,
+          ),
+        },
+        modelRetry: restoredModelRetry,
+        tasks,
+        schedules,
       };
+      this.historyCursor = historyCursor;
+      this.historyHasMore = historyHasMore;
+
+      // 快照已提交：重放打开窗口内未被快照覆盖的缓冲事件。
+      // 历史快照已覆盖 timestamp < snapshotAt 的事件；完整缓存基线停在打开开始时刻，
+      // 打开开始后的缓冲事件全部未应用 → 全部重放（不设下界）。
+      const buffered = this.opening?.token === token ? this.opening.events : [];
+      if (this.opening?.token === token) this.opening = null;
+      const replayFrom = usedCacheItems ? Number.NEGATIVE_INFINITY : snapshotAt;
+      for (const ev of buffered) {
+        if (typeof ev.timestamp === 'number' && ev.timestamp < replayFrom) continue;
+        this.applyEvent(sessionId, ev);
+      }
+
+      // 打开会话时拉取最近一次 System 装配快照 + Agent 数据面健康
+      // Observer REST 写回前必须确认 chat.sessionId 仍是本次 open 的目标
+      const openWriteSeq = this.beginObserverWrite('observatory');
+      try {
+        const layers = await this.client.getSessionContextLayers(sessionId);
+        const agentIdForHealth = view.meta.agentId;
+        const health = agentIdForHealth
+          ? await this.client.getAgentContextHealth(agentIdForHealth).catch(() => null)
+          : null;
+        const patch: Partial<InspectorState> = {};
+        if (layers) {
+          patch.contextLayers = layers;
+        }
+        if (health) {
+          patch.contextHealth = health;
+        }
+        // Observer 通道：打开会话时拉最近 Run 现场
+        try {
+          const runObs = await this.client.getSessionRunObservatory(sessionId);
+          patch.runObservatory = runObs.snapshot;
+          patch.observerStatus = runObs.observer ?? null;
+          if (runObs.snapshot?.runId) {
+            const runMsgs = await this.client.getSessionRunMessages(sessionId, {
+              phase: 'final',
+              runId: runObs.snapshot.runId,
+            });
+            patch.runMessages = runMsgs;
+            const llmMsgs = await this.client.getSessionRunMessages(sessionId, {
+              view: 'llm',
+              runId: runObs.snapshot.runId,
+            });
+            patch.runMessagesLlm = llmMsgs;
+          } else {
+            const runMsgs = await this.client.getSessionRunMessages(sessionId, { phase: 'final' });
+            patch.runMessages = runMsgs;
+            const llmMsgs = await this.client.getSessionRunMessages(sessionId, { view: 'llm' });
+            patch.runMessagesLlm = llmMsgs;
+          }
+        } catch {
+          // Observer REST 不可用不阻塞会话打开
+        }
+        // await 期间用户已切会话或已有更新的 open/refresh：丢弃本 patch
+        if (
+          token === this.openToken &&
+          this.chat.sessionId === sessionId &&
+          openWriteSeq === this.observerWriteSeq.observatory
+        ) {
+          if (Object.keys(patch).length > 0) {
+            this.chat.inspector = { ...this.chat.inspector, ...patch };
+          }
+        }
+      } catch {
+        // 快照端点不可用不阻塞会话打开
+      }
+
       this.dispatch('session', new SessionEvent('session', { session: this.currentSession }));
-      this.dispatch('tasks', new TasksEvent('tasks', { tasks }));
-      this.dispatch('schedules', new SchedulesEvent('schedules', { schedules }));
-      this.dispatch('approval', new ApprovalEvent('approval', { approvals }));
-      this.dispatch('questions', new QuestionsEvent('questions', { questions }));
+      this.dispatch('chat', new ChatEvent('chat', { conversation: this.chat.conversation }));
+      this.dispatch('conversation', new ConversationEvent('conversation', { items: this.chat.conversation }));
+      this.dispatch('viewMode', new ViewModeEvent('viewMode', { mode: this.chat.viewMode }));
+      this.dispatch('tool', new ToolEvent('tool', { tools: this.chat.tools }));
+      this.dispatch(
+        'stream',
+        new StreamEvent('stream', {
+          streaming: this.chat.runStatus === 'streaming',
+          content: this.chat.streamingContent,
+        }),
+      );
+      this.dispatch('runStatus', new RunStatusEvent('runStatus', { status: this.chat.runStatus }));
+      this.dispatch('approval', new ApprovalEvent('approval', { approvals: this.chat.approvals }));
+      this.dispatch('questions', new QuestionsEvent('questions', { questions: this.chat.questions }));
       this.dispatch(
         'clientToolCalls',
         new ClientToolCallsEvent('clientToolCalls', { calls: this.chat.clientToolCalls }),
       );
+      this.dispatch('inspector', new InspectorEvent('inspector', { inspector: this.chat.inspector }));
+      this.dispatch('tasks', new TasksEvent('tasks', { tasks: this.chat.tasks }));
+      this.dispatch('schedules', new SchedulesEvent('schedules', { schedules: this.chat.schedules ?? [] }));
+      void this.refreshSessionModel();
+
       return view;
+    } catch (err) {
+      this.clearOpening(token);
+      throw err;
     }
-
-    // ── 切换到其他会话：以服务端历史为权威，缓存补全未落盘运行时条目 ──
-
-    // await 窗口内源会话事件仍走 live 路径（chat.sessionId 未变），
-    // 替换 chat 前重新缓存，确保这些更新不被丢弃
-    this.cacheCurrentSession();
-
-    let conversationItems: ConversationItem[] = [];
-    let viewMode: ViewMode = 'history';
-    let historyCursor: string | undefined;
-    let historyHasMore = false;
-    /** 在途 Run 盲窗快照（messages API 附带）；Run 不活跃缺省 */
-    let pageLive: import('../../protocols/live-run-tracker.js').LiveRunOverlay | undefined;
-    try {
-      // 打开只取末尾一页；更早历史由向上滚动分页补齐（纯展示，不进 LLM 装配）
-      const page = await this.client.getSessionMessages(sessionId, {
-        limit: HISTORY_PAGE_SIZE,
-        direction: 'backward',
-      });
-      conversationItems = ConversationAdapter.buildHistoryItems(page.messages, sessionId);
-      historyCursor = page.nextCursor;
-      historyHasMore = Boolean(page.hasMore);
-      pageLive = page.live;
-    } catch {
-      conversationItems = [];
-    }
-
-    // 中止轮：用户气泡可编辑重发（唯一权威 = 服务端 abortedTurn；禁止 cache 残留）
-    const abortedTurn = view.abortedTurn;
-    const stripEditResendable = (items: ConversationItem[]): ConversationItem[] =>
-      items.map((it) =>
-        it.role === 'user' && (it as UserConversationItem).editResendable
-          ? { ...it, editResendable: false }
-          : it,
-      );
-    conversationItems = stripEditResendable(conversationItems);
-    if (abortedTurn && typeof abortedTurn.userMessageIndex === 'number') {
-      const idx = abortedTurn.userMessageIndex;
-      conversationItems = conversationItems.map((it) =>
-        it.role === 'user' && it.sourceIndex === idx
-          ? { ...it, editResendable: true }
-          : it,
-      );
-    }
-
-    // await 期间缓存可能已被后台事件更新，重新读取
-    const cached = this.conversationCache.get(sessionId);
-    let usedCacheItems = false;
-    if (cached && cached.items.length > 0) {
-      // 运行时活性（running 工具 / 流式）比「条目数」更能代表真相：
-      // 历史可能更长（含旧轮次已落盘消息），但缓存里的 running 工具尚未写入 store。
-      // 若只比长度，会丢掉 running 状态，切回时被推导成 idle。
-      const cacheHasRuntimeActivity =
-        cached.items.some(
-          (it) => it.role === 'tool' && (it as ToolConversationItem).status === 'running',
-        ) || Boolean(cached.adapterState.streamingContent) || Boolean(cached.adapterState.currentAssistantId);
-
-      if (cacheHasRuntimeActivity || cached.items.length > conversationItems.length) {
-        // cache 只作运行时补充；editResendable 一律以服务端 abortedTurn 为准
-        conversationItems = stripEditResendable(cached.items);
-        historyCursor = cached.historyCursor;
-        historyHasMore = cached.historyHasMore ?? false;
-        if (abortedTurn && typeof abortedTurn.userMessageIndex === 'number') {
-          const idx = abortedTurn.userMessageIndex;
-          conversationItems = conversationItems.map((it) =>
-            it.role === 'user' && it.sourceIndex === idx
-              ? { ...it, editResendable: true }
-              : it,
-          );
-        }
-        viewMode = cached.viewMode === 'history' ? 'hybrid' : cached.viewMode;
-        usedCacheItems = true;
-      } else if (cached.viewMode !== 'history') {
-        viewMode = cached.viewMode;
-      }
-    }
-
-    if (usedCacheItems && cached) {
-      this.conversationAdapter.restoreState(cached.adapterState);
-    } else {
-      this.conversationAdapter.reset();
-      // 预建的空缓存条目（窗口内无事件写入）用完即删，避免占 LRU 槽位
-      if (cached && cached.items.length === 0) {
-        this.conversationCache.delete(sessionId);
-      }
-      // 服务端在途 Run 盲窗 overlay：已定形消息由增量落盘保证在盘（history 权威），
-      // live 只补「未定形的流式正文 / running 工具」；恢复 adapter 状态让 WS 事件无缝续接
-      if (pageLive) {
-        const overlay = applyLiveRunOverlay(sessionId, conversationItems, pageLive);
-        conversationItems = overlay.items;
-        this.conversationAdapter.restoreState(overlay.adapterState);
-      }
-    }
-
-    // 兜底去重：同 toolCallId 只保留最后一条（历史与缓存可能各有一条）
-    const seenToolIds = new Set<string>();
-    conversationItems = conversationItems.filter((it) => {
-      if (it.role !== 'tool') return true;
-      const tcId = (it as ToolConversationItem).toolCallId;
-      if (seenToolIds.has(tcId)) return false;
-      seenToolIds.add(tcId);
-      return true;
-    });
-
-    const tools = this.deriveTools(conversationItems);
-    const hasRunningTool = tools.some(t => t.status === 'running');
-    const streamingContent = usedCacheItems
-      ? (cached?.adapterState.streamingContent ?? '')
-      : (pageLive?.streamingContent ?? '');
-    // 优先用缓存里的 runStatus（含 waiting：工具结束后下一轮 LLM 尚未吐 token）。
-    // 仅从 items 推导会把 waiting 丢成 idle。无本端缓存时用服务端 live 快照。
-    const cachedStatus = usedCacheItems ? cached?.runStatus : pageLive?.status;
-    const isActiveStatus =
-      cachedStatus === 'tools' || cachedStatus === 'streaming' || cachedStatus === 'waiting' || cachedStatus === 'sending';
-    const derivedRunStatus: RunStatus = hasRunningTool
-      ? 'tools'
-      : streamingContent
-        ? 'streaming'
-        : isActiveStatus
-          ? cachedStatus!
-          : 'idle';
-    // 切回后必须恢复 engineActive，否则迟到的 running/tools 状态会被忽略
-    const nextEngineActive =
-      derivedRunStatus === 'tools' || derivedRunStatus === 'streaming' || derivedRunStatus === 'waiting' || derivedRunStatus === 'sending';
-
-    // 重试状态与 runStatus 同理：只在缓存仍活跃时恢复，
-    // 否则「上次切走时正在重试、回来时 run 早已结束」会留下僵尸角标。
-    const restoredModelRetry = usedCacheItems && nextEngineActive ? (cached?.modelRetry ?? null) : null;
-
-    // 「活动会话」的两个投影（currentSession / chat）必须一起提交：
-    // 此前 currentSession 在 getSession 之后就被赋值，若后续任一 await 抛错，
-    // 会留下 currentSession=新会话、chat=旧会话的双真源，UI 与 rename/pin 补丁各认一个。
-    this.currentSession = view;
-    this.engineActive = nextEngineActive;
-    this.chat = {
-      sessionId,
-      agentId: view.meta.agentId,
-      viewMode,
-      conversation: conversationItems,
-      streamingContent,
-      runStatus: derivedRunStatus,
-      tools,
-      approvals,
-      questions,
-      clientToolCalls,
-      clientStreams: [],
-      clientStreamSamples: new Map(),
-      inspector: {
-        // 持久化的最近一次真值作底（重启/冷打开恢复显示）；运行时缓存（更新）优先
-        ...(typeof view.promptTokensActual === 'number' ? { promptTokensActual: view.promptTokensActual } : {}),
-        ...(typeof view.viewTokensEst === 'number' ? { viewTokensEst: view.viewTokensEst, viewTokensEstSource: 'restore' as const } : {}),
-        ...(typeof view.rawTokens === 'number' ? { rawTokens: view.rawTokens } : {}),
-        ...(typeof view.contextWindow === 'number' ? { contextWindow: view.contextWindow } : {}),
-        ...(cached?.inspector ?? {}),
-        // contextSize 按 asOf 取新（评审 F-3）：持久化底与运行时缓存各可能持更新值，
-        // 缓存不必然更新——谁新听谁的（冷恢复不回退压缩前读数，F8）
-        contextSize: ingestContextSize(
-          ingestContextSize(undefined, view.contextSize),
-          cached?.inspector?.contextSize,
-        ),
-      },
-      modelRetry: restoredModelRetry,
-      tasks,
-      schedules,
-    };
-    this.historyCursor = historyCursor;
-    this.historyHasMore = historyHasMore;
-
-    // 打开会话时拉取最近一次 System 装配快照 + Agent 数据面健康
-    // Observer REST 写回前必须确认 chat.sessionId 仍是本次 open 的目标
-    const openWriteSeq = this.beginObserverWrite('observatory');
-    try {
-      const layers = await this.client.getSessionContextLayers(sessionId);
-      const agentIdForHealth = view.meta.agentId;
-      const health = agentIdForHealth
-        ? await this.client.getAgentContextHealth(agentIdForHealth).catch(() => null)
-        : null;
-      const patch: Partial<InspectorState> = {};
-      if (layers) {
-        patch.contextLayers = layers;
-      }
-      if (health) {
-        patch.contextHealth = health;
-      }
-      // Observer 通道：打开会话时拉最近 Run 现场
-      try {
-        const runObs = await this.client.getSessionRunObservatory(sessionId);
-        patch.runObservatory = runObs.snapshot;
-        patch.observerStatus = runObs.observer ?? null;
-        if (runObs.snapshot?.runId) {
-          const runMsgs = await this.client.getSessionRunMessages(sessionId, {
-            phase: 'final',
-            runId: runObs.snapshot.runId,
-          });
-          patch.runMessages = runMsgs;
-          const llmMsgs = await this.client.getSessionRunMessages(sessionId, {
-            view: 'llm',
-            runId: runObs.snapshot.runId,
-          });
-          patch.runMessagesLlm = llmMsgs;
-        } else {
-          const runMsgs = await this.client.getSessionRunMessages(sessionId, { phase: 'final' });
-          patch.runMessages = runMsgs;
-          const llmMsgs = await this.client.getSessionRunMessages(sessionId, { view: 'llm' });
-          patch.runMessagesLlm = llmMsgs;
-        }
-      } catch {
-        // Observer REST 不可用不阻塞会话打开
-      }
-      // await 期间用户已切会话或已有更新的 open/refresh：丢弃本 patch
-      if (this.chat.sessionId === sessionId && openWriteSeq === this.observerWriteSeq.observatory) {
-        if (Object.keys(patch).length > 0) {
-          this.chat.inspector = { ...this.chat.inspector, ...patch };
-        }
-      }
-    } catch {
-      // 快照端点不可用不阻塞会话打开
-    }
-
-    this.subscribeSession(sessionId, view.meta.agentId);
-
-    // 订阅窗口校准：取 live 快照到订阅建立之间夹着若干 await，窗口内的流式
-    // delta 会永久丢失。订阅生效后重取一次 live，用最新现场重合成（applyLiveRunOverlay
-    // 幂等剔除旧合成条目）；Run 已结束则清干净合成残留。
-    if (pageLive) {
-      try {
-        const latest = await this.client.getSessionMessages(sessionId, {
-          limit: 1,
-          direction: 'backward',
-        });
-        const liveNow = latest.live ?? {
-          status: 'waiting' as const,
-          streamingContent: '',
-          streamingReasoning: '',
-          runningTools: [],
-        };
-        const overlay = applyLiveRunOverlay(sessionId, this.chat.conversation, liveNow);
-        this.chat.conversation = overlay.items;
-        this.chat.streamingContent = liveNow.streamingContent;
-        this.chat.tools = this.deriveTools(overlay.items);
-        this.chat.runStatus = overlay.items.some(
-          (it) => it.role === 'tool' && it.status === 'running',
-        )
-          ? 'tools'
-          : liveNow.streamingContent
-            ? 'streaming'
-            : latest.live
-              ? 'waiting'
-              : 'idle';
-        if (!latest.live) this.engineActive = false;
-        this.conversationAdapter.restoreState(overlay.adapterState);
-      } catch {
-        // 校准失败不影响会话打开（后续 WS 事件自愈）
-      }
-    }
-
-    // 订阅窗口校准（clientToolCalls）：chat 提交前到达的 pending/resolved 事件
-    // 会被会话过滤丢弃；订阅建立后重取一次并单调合并补齐，随后统一 dispatch
-    try {
-      const callsNow = await this.client.listClientToolCalls(sessionId);
-      // await 期间用户可能已切走（同上方 observer 写回口径）：丢弃本写回，
-      // 防 A 的 calls 并进 B 的 chat（merge 是并集，污染会滞留）
-      if (this.chat.sessionId === sessionId) {
-        this.chat.clientToolCalls = mergeClientToolCalls(this.chat.clientToolCalls, callsNow);
-      }
-    } catch {
-      // 校准失败不影响会话打开（下次重开 / live 事件补齐）
-    }
-
-    this.dispatch('session', new SessionEvent('session', { session: this.currentSession }));
-    this.dispatch('chat', new ChatEvent('chat', { conversation: this.chat.conversation }));
-    this.dispatch('conversation', new ConversationEvent('conversation', { items: this.chat.conversation }));
-    this.dispatch('viewMode', new ViewModeEvent('viewMode', { mode: this.chat.viewMode }));
-    this.dispatch('tool', new ToolEvent('tool', { tools: this.chat.tools }));
-    this.dispatch('stream', new StreamEvent('stream', { streaming: derivedRunStatus === 'streaming', content: streamingContent }));
-    this.dispatch('runStatus', new RunStatusEvent('runStatus', { status: derivedRunStatus }));
-    this.dispatch('approval', new ApprovalEvent('approval', { approvals: this.chat.approvals }));
-    this.dispatch('questions', new QuestionsEvent('questions', { questions: this.chat.questions }));
-    this.dispatch(
-      'clientToolCalls',
-      new ClientToolCallsEvent('clientToolCalls', { calls: this.chat.clientToolCalls }),
-    );
-    this.dispatch('inspector', new InspectorEvent('inspector', { inspector: this.chat.inspector }));
-    this.dispatch('tasks', new TasksEvent('tasks', { tasks: this.chat.tasks }));
-    this.dispatch('schedules', new SchedulesEvent('schedules', { schedules: this.chat.schedules ?? [] }));
-    void this.refreshSessionModel();
-
-    return view;
   }
-
   /**
    * 从历史会话切前缀建分支，并打开新会话。
    * `beforeIndex` = session.messages 绝对下标；新会话含 `[0, beforeIndex)`。
@@ -1538,14 +1552,19 @@ export class OctopiRuntimeStore extends EventTarget {
   }
 
   async createSession(agentId: string, options?: { sessionId?: string; metadata?: Record<string, unknown>; model?: string }): Promise<SessionSummary> {
+    // 新建会话 = 最新意图：作废在途 openSession，避免旧请求迟到覆盖新会话
+    this.openToken += 1;
+    this.opening = null;
     // 离开当前会话前先缓存，避免丢掉进行中的工具/流式状态
     this.cacheCurrentSession();
 
     // 若调用方指定了 sessionId，预建空缓存条目使 await 窗口内事件可写入
+    // （占位条目 historySeeded=false：不得在后续 openSession 里替代服务端历史）
     const knownId = options?.sessionId;
     if (knownId && !this.conversationCache.has(knownId)) {
       this.conversationCache.set(knownId, {
         items: [],
+        historySeeded: false,
         viewMode: 'history',
         adapterState: { toolIndex: {}, streamingContent: '' },
         inspector: {},
@@ -1918,6 +1937,13 @@ export class OctopiRuntimeStore extends EventTarget {
     if (event.type === 'session.removed') {
       const sid = (event.data as { sessionId?: string } | undefined)?.sessionId ?? eventSessionId;
       if (sid) this.dropSessionLocal(sid);
+      return;
+    }
+
+    // 打开窗口缓冲：目标会话在 openSession await 期间的事件先记录，快照提交后
+    // 按快照边界重放（否则会被当成后台事件写进零散占位缓存或被旧 chat 吞掉）
+    if (this.opening && eventSessionId && this.opening.sessionId === eventSessionId) {
+      this.opening.events.push(event);
       return;
     }
 
@@ -2522,20 +2548,15 @@ export class OctopiRuntimeStore extends EventTarget {
       nextRetry = null;
     }
 
-    const inspectorChanged = inspector !== cached.inspector;
-    if (
-      !result.changed &&
-      nextStatus === cached.runStatus &&
-      !inspectorChanged &&
-      nextRetry === cached.modelRetry
-    ) {
-      return;
-    }
-
+    // 一律写回：即使 items 未变，adapter 内部状态也可能已推进（engine.start 复位、
+    // toolIndex 等）；保留 historyCursor/historyHasMore，否则切回后无法继续向上分页。
+    // 不做「全等早退」：省一次 Map 写入换不来什么，漏一次状态就永久落后。
     this.conversationCache.set(sessionId, {
+      ...cached,
       items: result.changed ? result.items : cached.items,
+      historySeeded: cached.historySeeded !== false,
       viewMode: cached.viewMode === 'history' ? 'hybrid' : cached.viewMode,
-      adapterState: result.changed ? adapter.getState() : cached.adapterState,
+      adapterState: adapter.getState(),
       inspector,
       runStatus: nextStatus,
       modelRetry: nextRetry,

@@ -578,6 +578,8 @@ export interface MessagePage {
   total?: number;
   /** backward 模式下是否还有更早消息 */
   hasMore?: boolean;
+  /** 快照边界（服务端时钟）：打开窗口内只重放 timestamp ≥ snapshotAt 的事件 */
+  snapshotAt?: number;
   /** 在途 Run 现场快照（盲窗 overlay）：未定形流式正文 / running 工具；Run 不活跃缺省 */
   live?: import('../../protocols/live-run-tracker.js').LiveRunOverlay;
 }

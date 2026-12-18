@@ -132,6 +132,11 @@ export class ConversationAdapter {
   private emptyWarnedSessions = new Set<string>();
   /** 本次 run 内创建的 assistant item id（中止时按 run 圈定碎片范围） */
   private runAssistantIds: string[] = [];
+  /**
+   * 本 adapter 实例（两次 reset 之间）创建的 assistant item id：重放去重只能
+   * 针对来自 history/外部基线的 tail 条目，不得吞掉本会话内合法的新一轮同文回复
+   */
+  private adapterCreatedAssistantIds = new Set<string>();
   /** 本次 run 已收到中止信号（中止对碎片状态有最终解释权） */
   private runAborted = false;
 
@@ -151,6 +156,11 @@ export class ConversationAdapter {
     items: ConversationItem[],
   ): { items: ConversationItem[]; changed: boolean; streaming: StreamingState; toolIndex: Record<string, string> } {
     let changed = false;
+    // 时间基准取事件的服务端时间戳（与 history 消息时间同源）；缺省才退回本机时钟，
+    // 避免 history（服务端时钟）与 live（浏览器时钟）混排时跨时钟比较/显示漂移
+    const at = typeof event.timestamp === 'number' && Number.isFinite(event.timestamp)
+      ? event.timestamp
+      : Date.now();
 
     switch (event.type) {
       // ── LLM thinking delta（思考过程，不进正文） ──
@@ -163,7 +173,7 @@ export class ConversationAdapter {
           const item: AssistantConversationItem = {
             id: ConversationAdapter.makeId('ast'),
             role: 'assistant',
-            createdAt: Date.now(),
+            createdAt: at,
             sessionId,
             source: 'runtime',
             status: 'streaming',
@@ -173,6 +183,7 @@ export class ConversationAdapter {
           };
           this.currentAssistantId = item.id;
           this.runAssistantIds.push(item.id);
+          this.adapterCreatedAssistantIds.add(item.id);
           items = [...items, item];
         } else {
           items = items.map((it) =>
@@ -200,7 +211,7 @@ export class ConversationAdapter {
           const item: AssistantConversationItem = {
             id: ConversationAdapter.makeId('ast'),
             role: 'assistant',
-            createdAt: Date.now(),
+            createdAt: at,
             sessionId,
             source: 'runtime',
             status: 'streaming',
@@ -210,6 +221,7 @@ export class ConversationAdapter {
           };
           this.currentAssistantId = item.id;
           this.runAssistantIds.push(item.id);
+          this.adapterCreatedAssistantIds.add(item.id);
           items = [...items, item];
         } else {
           // 追加到已有 streaming item
@@ -252,7 +264,7 @@ export class ConversationAdapter {
         const toolItem: ToolConversationItem = {
           id: ConversationAdapter.makeId('tool'),
           role: 'tool',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           toolName: String(event.data?.toolName ?? 'unknown'),
@@ -337,32 +349,62 @@ export class ConversationAdapter {
         const hasToolCalls = Boolean((event.data as { hasToolCalls?: boolean } | undefined)?.hasToolCalls);
         // 失败轮（重试中的某次尝试失败）：部分流出不得标成 completed 冒充回复
         const isErrorStep = Boolean((event.data as { error?: boolean } | undefined)?.error);
-        if (this.currentAssistantId) {
-          items = items.map((it) =>
-            it.id === this.currentAssistantId && it.role === 'assistant'
-              ? {
-                  ...it,
-                  status: (this.runAborted
-                    ? 'aborted'
-                    : isErrorStep
-                      ? 'error'
-                      : 'completed') as 'completed' | 'error' | 'aborted',
-                  content: content || (it as AssistantConversationItem).content,
-                  reasoning:
-                    (it as AssistantConversationItem).reasoning || this.streamingReasoning || undefined,
-                }
-              : it,
+        /** 尾部（跳过 system 提示）若已是 completed assistant，返回其条目；否则 null */
+        const completedAssistantTail = (excludeId?: string): AssistantConversationItem | null => {
+          for (let i = items.length - 1; i >= 0; i--) {
+            const it = items[i]!;
+            if (it.id === excludeId) continue;
+            if (it.role === 'system') continue;
+            return it.role === 'assistant' && it.status === 'completed'
+              ? (it as AssistantConversationItem)
+              : null;
+          }
+          return null;
+        };
+        /** 该 tail 是否来自 history/外部基线（非本 adapter 本轮创建）且同文 */
+        const isReplayedDuplicate = (content: string, excludeId?: string): boolean => {
+          if (!content) return false;
+          const tail = completedAssistantTail(excludeId);
+          return Boolean(
+            tail &&
+            tail.content === content &&
+            !this.adapterCreatedAssistantIds.has(tail.id),
           );
-          this.lastTurnEndContent = content || undefined;
-          changed = true;
+        };
+        if (this.currentAssistantId) {
+          // 重放幂等：history/快照已含该条已完成 assistant 时，重放流式 delta 会新建
+          // 一条 streaming 碎片，这里发现同文外部 tail 即丢弃碎片，不产生重复气泡
+          if (isReplayedDuplicate(content, this.currentAssistantId)) {
+            items = items.filter((it) => it.id !== this.currentAssistantId);
+            this.lastTurnEndContent = content;
+            changed = true;
+          } else {
+            items = items.map((it) =>
+              it.id === this.currentAssistantId && it.role === 'assistant'
+                ? {
+                    ...it,
+                    status: (this.runAborted
+                      ? 'aborted'
+                      : isErrorStep
+                        ? 'error'
+                        : 'completed') as 'completed' | 'error' | 'aborted',
+                    content: content || (it as AssistantConversationItem).content,
+                    reasoning:
+                      (it as AssistantConversationItem).reasoning || this.streamingReasoning || undefined,
+                  }
+                : it,
+            );
+            this.lastTurnEndContent = content || undefined;
+            changed = true;
+          }
         } else if (content && !isErrorStep) {
           // 非流式 / 无 streaming item：按 run 内 content 指纹去重（事件重放 / 双通道投递）
           // engine.start / llm_stream_delta 会重置指纹，不会误吞跨 turn 的同文回复
-          if (content !== this.lastTurnEndContent) {
+          if (content !== this.lastTurnEndContent && !isReplayedDuplicate(content)) {
             const item: AssistantConversationItem = {
               id: ConversationAdapter.makeId('ast'),
               role: 'assistant',
-              createdAt: Date.now(),
+              createdAt: at,
               sessionId,
               source: 'runtime',
               status: 'completed',
@@ -371,6 +413,7 @@ export class ConversationAdapter {
             };
             items = [...items, item];
             this.runAssistantIds.push(item.id);
+            this.adapterCreatedAssistantIds.add(item.id);
             this.lastTurnEndContent = content;
             changed = true;
           }
@@ -384,7 +427,7 @@ export class ConversationAdapter {
           const notice: SystemConversationItem = {
             id: ConversationAdapter.makeId('sys'),
             role: 'system',
-            createdAt: Date.now(),
+            createdAt: at,
             sessionId,
             source: 'runtime',
             kind: 'warning',
@@ -413,7 +456,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'warning',
@@ -431,7 +474,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'warning',
@@ -454,7 +497,7 @@ export class ConversationAdapter {
           .map((m) => ({
             id: `sys-delegation-${String((m.metadata as { delegationId?: unknown } | undefined)?.delegationId ?? ConversationAdapter.makeId('sys'))}`,
             role: 'system' as const,
-            createdAt: Date.now(),
+            createdAt: at,
             sessionId,
             source: 'runtime' as const,
             kind: 'info' as const,
@@ -501,7 +544,7 @@ export class ConversationAdapter {
           const notice: SystemConversationItem = {
             id: ConversationAdapter.makeId('sys'),
             role: 'system',
-            createdAt: Date.now(),
+            createdAt: at,
             sessionId,
             source: 'runtime',
             kind: 'aborted',
@@ -543,7 +586,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'error',
@@ -569,7 +612,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'blocked',
@@ -596,7 +639,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: action === 'block' ? (terminal ? 'error' : 'blocked') : 'warning',
@@ -614,7 +657,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'truncated',
@@ -649,7 +692,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'truncated',
@@ -666,7 +709,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'warning',
@@ -684,7 +727,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'retry',
@@ -704,7 +747,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'warning',
@@ -739,7 +782,7 @@ export class ConversationAdapter {
         const notice: SystemConversationItem = {
           id: ConversationAdapter.makeId('sys'),
           role: 'system',
-          createdAt: Date.now(),
+          createdAt: at,
           sessionId,
           source: 'runtime',
           kind: 'tools_changed',
@@ -998,6 +1041,9 @@ export class ConversationAdapter {
     this.streamingContent = '';
     this.streamingReasoning = '';
     this.lastTurnEndContent = undefined;
+    this.adapterCreatedAssistantIds.clear();
+    this.runAssistantIds = [];
+    this.runAborted = false;
   }
 }
 

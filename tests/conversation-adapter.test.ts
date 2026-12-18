@@ -895,6 +895,54 @@ describe('ConversationAdapter', () => {
   });
 });
 
+describe('ConversationAdapter 重放幂等（hydration 缓冲事件重放）', () => {
+  const sid = 'replay-sid';
+
+  it('history 已含同文 assistant 时，重放流式 delta + step.end 不产生重复气泡', () => {
+    const history = ConversationAdapter.buildHistoryItems(
+      [
+        { role: 'user', content: 'q', timestamp: 100 },
+        { role: 'assistant', content: 'answer', timestamp: 200 },
+      ] as MessageRecord[],
+      sid,
+    );
+    const adapter = new ConversationAdapter();
+    let items = history;
+    let r = adapter.applyEvent(
+      { type: 'llm_stream_delta', timestamp: 210, data: { delta: 'ans' } },
+      sid,
+      items,
+    );
+    items = r.items;
+    r = adapter.applyEvent(
+      { type: 'step.end', timestamp: 220, data: { content: 'answer', phase: 'final' } },
+      sid,
+      items,
+    );
+    items = r.items;
+    const assistants = items.filter((i) => i.role === 'assistant');
+    expect(assistants).toHaveLength(1);
+    expect((assistants[0] as AssistantConversationItem).content).toBe('answer');
+  });
+
+  it('非流式重放 step.end：不因历史 tail 同文而重复追加', () => {
+    const history = ConversationAdapter.buildHistoryItems(
+      [
+        { role: 'user', content: 'q', timestamp: 100 },
+        { role: 'assistant', content: 'answer', timestamp: 200 },
+      ] as MessageRecord[],
+      sid,
+    );
+    const adapter = new ConversationAdapter();
+    const r = adapter.applyEvent(
+      { type: 'step.end', timestamp: 220, data: { content: 'answer', phase: 'final' } },
+      sid,
+      history,
+    );
+    expect(r.items.filter((i) => i.role === 'assistant')).toHaveLength(1);
+  });
+});
+
 describe('ConversationAdapter reasoning channel', () => {
   const sid = 'reason-sid';
 

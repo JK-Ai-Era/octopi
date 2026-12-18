@@ -109,6 +109,42 @@ describe('LiveRunTracker', () => {
     expect(live.status).toBe('waiting');
   });
 
+  it('批内已结束工具保留到 step 边界（并发工具执行中刷新/切会话不丢已完成卡片）', () => {
+    const t = new LiveRunTracker();
+    t.observe('s1', { type: 'tool.exec.start', data: { toolCallId: 'c1', toolName: 'file_read' }, timestamp: 10 });
+    t.observe('s1', { type: 'tool.exec.start', data: { toolCallId: 'c2', toolName: 'shell' }, timestamp: 11 });
+    t.observe('s1', {
+      type: 'tool.exec.end',
+      data: { toolCallId: 'c1', toolName: 'file_read', result: 'ok', purpose: '读文件' },
+      timestamp: 12,
+    });
+    let live = t.get('s1')!;
+    // 批内部分完成：running 只剩余下的，已完成的进 completedTools 保留现场
+    expect(live.runningTools.map((x) => x.toolCallId)).toEqual(['c2']);
+    expect(live.completedTools?.map((x) => x.toolCallId)).toEqual(['c1']);
+    expect(live.completedTools?.[0]).toMatchObject({
+      status: 'success',
+      result: 'ok',
+      purpose: '读文件',
+      endedAt: 12,
+    });
+    expect(live.status).toBe('tools');
+
+    t.observe('s1', {
+      type: 'tool.exec.end',
+      data: { toolCallId: 'c2', toolName: 'shell', hasError: true, result: 'boom' },
+      timestamp: 13,
+    });
+    live = t.get('s1')!;
+    expect(live.runningTools).toHaveLength(0);
+    expect(live.completedTools).toHaveLength(2);
+    expect(live.completedTools?.[1]).toMatchObject({ status: 'error', error: 'boom' });
+
+    // 下一个 step 边界（runner 已增量落盘工具消息）→ 现场收口
+    t.observe('s1', { type: 'step.start', data: {}, timestamp: 20 });
+    expect(t.get('s1')!.completedTools ?? []).toHaveLength(0);
+  });
+
   it('interrupted 清现场；model.call.error 可恢复不清现场', () => {
     const t1 = new LiveRunTracker();
     t1.observe('s1', { type: 'llm_stream_delta', data: { delta: 'x' } });
@@ -182,6 +218,45 @@ describe('applyLiveRunOverlay', () => {
     });
     expect(result.items).toHaveLength(1);
     expect(result.toolIndex).toEqual({});
+  });
+
+  it('completedTools 合成已完成工具条目（status/result），history 已有同 id 时以 history 为准', () => {
+    const result = applyLiveRunOverlay('s1', [baseItem], {
+      status: 'tools',
+      streamingContent: '',
+      streamingReasoning: '',
+      runningTools: [{ toolCallId: 'c2', name: 'shell', startedAt: 7, status: 'running' }],
+      completedTools: [
+        {
+          toolCallId: 'c1',
+          name: 'file_read',
+          startedAt: 5,
+          status: 'success',
+          result: 'content',
+          purpose: '读文件',
+          endedAt: 6,
+        },
+        {
+          toolCallId: 'done-1',
+          name: 'file_read',
+          startedAt: 2,
+          status: 'success',
+          result: 'stale',
+        },
+      ],
+    });
+    const tools = result.items.filter((it) => it.role === 'tool') as ToolConversationItem[];
+    expect(tools.map((t) => t.toolCallId)).toEqual(['done-1', 'c1', 'c2']);
+    const done = tools.find((t) => t.toolCallId === 'c1')!;
+    expect(done.status).toBe('success');
+    expect(done.result).toBe('content');
+    expect(done.purpose).toBe('读文件');
+    expect(done.endedAt).toBe(6);
+    expect(result.toolIndex['c1']).toBe(done.id);
+    expect(result.toolIndex['c2']).toBeDefined();
+    // history 已有 done-1：不重复合成、也不被 live 覆盖
+    expect(tools.filter((t) => t.toolCallId === 'done-1')).toHaveLength(1);
+    expect(result.toolIndex['done-1']).toBeUndefined();
   });
 
   it('空 live（无工具无流式）items 原样返回', () => {

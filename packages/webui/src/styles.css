@@ -328,7 +328,9 @@ pre { font-family: var(--font-mono); font-size: 13px; }
 .center-panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .center-header { padding: 10px 14px; border-bottom: 1px solid var(--color-border); background: var(--color-surface); flex-shrink: 0; }
 .center-header-row { display: flex; justify-content: space-between; align-items: center; }
-.conversation-scroll { flex: 1; padding: 14px 14px 14px 24px; overflow-y: auto; min-height: 0; }
+/* overflow-anchor: 会话区滚动由自身管理（钉底/分页补偿显式写入），
+   关闭浏览器滚动锚定以免卡片/布局高度变化自动改 scrollTop 干扰跟随意图判定 */
+.conversation-scroll { flex: 1; padding: 14px 14px 14px 24px; overflow-y: auto; min-height: 0; overflow-anchor: none; }
 /* 会话区包裹层：turn 定位轨 / 回底按钮的绝对定位锚 */
 .conversation-area { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 

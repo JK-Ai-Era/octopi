@@ -6,6 +6,45 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.11 (2026-12-19)
+
+### fix(webui/gateway): sticky-bottom follow survives tool bursts; session switch/refresh no longer loses or misorders history
+
+- **Problem 1 (auto-scroll)**: with concurrent tools, content growth/layout shifts could
+  be misread as the user scrolling up, stopping follow and leaving the newest card below
+  the fold; timeline reordering by mixed timestamps could also insert cards above the
+  viewport and trigger browser scroll anchoring.
+  - `conversation-follow` now tracks both the pinned `scrollTop` and pinned
+    `scrollHeight`: a scroll event only stops follow when the viewport actually moved up
+    without content growth; growth/layout shifts keep follow and request an immediate
+    re-pin. `ChatWorkspace` applies the re-pin and disables browser scroll anchoring on
+    the conversation scroller (which manages its own scrolling + prepend compensation).
+- **Problem 2 (incomplete / misordered history after switch or refresh)**:
+  - Conversation timeline no longer sorts conversation items by `createdAt`; item order
+    is the authoritative message/event order. History timestamps (server clock) and live
+    item timestamps (browser clock) were mixed and the same-ms id tie-break could put the
+    final reply before its execution steps. `mergeTimelineNodes` keeps conversation order
+    and only interleaves auxiliary nodes (approvals/questions/errors/files/views) by time.
+  - `ConversationAdapter.applyEvent` now uses the event's server timestamp for item
+    `createdAt`; `step.end` replay after hydration is idempotent against a same-content
+    history tail (without swallowing legitimate same-text new turns).
+  - `LiveRunTracker` keeps a tool batch's finished-but-not-yet-persisted tools
+    (`completedTools`) until the next step boundary, because agent-loop persists the tool
+    message only after the whole batch finishes; `applyLiveRunOverlay` synthesizes both
+    running and completed tools so a refresh mid-batch no longer drops finished cards.
+  - `openSession` hardening: events for the session being opened are buffered and
+    replayed after committing the snapshot (`timestamp >= snapshotAt`, new field on the
+    messages API) instead of landing in a placeholder cache that replaced the whole
+    history; placeholder cache entries are marked `historySeeded: false` and never
+    substitute server history; a complete cache now preserves history pagination cursors
+    and adapter state on background updates; concurrent opens are last-wins via an open
+    token (also guarding `ChatWorkspace.openSessionInner`); metadata panels are refreshed
+    after the sorted snapshot boundary.
+- **Tests**: new `conversation-timeline.test.ts`, refreshed `conversation-follow.test.ts`,
+  new `tests/web/runtime-open-session-hydration.test.ts`, plus `LiveRunTracker` /
+  `applyLiveRunOverlay` / `ConversationAdapter` replay regression cases. Full lint/build
+  green.
+
 ## v0.157.10 (2026-12-19)
 
 ### fix(webui): deleting/archiving the active session stays in the empty state instead of auto-opening another agent's session

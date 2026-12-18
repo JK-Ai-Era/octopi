@@ -6299,9 +6299,16 @@ export class Gateway {
     nextCursor?: string;
     total: number;
     hasMore: boolean;
+    /**
+     * 快照边界（服务端时钟，取在读盘之前）：打开会话时在窗口内收到的事件时间戳
+     * ≥ 该值才可能未被本快照覆盖，前端只重放这些事件（< 该值已反映在 messages/live 中）。
+     */
+    snapshotAt: number;
     /** 在途 Run 现场快照（盲窗 overlay）：未定形的流式正文 / running 工具；Run 不活跃缺省 */
     live?: import('../protocols/live-run-tracker.js').LiveRunOverlay;
   }> {
+    // load 之前取边界：事件时间戳早于它表示消息落盘早于读取开始，必在本次快照内
+    const snapshotAt = Date.now();
     const session = await this.store.load(sessionId);
     if (!session) {
       throw new Error(`Session "${sessionId}" not found`);
@@ -6323,6 +6330,7 @@ export class Gateway {
         nextCursor: start > 0 ? encodeCursor(start) : undefined,
         total,
         hasMore: start > 0,
+        snapshotAt,
         ...(live ? { live } : {}),
       };
     }
@@ -6336,6 +6344,7 @@ export class Gateway {
       nextCursor: nextOffset < total ? encodeCursor(nextOffset) : undefined,
       total,
       hasMore: nextOffset < total,
+      snapshotAt,
       ...(live ? { live } : {}),
     };
   }

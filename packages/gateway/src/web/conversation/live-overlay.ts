@@ -2,15 +2,18 @@
  * applyLiveRunOverlay — 在途 Run 盲窗 overlay → 会话视图合成
  *
  * 背景：已定形消息由转录增量落盘保证在盘（history 权威）；盲窗只剩
- * 「未定形的流式 assistant 正文」与「running 工具」。messages API 附带的
- * `live` 快照在 hydration 时合成运行态条目，刷新后无缝续接 WS 流式事件
+ * 「未定形的流式 assistant 正文」与「当前工具批次（running + 已结束但结果消息
+ * 尚未入转录）」——后者由 agent-loop 整批结束后一次性 push 工具消息，批内先
+ * 完成的工具在此前只存在于 live 现场。messages API 附带的 `live` 快照在
+ * hydration 时合成运行态条目，刷新/切会话后无缝续接 WS 流式事件
  * （adapterState 恢复到 ConversationAdapter）。
  *
  * 冲突规则：同 toolCallId / 同 id 已在 items 时以 items 为准（history 是
  * 权威；live 只补缺），不产生重复渲染。
  */
 
-import type { LiveRunOverlay } from '../../protocols/live-run-tracker.js';
+import { stripLegacyRichContent } from '@octopi-agent/engine/harness/context/tool-result-body.js';
+import type { LiveRunOverlay, LiveRunTool } from '../../protocols/live-run-tracker.js';
 import type { AdapterSnapshot } from './adapter.js';
 import type {
   AssistantConversationItem,
@@ -24,6 +27,34 @@ export interface LiveOverlayResult {
   toolIndex: Record<string, string>;
   /** 供 ConversationAdapter.restoreState：后续流式事件无缝接续 */
   adapterState: AdapterSnapshot;
+}
+
+function summarizeLiveTool(
+  sessionId: string,
+  tool: LiveRunTool,
+  fallbackAt: number,
+): ToolConversationItem {
+  const status = tool.status ?? 'running';
+  const isFinished = status === 'success' || status === 'error';
+  const result = isFinished ? stripLegacyRichContent(tool.result) : undefined;
+  return {
+    id: `live-tool-${tool.toolCallId}`,
+    role: 'tool',
+    createdAt: tool.startedAt ?? fallbackAt,
+    sessionId,
+    source: 'runtime',
+    toolName: tool.name,
+    toolCallId: tool.toolCallId,
+    purpose: tool.purpose,
+    status,
+    args: tool.args,
+    ...(isFinished ? { result } : {}),
+    ...(status === 'error'
+      ? { error: String(tool.error ?? tool.result ?? 'Tool failed') }
+      : {}),
+    ...(tool.endedAt !== undefined ? { endedAt: tool.endedAt } : {}),
+    expandable: true,
+  };
 }
 
 /**
@@ -40,6 +71,7 @@ export function applyLiveRunOverlay(
   live: LiveRunOverlay,
 ): LiveOverlayResult {
   const toolIndex: Record<string, string> = {};
+  const fallbackAt = live.capturedAt ?? Date.now();
   // 二次应用幂等：先剔除上次合成的残留（同 id 重建，防重复气泡）；无残留保持原数组引用
   const hasSynthetic = items.some(
     (it) => it.id === 'live-assistant' || it.id.startsWith('live-tool-'),
@@ -49,24 +81,17 @@ export function applyLiveRunOverlay(
     : items;
   const appended: ConversationItem[] = [];
 
-  for (const tool of live.runningTools) {
+  // 当前工具批次：running + 已结束未入转录，按 start 顺序合成；history 已含同
+  // toolCallId 时以 history 为权威，不重复合成
+  const liveTools = [...(live.runningTools ?? []), ...(live.completedTools ?? [])]
+    .slice()
+    .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+  for (const tool of liveTools) {
     const exists = base.some(
       (it) => it.role === 'tool' && (it as ToolConversationItem).toolCallId === tool.toolCallId,
     );
     if (exists) continue;
-    const toolItem: ToolConversationItem = {
-      id: `live-tool-${tool.toolCallId}`,
-      role: 'tool',
-      createdAt: tool.startedAt,
-      sessionId,
-      source: 'runtime',
-      toolName: tool.name,
-      toolCallId: tool.toolCallId,
-      purpose: tool.purpose,
-      status: 'running',
-      args: tool.args,
-      expandable: true,
-    };
+    const toolItem = summarizeLiveTool(sessionId, tool, fallbackAt);
     toolIndex[tool.toolCallId] = toolItem.id;
     appended.push(toolItem);
   }
@@ -82,7 +107,7 @@ export function applyLiveRunOverlay(
     const assistantItem: AssistantConversationItem = {
       id: 'live-assistant',
       role: 'assistant',
-      createdAt: Date.now(),
+      createdAt: fallbackAt,
       sessionId,
       source: 'runtime',
       status: 'streaming',
