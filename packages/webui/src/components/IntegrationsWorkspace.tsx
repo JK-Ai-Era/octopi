@@ -1,13 +1,12 @@
 /**
- * 「集成」页（arch/integrations-ux.md §2）：Master-Detail 布局。
+ * 「集成」页（arch/integrations-ux.md §2/§8）：Master-Detail 布局。
  *
  * 渠道实例（channels[] / 邮箱账号）是用户心智单位——左栏实例列表（稳定/少量），
- * 右栏是选中实例的「用法」：通知端点（出站「往哪发」，配对码授权）+ 驱动占位
- * （入站，随连接中心 P2/P3）。表单一律模态化，不内联展开（列表长度稳定）。
+ * 右栏是选中实例的两个页签：配置（通知端点出站 + 驱动占位）与活动（发送记录 +
+ * 回复收件箱，默认按当前实例归属过滤）。表单一律模态化，不内联展开（列表长度稳定）。
  *
  * 写路径走认证闸（匿名 503，A2 口径），编辑走 hash 乐观锁；配对码只回填、
- * 绝不在此展示（明文码只随渠道消息送达目标）。发送记录从 audit/notifications.jsonl
- * 投只读时间线（运行视图，不承载配置）。
+ * 绝不在此展示（明文码只随渠道消息送达目标）。活动为只读运行视图，不承载配置。
  */
 
 import QRCode from 'qrcode';
@@ -18,39 +17,14 @@ import {
   type ChannelInstanceSummaryDto,
   type EndpointInputDto,
   type EndpointSummaryDto,
-  type NotificationAuditRecordDto,
 } from '@octopi-agent/gateway/web/sdk/client';
 import { resolveDefaultBase } from '../gateway-base';
 import { getConsoleKey, getRegistryToken } from '../console-key';
 import { useT } from '../i18n/react';
-import { ReplyInboxPanel } from './ReplyInboxPanel';
+import { IntegrationActivityPanel } from './IntegrationActivityPanel';
 import { SchemaForm, schemaFormFields } from './SchemaForm';
 
-/** 发送记录条目（audit/notifications.jsonl 投影；read-only）——别名 SDK DTO 防漂移 */
-type DeliveryLogEntry = NotificationAuditRecordDto;
-
 type InstanceFilter = 'all' | 'email' | 'im' | 'other';
-
-/** 审计事件类型 → 本地化标签；未知类型原样显示（诚实回退，不硬造） */
-function auditTypeLabel(type: string, t: ReturnType<typeof useT>): string {
-  switch (type) {
-    case 'pairing_issued':
-      return t('integrations.timeline.issued');
-    case 'pairing_verified':
-      return t('integrations.timeline.verified');
-    case 'send_denied_rate_limit':
-    case 'send_denied_pairing':
-    case 'pairing_issue_refused':
-    case 'update_refused':
-      return t('integrations.timeline.denied');
-    case 'pairing_code_mismatch':
-    case 'pairing_send_failed':
-    case 'pairing_expired':
-      return t('integrations.timeline.failed');
-    default:
-      return type;
-  }
-}
 
 export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void }) {
   const t = useT();
@@ -72,9 +46,10 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
   const [instancesHash, setInstancesHash] = useState('');
   const [flash, setFlash] = useState<string | null>(null);
 
-  // ── Master-Detail：选中实例 + 筛选 ──
+  // ── Master-Detail：选中实例 + 筛选 + 右栏页签（配置 / 活动）──
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [filter, setFilter] = useState<InstanceFilter>('all');
+  const [detailTab, setDetailTab] = useState<'config' | 'activity'>('config');
 
   // ── 模态状态（新建实例 / 新建·编辑端点 / 配对）──
   const [showInstanceForm, setShowInstanceForm] = useState(false);
@@ -158,11 +133,6 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     result?: { status: string; qrContent?: string; message?: string };
     qrDataUrl: string;
   } | null>(null);
-
-  // ── 发送记录（audit/notifications.jsonl 只读时间线）──
-  const [deliveryLog, setDeliveryLog] = useState<DeliveryLogEntry[] | null>(null);
-  const [logLoading, setLogLoading] = useState(false);
-  const [logError, setLogError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -259,20 +229,6 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
       setError(err instanceof Error ? err.message : String(err));
     }
   }
-
-  // ── 发送记录加载（失败只在该区显式报，不污染主配置流）──
-  const loadDeliveryLog = useCallback(async () => {
-    setLogLoading(true);
-    setLogError(null);
-    try {
-      const rows = await client.listNotificationAuditLog();
-      setDeliveryLog(rows);
-    } catch (err) {
-      setLogError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLogLoading(false);
-    }
-  }, [client]);
 
   // ── 端点：新建 / 编辑（经模态）──
   const submitEndpoint = (form: EndpointInputDto, id?: string, hash?: string) =>
@@ -786,6 +742,30 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                   </div>
                 </div>
 
+                {/* ── 右栏页签：配置（端点/驱动） vs 活动（发送记录/回复收件箱）── */}
+                <div className="integration-detail-tabs" role="tablist" aria-label={selected.name}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'config'}
+                    className={detailTab === 'config' ? 'btn-tab btn-tab-active' : 'btn-tab'}
+                    onClick={() => setDetailTab('config')}
+                  >
+                    {t('integrations.detailTab.config')}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'activity'}
+                    className={detailTab === 'activity' ? 'btn-tab btn-tab-active' : 'btn-tab'}
+                    onClick={() => setDetailTab('activity')}
+                  >
+                    {t('integrations.detailTab.activity')}
+                  </button>
+                </div>
+
+                {detailTab === 'config' && (
+                  <>
                 {/* ── 通知端点（出站）── */}
                 <section className="integration-section">
                   <div className="integration-section-head">
@@ -922,51 +902,21 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                     {t('integrations.driversPlaceholder')}
                   </div>
                 </section>
+                  </>
+                )}
+
+                {detailTab === 'activity' && (
+                  <IntegrationActivityPanel
+                    client={client}
+                    instanceName={selected.name}
+                    endpoints={endpoints}
+                  />
+                )}
               </>
             )}
           </div>
         </div>
       )}
-
-      {/* ── 发送记录（audit/notifications.jsonl 只读时间线，运行视图）── */}
-      <section className="integration-section">
-        <div className="integration-section-head">
-          <strong>{t('integrations.timelineSection')}</strong>
-          <button
-            type="button"
-            className="btn-ghost small"
-            disabled={logLoading}
-            onClick={() => void loadDeliveryLog()}
-          >
-            {t('integrations.timeline.load')}
-          </button>
-        </div>
-        {logError && <div className="dialog-note">{logError}</div>}
-        {deliveryLog === null ? (
-          <p className="integration-item-sub">{t('integrations.timeline.idle')}</p>
-        ) : deliveryLog.length === 0 ? (
-          <p className="integration-item-sub">{t('integrations.timeline.empty')}</p>
-        ) : (
-          <div className="integration-timeline">
-            {deliveryLog.map((e, idx) => (
-              <div key={`${e.ts}-${idx}`} className="integration-timeline-row">
-                <span className="integration-timeline-time">
-                  {new Date(e.ts).toLocaleString()}
-                </span>
-                <span>{auditTypeLabel(e.type, t)}</span>
-                <span className="integration-item-sub">{e.endpointId}</span>
-                {e.detail && Object.keys(e.detail).length > 0 && (
-                  <span className="integration-item-sub">
-                    {Object.entries(e.detail)
-                      .map(([k, v]) => `${k}=${String(v)}`)
-                      .join(' · ')}
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
 
       {/* ── 模态：新建渠道实例 ── */}
       {showInstanceForm && (
@@ -1649,8 +1599,6 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
           </div>
         </div>
       )}
-      {/* ── 回复收件箱（arch/outbound-messaging.md §5：unlinked 可见面；只读）── */}
-      <ReplyInboxPanel client={client} />
     </div>
   );
 }

@@ -315,18 +315,28 @@ describe('IntegrationsWorkspace', () => {
     }
   });
 
-  it('发送记录：加载按钮拉取审计时间线并渲染本地化事件（#12/#23）', async () => {
+  it('活动页签：进入即自动加载发送记录，按选中实例归属过滤并渲染本地化事件', async () => {
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [instanceFixture({ name: 'email' })],
+      hash: 'h1',
+    });
+    mocks.listNotificationEndpoints.mockResolvedValue({
+      endpoints: [endpointFixture()],
+      errors: [],
+    });
     mocks.listNotificationAuditLog.mockResolvedValue([
-      { ts: 1, type: 'pairing_issued', endpointId: 'endpoint-a' },
+      { ts: 1_700_000_000_000, type: 'pairing_issued', endpointId: 'endpoint-a' },
     ]);
-    const { getByText } = render(<IntegrationsWorkspace />);
-    await waitFor(() => expect(getByText('发送记录')).toBeTruthy());
-    // 未加载前不谎称"暂无记录"（#13）
-    expect(getByText('点「加载发送记录」查看最近的发送 / 授权事件')).toBeTruthy();
-    fireEvent.click(getByText('加载发送记录'));
+    const { getByText, getByRole, container } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('邮箱A')).toBeTruthy());
+    // 配置页签不预加载活动数据
+    expect(mocks.listNotificationAuditLog).not.toHaveBeenCalled();
+    fireEvent.click(getByRole('tab', { name: '活动' }));
     await waitFor(() => expect(mocks.listNotificationAuditLog).toHaveBeenCalled());
-    // 已知类型本地化渲染（非原始枚举）
+    // 已知类型本地化渲染（非原始枚举）；端点显示名字而非裸 id
     await waitFor(() => expect(getByText('发码')).toBeTruthy());
+    expect(container.textContent).toContain('邮箱A');
+    expect(container.textContent).not.toContain('endpoint-a');
   });
 
   it('builtin 实例：不可删除、不建端点（按钮不渲染，明示原因），编辑可用（拍板 2026-12-15）', async () => {

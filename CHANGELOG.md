@@ -6,6 +6,29 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.12 (2026-12-19)
+
+### feat(webui): integrations page activity redesign, scrollable layout, readable audit feed
+
+- **Layout**: `.integration-workspace` now fills the shell and scrolls vertically with the
+  standard 16px page padding (previously overflow was clipped and content had no margin).
+- **Config / Activity split**: the selected-instance detail pane gained `配置 | 活动` tabs.
+  Delivery log and reply inbox moved out of the page footer into `IntegrationActivityPanel`
+  under the Activity tab, always scoped to the selected instance (audit by endpoint id of
+  the instance's endpoints, replies by channel instance name) with no scope toggle; both
+  sources auto-load on entering the tab, share one refresh button, surface failures
+  independently, and never render an empty state while loading.
+- **Audit feed readability**: all 13 notification audit event types are localized (unknown
+  types still fall back to the raw value); badge colors now use the real theme tokens
+  (`--color-ok/warn/info/error` + backgrounds, replacing nonexistent
+  `--color-success/--color-warning/--color-text-muted` references) so statuses are legible
+  in light and dark themes; detail fields are humanized (`expiresAt` → local time,
+  `changed` → localized field list, remaining `key: value`). Feed rows put the endpoint
+  name before the status badge for consistent alignment.
+- **Cleanup**: removed `ReplyInboxPanel` (superseded by `IntegrationActivityPanel`);
+  reply-inbox behavior pins (unlinked visibility, redaction, corrupt lines/load failure
+  surfacing, no fake empty while loading) migrated to `IntegrationActivityPanel.test.tsx`.
+
 ## v0.157.11 (2026-12-19)
 
 ### fix(webui/gateway): sticky-bottom follow survives tool bursts; session switch/refresh no longer loses or misorders history
