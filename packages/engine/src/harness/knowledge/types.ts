@@ -109,6 +109,13 @@ export interface KnowledgeSource {
   /** 归属租户域（写归属打标；读侧租户闸执法列） */
   tenantId?: string;
   /**
+   * 登记归属（哪个逻辑网关登记；读面漏斗 ∪ public、管理断言、事件可见性共用此锚）。
+   * 缺省 'default'（与列缺省一致）；随 register 的 opts 落行（缺口 #20 修复）。
+   */
+  registeredBy?: string;
+  /** 共享面：'public' 跨网关可见，'private'（缺省）仅登记网关可见 */
+  visibility?: 'public' | 'private';
+  /**
    * R5 围栏豁免标记（评审 MAJOR-3a，2026-11-28 拍板）：行指向运行时内部态但经 host 面/
    * 平台 admin 豁免登记（或宿主管线如附件检索）。ingest 读取复判按此标记放行。
    * 派生式单源：`fenceExempt = !无豁免围栏判定通过`（writer-service 落库口推导，勿手传）。
@@ -155,6 +162,7 @@ export type KnowledgeSourcePatch = Partial<
     | 'status'
     | 'coverage'
     | 'errors'
+    | 'visibility'
   >
 > & {
   scopeRef?: KnowledgeScopeRef;

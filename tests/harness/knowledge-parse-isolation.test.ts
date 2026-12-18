@@ -138,14 +138,17 @@ describe('parse isolation (workers / child process)', () => {
     const db = await KnowledgeDatabase.create({ dbPath });
     const sources = new KnowledgeSourceStore(db);
     const index = new KnowledgeIndexStore(db);
-    // 注意：直写 store.register 不打 registered_by（真实写路径 registerSource 才打网关归属），
-    // 行上落列缺省 'default'——请求 token 的 gatewayId 必须与之对齐，否则网关漏斗会正确拒掉
-    sources.register({
-      kind: 'directory',
-      location: corpus,
-      scopeRef: { level: 'global', key: 'global' },
-      displayName: 'corpus-warn-e2e',
-    });
+    // 归属真写（缺口 #20 修复锁定）：register 的 opts.registeredBy 落 source 行，
+    // 请求 token 的 gatewayId 与之一致才过网关漏斗
+    sources.register(
+      {
+        kind: 'directory',
+        location: corpus,
+        scopeRef: { level: 'global', key: 'global' },
+        displayName: 'corpus-warn-e2e',
+      },
+      { registeredBy: 'gw-test' },
+    );
     const src = sources.list()[0]!;
     await index.upsertFile({
       sourceId: src.id,
@@ -171,7 +174,7 @@ describe('parse isolation (workers / child process)', () => {
     const verify = await KnowledgeDatabase.create({ dbPath });
     const vStore = new KnowledgeSourceStore(verify);
     const vList = vStore.list();
-    const gateIdentity = { tenantId: 'default', gatewayId: 'default' };
+    const gateIdentity = { tenantId: 'default', gatewayId: 'gw-test' };
     const vVisible = vStore.listVisible('agent-1', undefined, gateIdentity);
     const persisted = vList.length;
     const s = vList[0];
@@ -193,7 +196,7 @@ describe('parse isolation (workers / child process)', () => {
     const handle = await startKnowledgeServiceProcess({
       dbPath,
       port: 0,
-      tokens: [{ token: 'test-token', tenantId: 'default', gatewayId: 'default' }],
+      tokens: [{ token: 'test-token', tenantId: 'default', gatewayId: 'gw-test' }],
       models: {
         // 配置有效但端点必死：运行期精排调用失败 → 降级 warn（全链真实走 IPC）
         rerank: { baseUrl: await deadEndpointUrl(), model: 'stub-reranker' },

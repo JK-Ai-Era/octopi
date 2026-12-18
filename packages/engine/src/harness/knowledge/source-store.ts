@@ -120,6 +120,10 @@ function rowToSource(row: Record<string, unknown>): KnowledgeSource {
     },
     sync: { ...DEFAULT_SYNC, ...sync },
     tenantId: String(row.tenant_id ?? 'default'),
+    // 归属三列 NOT NULL DEFAULT（db.ts 建表/迁移同款）：读取归一到列缺省；visibility
+    // 非 'public' 一律归 'private'（与漏斗语义一致，历史脏串不放行）
+    registeredBy: String(row.registered_by ?? 'default'),
+    visibility: row.visibility === 'public' ? 'public' : 'private',
     fenceExempt: Number(row.fence_exempt ?? 0) === 1,
     status: String(row.status) as KnowledgeSource['status'],
     coverage: row.coverage == null ? undefined : Number(row.coverage),
@@ -177,7 +181,12 @@ export class KnowledgeSourceStore {
    */
   register(
     input: KnowledgeSourceInput,
-    opts?: { tenantId?: string; registeredBy?: string; visibility?: string; fenceExempt?: boolean },
+    opts?: {
+      tenantId?: string;
+      registeredBy?: string;
+      visibility?: 'public' | 'private';
+      fenceExempt?: boolean;
+    },
   ): KnowledgeSource {
     const now = Date.now();
     const id = input.id ?? `ks_${randomUUID().slice(0, 12)}`;
@@ -192,6 +201,11 @@ export class KnowledgeSourceStore {
       scopeRef,
       sync: { ...DEFAULT_SYNC, ...input.sync },
       tenantId: opts?.tenantId ?? 'default',
+      // 归属三列真写行（缺口 #20 修复）：此前 registeredBy/visibility 不进 INSERT、tenantId
+      // 只落领域对象——source 行静默吃列缺省，声明归属 A、落库 default（fail-silent 归属谎言）。
+      // 缺省与列缺省对齐；同 id 重注册 = 整行重写（含归属，与整行快照语义一致）。
+      registeredBy: opts?.registeredBy ?? 'default',
+      visibility: opts?.visibility ?? 'private',
       // 豁免标记只认 opts（服务端推导，writer-service deriveFenceExempt）——绝不从 input 取
       fenceExempt: opts?.fenceExempt === true,
       status: input.status ?? 'pending',
@@ -209,10 +223,12 @@ export class KnowledgeSourceStore {
     };
     if (scopeRef.level === 'project') {
       // 项目行必须与源同域登记（归属打标在写路径；同 key 可跨域各一行）。
-      // platform 域隐式登记 = 隐式共享库（评审 M2）：显式 createProject 才能造 private 平台项目
+      // platform 域隐式登记 = 隐式共享库（评审 M2）：显式 createProject 才能造 private 平台项目。
+      // 源 visibility ≠ 项目 visibility（评审 MAJOR-1）：项目 public 只走 registerProject 的
+      // allowPublic + platform-claim 双闸，wire 的源共享面绝不联动项目行——否则绕闸。
       this.createProject(scopeRef.key, undefined, {
         ...opts,
-        visibility: opts?.tenantId === PLATFORM_TENANT_ID ? 'public' : opts?.visibility,
+        visibility: opts?.tenantId === PLATFORM_TENANT_ID ? 'public' : undefined,
       });
     }
     this.upsertRow(source);
@@ -262,6 +278,7 @@ export class KnowledgeSourceStore {
         ? { hiddenFromCatalog: patch.hiddenFromCatalog }
         : {}),
       ...(patch.fenceExempt !== undefined ? { fenceExempt: patch.fenceExempt } : {}),
+      ...(patch.visibility !== undefined ? { visibility: patch.visibility } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.coverage !== undefined ? { coverage: patch.coverage } : {}),
       ...(patch.errors !== undefined ? { errors: patch.errors } : {}),
@@ -1277,8 +1294,8 @@ export class KnowledgeSourceStore {
           errors_json, display_name, description, generated_description,
           generated_description_source,
           catalog_priority, hidden_from_catalog, fence_exempt, auth_ref, network_json, discover_json,
-          last_polled_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          last_polled_at, created_at, updated_at, tenant_id, registered_by, visibility
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           kind=excluded.kind,
           location=excluded.location,
@@ -1299,7 +1316,10 @@ export class KnowledgeSourceStore {
           network_json=excluded.network_json,
           discover_json=excluded.discover_json,
           last_polled_at=excluded.last_polled_at,
-          updated_at=excluded.updated_at`,
+          updated_at=excluded.updated_at,
+          tenant_id=excluded.tenant_id,
+          registered_by=excluded.registered_by,
+          visibility=excluded.visibility`,
       )
       .run(
         source.id,
@@ -1324,6 +1344,10 @@ export class KnowledgeSourceStore {
         source.lastPolledAt ?? null,
         source.createdAt,
         source.updatedAt,
+        // 归属三列（缺口 #20）：NOT NULL DEFAULT 列——缺字段归一到列缺省，绝不写 NULL
+        source.tenantId ?? 'default',
+        source.registeredBy ?? 'default',
+        source.visibility ?? 'private',
       );
   }
 }

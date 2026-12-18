@@ -6,6 +6,41 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.15 (2026-12-19)
+
+### fix(knowledge): stamp source ownership at register; fold the patch-UPDATE side channels into upsertRow
+
+- **Problem** (design-record gap #20): `KnowledgeSourceStore.register`'s
+  `opts.registeredBy`/`visibility` — and `tenantId` — never reached the
+  `knowledge_sources` row (`upsertRow` did not write the columns), while the returned
+  domain object claimed `tenantId`. Callers declaring ownership A silently got column
+  defaults (`default`/`private`): the read funnel and management asserts then judged the
+  row as someone else's (fail-silent ownership lie). The production write path only worked
+  around it with a raw patch UPDATE — two write paths for one piece of state.
+- **Fix**: `register` writes all three columns in the single `upsertRow` statement
+  (conflict-update included); `rowToSource` round-trips them (columns are
+  `NOT NULL DEFAULT`; missing fields normalize to the defaults, `visibility` non-`public`
+  normalizes to `private`). The `registerSource`/`updateSource` side-channel UPDATEs are
+  deleted — ownership and visibility flow through the store's single writer. Wire
+  anti-forgery stripping is unchanged.
+- **Independent review (1 major / 4 minor / 1 nit, all dispositioned)**:
+  - MAJOR-1: routing wire `visibility` through `register` opts also leaked into implicit
+    `createProject` — a source-level `visibility:'public'` could flip the **project** row
+    public, bypassing the `allowPublic` + platform-claim gates. Source visibility no longer
+    touches project rows (regression-locked).
+  - MINOR-1: the "legacy NULL round-trip" claim deleted — those columns are
+    `NOT NULL DEFAULT`; a `?? null` write would have hit the constraint.
+  - MINOR-2: `updateSource` had lost its `typeof === 'string'` guard on `patch.visibility`
+    (`null` → NOT NULL 500). The governance enum is now validated at the wire boundary:
+    `visibility` accepts only `'public' | 'private'` (types narrowed accordingly); anything
+    else fails loud as a 400-class error instead of being silently written or crashing.
+  - MINOR-3: re-registering an existing id rewrites ownership (whole-row snapshot
+    semantics) — documented on `register` and pinned by test.
+  - MINOR-4: tests assert persisted row fields (not just in-memory results) and cover the
+    writer-service paths (identity strip, platform-no-claim parity, update visibility).
+- **Tests**: `tests/harness/knowledge-source-ownership.test.ts` (11); the warn-IPC e2e
+  fixture re-pins true gateway ownership (`gw-test`) end-to-end.
+
 ## v0.157.14 (2026-12-19)
 
 ### docs(knowledge): document multi-gateway registration ownership semantics

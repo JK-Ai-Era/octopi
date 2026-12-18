@@ -384,6 +384,16 @@ export class LocalKnowledgeWriteService implements KnowledgeWriteService {
     }
   }
 
+  /** 治理枚举校验（wire 边界单源，评审 MINOR-2）：undefined=缺省 private；脏值 fail-loud */
+  private parseVisibility(value: unknown): 'public' | 'private' {
+    if (value === undefined) return 'private';
+    if (value === 'public' || value === 'private') return value;
+    throw Object.assign(
+      new Error(`invalid visibility: ${String(value)} (expected 'public' | 'private')`),
+      { code: 'bad_request' },
+    );
+  }
+
   async registerSource(
     identity: WriteIdentity,
     rawInput: Record<string, unknown>,
@@ -394,6 +404,10 @@ export class LocalKnowledgeWriteService implements KnowledgeWriteService {
     delete input.registered_by;
     delete input.tenantId;
     delete input.tenant_id;
+    // visibility 是治理面字段：wire 传值合法（现状语义）但仅限治理枚举，一律走 opts 通道
+    // 由 register 落行——与 registeredBy/tenantId 同纪律，不从 input 直取（缺口 #20 收编）
+    const visibility = this.parseVisibility(input.visibility);
+    delete input.visibility;
     // location 形态闸（写入口唯一真相，评审 MAJOR-5）：去包裹引号/空白 + 本地源必须
     // 已是 canonical 形态（登记面传 isKnowledgeLocationAllowed 裁决出的 canonical；形态
     // 不自洽 = 非 canonical 输入或判定后被换向 → 拒，不替调用方 resolve=不洗白）。
@@ -417,6 +431,7 @@ export class LocalKnowledgeWriteService implements KnowledgeWriteService {
     const src = this.sources.register(input as unknown as KnowledgeSourceInput, {
       tenantId: ownerTenant,
       registeredBy: identity.gatewayId,
+      visibility,
       // MAJOR-3a 豁免标记（派生式单源）：指向内部态的行标 1（host 面/平台 admin 豁免登记或
       // 宿主管线），ingest 读取复判按行上标记放行；服务端推导，绝不接受 wire 声明
       fenceExempt: deriveFenceExempt(
@@ -426,17 +441,6 @@ export class LocalKnowledgeWriteService implements KnowledgeWriteService {
         input.location as string,
       ),
     });
-    this.db.raw
-      .prepare(
-        `UPDATE knowledge_sources SET registered_by = ?, visibility = ?, tenant_id = ?
-         WHERE id = ?`,
-      )
-      .run(
-        identity.gatewayId,
-        typeof input.visibility === 'string' ? input.visibility : 'private',
-        ownerTenant,
-        src.id,
-      );
     void this.ingest.ingestSource(src.id, { full: true }).catch((e) => {
       console.warn(
         `[Knowledge] auto-ingest after register failed (${src.id}): ${e instanceof Error ? e.message : String(e)}`,
@@ -473,14 +477,11 @@ export class LocalKnowledgeWriteService implements KnowledgeWriteService {
         ),
       };
     }
-    const updated = this.sources.update(sourceId, patch as never);
-    if (!updated) return null;
-    if (typeof patch.visibility === 'string') {
-      this.db.raw
-        .prepare('UPDATE knowledge_sources SET visibility = ? WHERE id = ?')
-        .run(patch.visibility, sourceId);
-    }
-    return updated;
+    // patch.visibility 经 store.update 落行（upsertRow 单源）；越权面由上方归属断言把关。
+    // 治理枚举在 wire 边界校验（评审 MINOR-2）：脏值 fail-loud，不再静默忽略或撞 NOT NULL 500
+    const next: Record<string, unknown> = { ...patch };
+    if (next.visibility !== undefined) next.visibility = this.parseVisibility(next.visibility);
+    return this.sources.update(sourceId, next as never);
   }
 
   async removeSource(
