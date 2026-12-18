@@ -199,6 +199,8 @@ export const zh = {
   'contextRuntime.messageSlotsTitle': '消息插槽 · turn_context',
   'contextRuntime.messageSlotsHint':
     '非 ContextLayer 承载的消息侧槽位（knowledge_grounding / session_attachments）；不进 system prompt，独立分账',
+  'contextRuntime.messageSlotsEmpty':
+    '本轮未注入消息插槽（无 knowledge_grounding / session_attachments）。短问句可能未触发知识检索；附件槽仅在该条消息带附件时出现。',
   'contextRuntime.slotShort': '插槽',
   'contextRuntime.slotPlacementLabel': '易变 · 插槽',
   'contextRuntime.slotKnowledgeGrounding': '知识检索',
@@ -493,6 +495,8 @@ export const en: Record<keyof typeof zh, string> = {
   'contextRuntime.messageSlotsTitle': 'Message slots · turn_context',
   'contextRuntime.messageSlotsHint':
     'Message-side slots not carried by ContextLayers (knowledge_grounding / session_attachments); never in the system prompt, accounted separately',
+  'contextRuntime.messageSlotsEmpty':
+    'No message slots injected this turn (no knowledge_grounding / session_attachments). Short queries may not trigger knowledge retrieval; the attachment slot appears only when the message carries attachments.',
   'contextRuntime.slotShort': 'slots',
   'contextRuntime.slotPlacementLabel': 'Volatile · slot',
   'contextRuntime.slotKnowledgeGrounding': 'Knowledge retrieval',

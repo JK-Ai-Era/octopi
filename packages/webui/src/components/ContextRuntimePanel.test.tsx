@@ -171,4 +171,34 @@ describe('ContextRuntimePanel 压缩 elapsed tick', () => {
     expect(screen.getAllByText(/knowledge_grounding/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/session_attachments/).length).toBeGreaterThan(0);
   });
+
+  it('无消息插槽时显示显式空态而非隐藏子块', () => {
+    const inspector = {
+      compact: { active: false },
+      contextLayers: {
+        sessionId: 's1',
+        systemBudget: 8000,
+        usedTokens: 100,
+        usedSnapshotTokens: 100,
+        shares: {},
+        enabledLayerIds: ['memory'],
+        layers: [
+          {
+            id: 'memory',
+            placement: 'snapshot',
+            status: 'included',
+            included: true,
+            tokens: 100,
+            priority: 30,
+            order: 60,
+            droppable: true,
+          },
+        ],
+      },
+    } as unknown as InspectorState;
+    renderPanel(inspector);
+    expect(screen.getByText('消息插槽 · turn_context')).toBeTruthy();
+    expect(screen.getByText(/本轮未注入消息插槽/)).toBeTruthy();
+    cleanup();
+  });
 });

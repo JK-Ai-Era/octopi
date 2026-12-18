@@ -777,15 +777,17 @@ export function ContextRuntimePanel({
               {snapshotRows.length > 0 && (
                 <div className="ctx-stack">{snapshotRows.map(renderLayerItem)}</div>
               )}
-              {messageSlots.length > 0 && (
-                <div style={{ marginTop: 10 }}>
-                  <div className="ctx-section-title">{t('contextRuntime.messageSlotsTitle')}</div>
-                  <div className="small muted" style={{ marginBottom: 6 }}>
-                    {t('contextRuntime.messageSlotsHint')}
-                  </div>
-                  <div className="ctx-stack">{messageSlots.map(renderSlotItem)}</div>
+              <div style={{ marginTop: 10 }}>
+                <div className="ctx-section-title">{t('contextRuntime.messageSlotsTitle')}</div>
+                <div className="small muted" style={{ marginBottom: 6 }}>
+                  {t('contextRuntime.messageSlotsHint')}
                 </div>
-              )}
+                {messageSlots.length > 0 ? (
+                  <div className="ctx-stack">{messageSlots.map(renderSlotItem)}</div>
+                ) : (
+                  <div className="ctx-empty small">{t('contextRuntime.messageSlotsEmpty')}</div>
+                )}
+              </div>
             </>
           ) : (
             <div className="ctx-empty">

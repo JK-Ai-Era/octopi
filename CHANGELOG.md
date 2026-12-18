@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.4 (2026-12-18)
+
+### fix(webui): always render the message-slots sub-block with an explicit empty state
+
+- The Context panel volatile group previously hid the "Message slots · turn_context"
+  sub-block when `messageSlots` was empty, so a turn without grounding or attachments
+  looked like the feature was missing. The sub-block now always renders inside the
+  volatile group and shows an explicit empty hint ("No message slots injected this turn
+  (no knowledge_grounding / session_attachments)…") when no slot was injected. zh/en copy
+  and panel test added.
+
 ## v0.157.3 (2026-12-18)
 
 ### feat(context): message slots (knowledge_grounding / session_attachments) in the Context panel volatile group + plugin snapshot accounting
