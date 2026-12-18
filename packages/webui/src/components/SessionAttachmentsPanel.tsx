@@ -4,10 +4,11 @@
  *
  * 弹层用 backdrop 关闭（不依赖 document 事件时序，避免与 React 点击抢序）。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   OctopiClient,
   type SessionAttachmentDto,
+  type SessionAttachmentLimitsDto,
 } from '@octopi-agent/gateway/web/sdk/client';
 import { useT } from '../i18n/react';
 
@@ -16,6 +17,9 @@ function formatSize(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
   return `${(n / 1024 / 1024).toFixed(1)}MB`;
 }
+
+/** 用量达 80% 起软提示（引导走归入项目/删除出口）；硬顶仍在上传处 fail-loud */
+const NEAR_LIMIT_RATIO = 0.8;
 
 export function SessionAttachmentsPanel({
   client,
@@ -29,6 +33,7 @@ export function SessionAttachmentsPanel({
   onToast?: (msg: string) => void;
 }) {
   const [items, setItems] = useState<SessionAttachmentDto[]>([]);
+  const [limits, setLimits] = useState<SessionAttachmentLimitsDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
@@ -52,16 +57,30 @@ export function SessionAttachmentsPanel({
     return () => document.removeEventListener('keydown', onKey);
   }, [menuFor, promoteFor, closeOverlays]);
 
+  const refreshSeq = useRef(0);
   const refresh = useCallback(async () => {
-    if (!client || !sessionId) {
+    const seq = ++refreshSeq.current;
+    const sid = sessionId;
+    if (!client || !sid) {
       setItems([]);
+      setLimits(null);
       return;
     }
     try {
       setError(null);
-      const list = await client.listSessionAttachments(sessionId);
+      // 列表与限额并行：限额是服务级常量、仅展示用，不应拖长 refresh（及 delete/promote 的 busy 锁）
+      const [list, limitsResult] = await Promise.all([
+        client.listSessionAttachments(sid),
+        client.getSessionAttachmentLimits(sid).catch(() => {
+          // 限额拉取失败仅隐藏用量行（可选展示，不伪造数据）；硬顶仍在上传处 fail-loud 拒绝
+          return null;
+        }),
+      ]);
+      if (refreshSeq.current !== seq) return; // 会话已切换/已有更新 refresh：丢弃过期响应
       setItems(list);
+      setLimits(limitsResult);
     } catch (err) {
+      if (refreshSeq.current !== seq) return;
       setError(err instanceof Error ? err.message : String(err));
     }
   }, [client, sessionId]);
@@ -109,6 +128,12 @@ export function SessionAttachmentsPanel({
     setMenuFor(id);
   };
 
+  const totalBytes = items.reduce((sum, a) => sum + a.sizeBytes, 0);
+  const nearLimit =
+    limits != null &&
+    (items.length >= limits.maxFiles * NEAR_LIMIT_RATIO ||
+      totalBytes >= limits.maxTotalBytes * NEAR_LIMIT_RATIO);
+
   if (!sessionId) {
     return <div className="small muted">{t('sessionAttachments.noSession')}</div>;
   }
@@ -122,6 +147,25 @@ export function SessionAttachmentsPanel({
         </button>
       </div>
       {error && <div className="kn-error small">{error}</div>}
+      {limits && (
+        <div className="small muted" style={{ marginTop: 4 }}>
+          {t('sessionAttachments.usage', {
+            files: `${items.length}/${limits.maxFiles}`,
+            size: `${formatSize(totalBytes)}/${formatSize(limits.maxTotalBytes)}`,
+            perFile: formatSize(limits.maxFileBytes),
+          })}
+          {nearLimit && (
+            <span
+              className="kn-warn kn-warn-inline"
+              role="status"
+              aria-live="polite"
+              style={{ marginLeft: 6 }}
+            >
+              {t('sessionAttachments.nearLimit')}
+            </span>
+          )}
+        </div>
+      )}
       {items.length === 0 ? (
         <div className="small muted" style={{ marginTop: 8 }}>
           {t('sessionAttachments.empty')}

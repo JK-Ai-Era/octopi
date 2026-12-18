@@ -6,6 +6,38 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.8 (2026-12-18)
+
+### feat(attachments): session attachment limit recalibration — 32 files / 100MB per file / 500MB total, plus near-cap usage hint
+
+- **Why**: `maxFiles: 8` guarded an implicit "per-turn reference corpus" assumption while real
+  usage is a session working set that accumulates; the count maps to no real resource (disk is
+  billed by bytes via `maxTotalBytes`, per-turn context by `inject.*` budgets), so normal
+  accumulation hit a hard wall long before any resource was strained. PDFs/PPTs also tripped
+  the 25MB per-file cap easily.
+- **Change** (limit defaults: explicit `knowledge.attachments.*` overrides keep winning):
+  - `DEFAULT_ATTACHMENT_LIMITS`: 8 files / 25MB per file / 50MB total → **32 / 100MB / 500MB**
+    (`octopi.example.json` mirrors the values; `arch/knowledge-session-attachments.md` §4.1 now
+    records the limit→resource mapping "one resource, one gate" and the tuning rationale).
+  - **Soft top**: new `GET /api/v1/sessions/:id/attachments/limits` (+ SDK
+    `OctopiClient.getSessionAttachmentLimits`) feeds a usage line in the attachments panel
+    (`用量 3/32 个 · 12MB/500MB`); at ≥80% of either dimension a near-limit hint steers users to
+    the exits (promote to project / delete). Hard caps still reject fail-loud at upload; a
+    failed limits fetch only hides the optional usage line (no fabricated data).
+  - **Transport**: the upload request-body cap is now derived from the effective limits
+    (`max(maxBodyBytes, ⌈4/3 × max(maxFileBytes, maxTotalBytes)⌉ + 64KB)`, base64 inflation)
+    so the transport never undercuts the configured caps — a 100MB file used to be rejected
+    by a 64MiB body cap (~48MiB raw) while the config claimed 100MB. Oversize requests now
+    fail **413 payload_too_large** instead of falling into the generic 500. (JSON+base64
+    batch transport itself remains; streaming/multipart is future work.)
+- **Verification**: tests pin the new defaults (accumulating >8 files under defaults), the
+  routes (derived upload body cap passes what `maxBodyBytes` alone would reject; oversize →
+  413; `limits` never resolves as an attachment id under DELETE), and the panel meter /
+  near-limit warning (both count- and byte-side thresholds) / failure degradation.
+  Full suite green; `npm run lint` green.
+
+---
+
 ## v0.157.7 (2026-12-18)
 
 ### fix(gateway): interjection late-reply capture — admission anchor moved into the run event stream

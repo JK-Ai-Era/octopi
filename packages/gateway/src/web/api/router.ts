@@ -18,6 +18,14 @@ import { DEFAULT_TENANT_ID, PLATFORM_TENANT_ID } from '@octopi-agent/core/types.
 import { isKnowledgeLocationAllowed } from '@octopi-agent/engine/harness/knowledge/location.js';
 import { OnboardingService, OnboardingStepInvalidError } from './onboarding.js';
 
+/** 请求体超限（readBody 抛出）：属客户端可修正的传输失败，对外映射 413，不落 500 */
+class RequestBodyTooLargeError extends Error {
+  constructor(limitBytes: number) {
+    super(`Request body too large (limit: ${Math.round(limitBytes / 1024)}KB)`);
+    this.name = 'RequestBodyTooLargeError';
+  }
+}
+
 export interface WebApiRouterOptions {
   gateway: Gateway;
   basePath?: string;
@@ -1362,8 +1370,17 @@ export class WebApiRouter {
         return this.json(res, 200, { ok: true, data: items });
       }
       if (attachmentsMatch && method === 'POST') {
-        // 附件上传：提高 body 上限（base64 会膨胀）
-        const body = await this.readBody(req, Math.max(this.maxBodyBytes, 64 * 1024 * 1024));
+        // 附件上传 body 上限从服务端生效限额推导（base64 膨胀 4/3 + JSON 开销余量）：
+        // 传输闸不得低于配置限额，否则配置宣称的上限不可达（如 100MB 单文件被 64MB
+        // 请求体截断）。整批上传的合法上界 = 会话可持有总量（maxTotalBytes），
+        // 单文件由 maxFileBytes 保底；两者取大后换算。
+        const uploadLimits = await this.gateway.getSessionAttachmentLimits(attachmentsMatch[1]);
+        const uploadBodyCap = Math.max(
+          this.maxBodyBytes,
+          Math.ceil((Math.max(uploadLimits.maxFileBytes, uploadLimits.maxTotalBytes) * 4) / 3) +
+            64 * 1024,
+        );
+        const body = await this.readBody(req, uploadBodyCap);
         const files = Array.isArray(body?.files) ? body.files : body?.name ? [body] : [];
         if (files.length === 0) {
           return this.json(res, 400, { ok: false, error: 'files[] or {name,dataBase64|text} required' });
@@ -1377,6 +1394,13 @@ export class WebApiRouter {
             error: err instanceof Error ? err.message : String(err),
           });
         }
+      }
+      const attachmentLimitsMatch = relativePath.match(
+        /^\/sessions\/([^/]+)\/attachments\/limits$/,
+      );
+      if (attachmentLimitsMatch && method === 'GET') {
+        const limits = await this.gateway.getSessionAttachmentLimits(attachmentLimitsMatch[1]);
+        return this.json(res, 200, { ok: true, data: limits });
       }
       const attachmentOneMatch = relativePath.match(/^\/sessions\/([^/]+)\/attachments\/([^/]+)$/);
       if (attachmentOneMatch && method === 'DELETE') {
@@ -2921,6 +2945,10 @@ export class WebApiRouter {
       return this.json(res, 404, { ok: false, error: 'Not found' });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // 传输层显式失败：请求体超限是客户端可修正的 413，不是服务器故障（MAJ-1）
+      if (error instanceof Error && error.name === 'RequestBodyTooLargeError') {
+        return this.json(res, 413, { ok: false, error: `payload_too_large: ${message}` });
+      }
       return this.json(res, 500, { ok: false, error: message });
     }
   }
@@ -3585,7 +3613,7 @@ export class WebApiRouter {
     for await (const chunk of req) {
       totalBytes += Buffer.byteLength(chunk);
       if (totalBytes > maxBytes) {
-        throw new Error(`Request body too large (limit: ${Math.round(maxBytes / 1024)}KB)`);
+        throw new RequestBodyTooLargeError(maxBytes);
       }
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }

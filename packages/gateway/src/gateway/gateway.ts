@@ -6536,6 +6536,23 @@ export class Gateway {
   }
 
   /**
+   * 会话附件限额（服务端生效值；UI 用量/软顶提示用）。
+   * 当前限额为服务级全局生效（`knowledge.attachments.*`）；sessionId 预留每会话覆盖，暂不参与取值。
+   */
+  async getSessionAttachmentLimits(
+    _sessionId: string,
+  ): Promise<
+    Pick<
+      import('@octopi-agent/engine/harness/session/attachments/types.js').AttachmentLimits,
+      'maxFiles' | 'maxFileBytes' | 'maxTotalBytes'
+    >
+  > {
+    const svc = await this.getAttachmentService();
+    const { maxFiles, maxFileBytes, maxTotalBytes } = svc.limitsConfig;
+    return { maxFiles, maxFileBytes, maxTotalBytes };
+  }
+
+  /**
    * 上传会话附件（JSON + base64 或 utf8 文本）
    */
   async uploadSessionAttachments(

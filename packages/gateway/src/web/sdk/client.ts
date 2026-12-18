@@ -599,6 +599,13 @@ export interface SessionAttachmentDto {
   promoted?: { projectKey: string; targetSourceId?: string; at: number };
 }
 
+/** 会话附件限额（服务端生效值；用于 UI 用量/软顶提示） */
+export interface SessionAttachmentLimitsDto {
+  maxFiles: number;
+  maxFileBytes: number;
+  maxTotalBytes: number;
+}
+
 export interface ApprovalRequest {
   id: string;
   kind: 'high_risk' | 'effect';
@@ -1828,6 +1835,27 @@ export class OctopiClient {
   async listSessionAttachments(sessionId: string): Promise<SessionAttachmentDto[]> {
     const data = await this.getJson(`/sessions/${encodeURIComponent(sessionId)}/attachments`);
     return (data?.data as SessionAttachmentDto[]) ?? [];
+  }
+
+  /** 会话附件限额（服务端生效值） */
+  async getSessionAttachmentLimits(sessionId: string): Promise<SessionAttachmentLimitsDto> {
+    const data = await this.getJson(
+      `/sessions/${encodeURIComponent(sessionId)}/attachments/limits`,
+    );
+    // 线上 JSON 不可信：逐字段校验有限正数后构造 DTO，坏载荷抛错让调用方降级
+    // （面板隐藏用量行），绝不把缺字段对象当完整 DTO 渲染出 NaN
+    const raw = data?.data as Record<string, unknown> | undefined;
+    const pick = (v: unknown): number => {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) {
+        throw new Error('invalid attachment limits payload');
+      }
+      return v;
+    };
+    return {
+      maxFiles: pick(raw?.maxFiles),
+      maxFileBytes: pick(raw?.maxFileBytes),
+      maxTotalBytes: pick(raw?.maxTotalBytes),
+    };
   }
 
   /** 上传会话附件（base64 或 utf8 text） */

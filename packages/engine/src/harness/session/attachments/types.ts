@@ -73,9 +73,9 @@ export interface AttachmentLimits {
 }
 
 export const DEFAULT_ATTACHMENT_LIMITS: AttachmentLimits = {
-  maxFiles: 8,
-  maxFileBytes: 25 * 1024 * 1024,
-  maxTotalBytes: 50 * 1024 * 1024,
+  maxFiles: 32,
+  maxFileBytes: 100 * 1024 * 1024,
+  maxTotalBytes: 500 * 1024 * 1024,
   allowedExtensions: [
     '.txt', '.md', '.markdown', '.json', '.csv', '.tsv', '.yaml', '.yml',
     '.pdf', '.docx', '.xlsx', '.pptx',

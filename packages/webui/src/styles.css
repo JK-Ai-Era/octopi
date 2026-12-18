@@ -1587,6 +1587,7 @@ button.ctx-band {
 .kn-panel-header h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .kn-error { padding: 8px 10px; border: 1px solid var(--color-error-bg); background: var(--color-error-bg); color: var(--color-error); border-radius: var(--radius-sm); font-size: var(--text-sm); }
 .kn-warn { padding: 8px 10px; border: 1px solid var(--color-warn-bg); background: var(--color-warn-bg); color: var(--color-warn); border-radius: var(--radius-sm); }
+.kn-warn-inline { padding: 2px 6px; font-size: var(--text-sm); }
 .kn-empty { padding: 24px; text-align: center; }
 .kn-form-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .kn-form-row input, .kn-form-row select, .kn-source-desc input {

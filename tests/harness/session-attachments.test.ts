@@ -59,6 +59,18 @@ describe('SessionAttachmentService', () => {
     await expect(limited.save('sess-1', { name: 'b.md', data: 'b' })).rejects.toThrow(/too many/);
   });
 
+  it('default limits: 32 files / 100MB per file / 500MB total（会话资料库语义）', async () => {
+    // 2026-12 调参（spec §4.1）：持有量按字节计费，条数仅防呆——
+    // 默认必须能积累超过旧 8 条上限的正常工作语料
+    for (let i = 0; i < 10; i++) {
+      await svc.save('sess-1', { name: `f${i}.md`, data: `doc ${i}` });
+    }
+    expect(svc.list('sess-1')).toHaveLength(10);
+    expect(svc.limitsConfig.maxFiles).toBe(32);
+    expect(svc.limitsConfig.maxFileBytes).toBe(100 * 1024 * 1024);
+    expect(svc.limitsConfig.maxTotalBytes).toBe(500 * 1024 * 1024);
+  });
+
   it('unique name on collision', async () => {
     await svc.save('sess-1', { name: 'a.md', data: 'one' });
     const b = await svc.save('sess-1', { name: 'a.md', data: 'two' });
