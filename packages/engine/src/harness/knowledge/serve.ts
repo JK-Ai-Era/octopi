@@ -26,6 +26,7 @@ import {
   type HttpBridgeRequest,
   type HttpBridgeWorkerInbound,
 } from './http-bridge.js';
+import { isKnowledgeRuntimeWarn, defaultKnowledgeWarnSink, type KnowledgeRuntimeWarn } from './retriever.js';
 import type { KnowledgeQueryService, QueryWorkerRole } from './query-service.js';
 import {
   authenticateRead,
@@ -53,6 +54,11 @@ export interface KnowledgeServeOptions {
   /** 跨租户共享闸（B-5）：允许创建 visibility='public' 项目 */
   allowPublic?: boolean;
   models?: import('./boot-config.js').KnowledgeBootModels | null;
+  /**
+   * 运行期降级告警上送出口（缺省 console.warn）。manageLocal 子进程经 IPC 转发父侧，
+   * 弥补「子进程 stdio 被丢弃、运行期降级不可见」；聚合语义见 start-service-process。
+   */
+  onWarn?: (warn: KnowledgeRuntimeWarn) => void;
 }
 
 export interface KnowledgeServeHandle {
@@ -83,6 +89,7 @@ async function startQueryWorker(opts: {
   /** 向量化开关（embed.enabled=false 时检索侧不建 embedding provider，不外发 query embed） */
   embed?: KnowledgeBootEmbed | null;
   retriever?: KnowledgeBootRetriever | null;
+  onWarn?: KnowledgeServeOptions['onWarn'];
 }): Promise<KnowledgeQueryService> {
   const { createKnowledgeQueryService } = await import('./query-service.js');
   return createKnowledgeQueryService({
@@ -93,6 +100,7 @@ async function startQueryWorker(opts: {
     embed: opts.embed ?? null,
     retriever: opts.retriever ?? null,
     sqliteVec: opts.sqliteVec,
+    ...(opts.onWarn ? { onWarn: opts.onWarn } : {}),
   });
 }
 
@@ -106,6 +114,9 @@ export async function startKnowledgeService(
   opts: KnowledgeServeOptions,
 ): Promise<KnowledgeServeHandle> {
   const useSplitQuery = opts.dbPath !== ':memory:';
+  // 运行期降级告警出口（单源缺省 console.warn）：manageLocal 子进程由 knowledge-serve-child 换装 IPC 上送
+  const onWarn: NonNullable<KnowledgeServeOptions['onWarn']> =
+    opts.onWarn ?? defaultKnowledgeWarnSink;
 
   // Engine 先起：建库/建表后 Query Worker 才能只读打开（缺文件时 readOnly 会炸）
   const entry = fileURLToWorker('./engine-thread.js');
@@ -128,6 +139,17 @@ export async function startKnowledgeService(
     },
     // 嵌套解析 worker 需要相对 dist 加载
     env: process.env,
+  });
+  // Engine 线程的降级/配置错告警（独立信封、id 缺省，不进 RPC 等待表）；boot 窗口也必须可达（评审 m1），
+  // 坏形状守卫拒收、回调异常隔离（评审 m4）
+  worker.on('message', (msg: { type?: string; warn?: unknown }) => {
+    if (msg?.type === 'warn' && isKnowledgeRuntimeWarn(msg.warn)) {
+      try {
+        onWarn(msg.warn);
+      } catch {
+        /* 告警回调抛错不致命 */
+      }
+    }
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -166,6 +188,7 @@ export async function startKnowledgeService(
           models: opts.models,
           embed: opts.embed,
           retriever: opts.retriever,
+          onWarn,
         }),
         startQueryWorker({
           dbPath: opts.dbPath,
@@ -174,6 +197,7 @@ export async function startKnowledgeService(
           models: opts.models,
           embed: opts.embed,
           retriever: opts.retriever,
+          onWarn,
         }),
       ]);
     } catch (e) {

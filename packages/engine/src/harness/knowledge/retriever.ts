@@ -82,6 +82,36 @@ export interface AutoGroundPort {
   autoGround(query: string, opts: HybridSearchOptions): Promise<AutoGroundDecision>;
 }
 
+/**
+ * 运行期降级告警（retriever 单源出口，跨线程/跨进程上送的契约形状）。
+ * scope 供消费侧分桶/统计；message 为人读全文（含原因 detail）。
+ */
+export interface KnowledgeRuntimeWarn {
+  scope: 'rerank' | 'rag-judge';
+  message: string;
+}
+
+/** 进程/线程边界守卫：坏形状直接拒收（消息是数据，不得让消费者崩） */
+export function isKnowledgeRuntimeWarn(v: unknown): v is KnowledgeRuntimeWarn {
+  if (!v || typeof v !== 'object') return false;
+  const w = v as { scope?: unknown; message?: unknown };
+  return (w.scope === 'rerank' || w.scope === 'rag-judge') && typeof w.message === 'string';
+}
+
+/** 告警文本上限：错误文本可能携带外部响应体，入契约前截断（防放大面） */
+const KNOWLEDGE_WARN_DETAIL_MAX = 2000;
+
+/** 把异常收敛为人读 detail 并截断（外部文本进入 warn 契约的唯一入口） */
+export function knowledgeWarnDetail(err: unknown): string {
+  const s = err instanceof Error ? err.message : String(err);
+  return s.length > KNOWLEDGE_WARN_DETAIL_MAX ? s.slice(0, KNOWLEDGE_WARN_DETAIL_MAX) + '…' : s;
+}
+
+/** 缺省告警出口（单源格式）：进程内可见性兜底，manageLocal 子进程由 IPC 换装上送 */
+export function defaultKnowledgeWarnSink(warn: KnowledgeRuntimeWarn): void {
+  console.warn('[knowledge] ' + warn.message);
+}
+
 export interface KnowledgeRetrieverOptions {
   sourceStore: KnowledgeSourceStore;
   indexStore: KnowledgeIndexStore;
@@ -110,6 +140,11 @@ export interface KnowledgeRetrieverOptions {
    * RAG 后置判断模式（默认 auto = 有 ragJudgeProvider 即启用；off = 显式关闭）
    */
   ragJudge?: KnowledgeRagJudgeMode;
+  /**
+   * 运行期降级告警出口（默认 console.warn）：manageLocal 子进程经 IPC 上送父侧，
+   * 弥补「子进程 stdio 被丢弃、运行期降级不可见」（usedJudge/usedRerank 缺省只说明没跑，不说明为什么）。
+   */
+  onWarn?: (warn: KnowledgeRuntimeWarn) => void;
 }
 
 /**
@@ -129,6 +164,7 @@ export class KnowledgeRetriever {
   private readonly maxChunks: number;
   private readonly recall: KnowledgeRecallMode;
   private readonly hybridKeyword: boolean;
+  private readonly warnSink: (warn: KnowledgeRuntimeWarn) => void;
 
   constructor(options: KnowledgeRetrieverOptions) {
     this.sources = options.sourceStore;
@@ -137,6 +173,7 @@ export class KnowledgeRetriever {
     this.rerank = options.rerankProvider ?? null;
     this.ragJudgeProvider = options.ragJudgeProvider ?? null;
     this.ragJudge = options.ragJudge ?? 'auto';
+    this.warnSink = options.onWarn ?? defaultKnowledgeWarnSink;
     this.keywordWeight = options.keywordWeight ?? 0.45;
     this.injectMinScore = options.injectMinScore ?? 0.72;
     this.hintMinScore = options.hintMinScore ?? 0.5;
@@ -253,10 +290,10 @@ export class KnowledgeRetriever {
       } catch (err) {
         // 吞的仅是「重排服务调用失败」：精排是可选增强，检索不因它失败。
         // 降级显式可见（warn + usedRerank=false）；本地排序逻辑在 try 之外，编程错照常抛。
-        console.warn(
-          '[knowledge] rerank degraded to fused order:',
-          err instanceof Error ? err.message : String(err),
-        );
+        this.warnSink({
+          scope: 'rerank',
+          message: `rerank degraded to fused order: ${knowledgeWarnDetail(err)}`,
+        });
       }
       if (ranked && ranked.length > 0) {
         const seen = new Set<number>();
@@ -362,10 +399,10 @@ export class KnowledgeRetriever {
       } catch (err) {
         // 吞的仅是「决策服务调用失败/守约校验不过」：把关是可选增强，检索不因它失败。
         // 降级显式可见（warn + usedJudge 缺省）；判决映射在 try 之外，编程错照常抛。
-        console.warn(
-          '[knowledge] rag judge degraded to score floors:',
-          err instanceof Error ? err.message : String(err),
-        );
+        this.warnSink({
+          scope: 'rag-judge',
+          message: `rag judge degraded to score floors: ${knowledgeWarnDetail(err)}`,
+        });
       }
       if (outcome) {
         return this.decideByJudge(outcome, {

@@ -20,6 +20,7 @@ import { resolveWorkerUrl } from '../../worker-path.js';
 import type { KnowledgeServiceToken } from './http-app.js';
 import type { DocumentCapabilityConfig } from '../capabilities/document/factory.js';
 import type { KnowledgeBootEmbed, KnowledgeBootIngest, KnowledgeBootRetriever } from './boot-config.js';
+import { isKnowledgeRuntimeWarn, type KnowledgeRuntimeWarn } from './retriever.js';
 
 export interface KnowledgeServiceProcessOptions {
   dbPath: string;
@@ -38,6 +39,11 @@ export interface KnowledgeServiceProcessOptions {
   allowPublic?: boolean;
   sqliteVec?: boolean | { extensionPath?: string; require?: boolean };
   models?: import('./boot-config.js').KnowledgeBootModels | null;
+  /**
+   * 运行期降级告警上送（子进程 stdio 被丢弃，console.warn 不可见）：子进程经 fork IPC
+   * `{ type: 'warn', warn }` 转发到此；坏形状消息一律拒收（消息是数据，不得崩父进程）。
+   */
+  onWarn?: (warn: KnowledgeRuntimeWarn) => void;
   startTimeoutMs?: number;
 }
 
@@ -113,6 +119,19 @@ export async function startKnowledgeServiceProcess(
   }
 
   const startTimeoutMs = opts.startTimeoutMs ?? 30_000;
+  // 运行期降级上送：与启动握手共用 IPC 通道，独立信封 `{type:'warn'}`，启动后全程有效；
+  // 形状守卫拒收坏消息（消息是数据），回调异常隔离（评审 m4）
+  const onWarnMessage = (msg: unknown): void => {
+    const m = msg as { type?: unknown; warn?: unknown } | null;
+    if (m?.type === 'warn' && isKnowledgeRuntimeWarn(m.warn)) {
+      try {
+        opts.onWarn?.(m.warn);
+      } catch {
+        /* 告警回调抛错不致命 */
+      }
+    }
+  };
+  child.on('message', onWarnMessage);
   try {
     const port = await new Promise<number>((resolve, reject) => {
       const timer = setTimeout(
@@ -156,6 +175,18 @@ export async function startKnowledgeServiceProcess(
         await stopChild(child);
       },
     };
+  } catch (err) {
+    // 启动失败即回收（评审 M2）：解绑转发器 + 兜停可能的孤儿——超时/失败的子进程可能仍活着
+    // （占 writer 锁/端口），且回收失败不得覆盖原始启动错误
+    try {
+      child.off('message', onWarnMessage);
+      if (child.exitCode === null && child.signalCode === null) {
+        await stopChild(child);
+      }
+    } catch {
+      /* 回收尽力而为 */
+    }
+    throw err;
   } finally {
     // 清理失败不改变启动结果，但必须留痕：这类 EPERM 正是"句柄未释放就删目录"的症状，
     // 静默吞掉会让下一轮排障从零开始。

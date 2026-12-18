@@ -24,7 +24,7 @@ import type {
   KnowledgeBootEmbed,
   KnowledgeBootRetriever,
 } from './boot-config.js';
-import type { HybridSearchResult, AutoGroundDecision } from './retriever.js';
+import { isKnowledgeRuntimeWarn, defaultKnowledgeWarnSink, type HybridSearchResult, type AutoGroundDecision, type KnowledgeRuntimeWarn } from './retriever.js';
 import type { KnowledgeSource, KnowledgeSourceId } from './types.js';
 import type { KnowledgeCatalogItem } from './catalog-types.js';
 import type { IndexedFileRecord } from './index-store.js';
@@ -51,13 +51,27 @@ export class WorkerQueryService implements KnowledgeQueryService {
   private constructor(
     private readonly worker: Worker,
     private readonly queryTimeoutMs: number,
+    private readonly onWarn?: (warn: KnowledgeRuntimeWarn) => void,
   ) {
     this.bootPromise = new Promise<void>((resolve, reject) => {
       this.bootResolve = resolve;
       this.bootReject = reject;
     });
-    worker.on('message', (msg: WorkerReply) => {
-      if (!msg || typeof msg !== 'object' || msg.id == null) return;
+    worker.on('message', (msg: WorkerReply & { type?: string; warn?: unknown }) => {
+      if (!msg || typeof msg !== 'object') return;
+      // 非 RPC 信封（id 缺省）：只收 warn 上送；坏形状守卫拒收（消息是数据）；
+      // 回调异常隔离——不得打断 RPC 消息泵（评审 m4）
+      if (msg.id == null) {
+        if (msg.type === 'warn' && isKnowledgeRuntimeWarn(msg.warn)) {
+          try {
+            if (this.onWarn) this.onWarn(msg.warn);
+            else defaultKnowledgeWarnSink(msg.warn);
+          } catch {
+            /* 告警回调抛错不致命 */
+          }
+        }
+        return;
+      }
       // id:0 = worker 握手（ready / boot error）；勿等业务 RPC 超时才发现
       if (msg.id === 0) {
         if (this.bootSettled) return;
@@ -106,6 +120,8 @@ export class WorkerQueryService implements KnowledgeQueryService {
     embed?: KnowledgeBootEmbed | null;
     /** 检索调参（透传进 Worker 的 KnowledgeRetriever） */
     retriever?: KnowledgeBootRetriever | null;
+    /** Worker 内运行期降级告警上送（缺省丢弃；转发语义见 start-service-process） */
+    onWarn?: (warn: KnowledgeRuntimeWarn) => void;
   }): Promise<WorkerQueryService> {
     const worker = new Worker(resolveWorkerUrl('./query-worker.js', import.meta.url), {
       workerData: {
@@ -117,7 +133,7 @@ export class WorkerQueryService implements KnowledgeQueryService {
         retriever: opts.retriever ?? null,
       },
     });
-    const client = new WorkerQueryService(worker, opts.queryTimeoutMs ?? 15_000);
+    const client = new WorkerQueryService(worker, opts.queryTimeoutMs ?? 15_000, opts.onWarn);
     const bootTimer = setTimeout(() => {
       if (!client.bootSettled) {
         client.bootSettled = true;

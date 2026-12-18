@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { KnowledgeSourceStore } from '@octopi-agent/engine/harness/knowledge/source-store.js';
 import { KnowledgeIngest } from '@octopi-agent/engine/harness/knowledge/ingest.js';
-import { KnowledgeRetriever } from '@octopi-agent/engine/harness/knowledge/retriever.js';
+import { KnowledgeRetriever, isKnowledgeRuntimeWarn, type KnowledgeRuntimeWarn } from '@octopi-agent/engine/harness/knowledge/retriever.js';
 import { handleKnowledgeReadHttp } from '@octopi-agent/engine/harness/knowledge/read-http.js';
 import {
   GroundingAssembler,
@@ -163,8 +163,7 @@ describe('RAG 后置判断（judge 调档）', () => {
     expect(d.reason).toBe('inject');
     expect(d.usedJudge).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(
-      '[knowledge] rag judge degraded to score floors:',
-      expect.stringContaining('unexpected judge verdict'),
+      expect.stringContaining('rag judge degraded to score floors: unexpected judge verdict'),
     );
   });
 
@@ -243,9 +242,30 @@ describe('RAG 后置判断（judge 调档）', () => {
     expect(d.reason).toBe('inject');
     expect(d.usedJudge).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(
-      '[knowledge] rag judge degraded to score floors:',
-      'decision service down',
+      expect.stringContaining('rag judge degraded to score floors: decision service down'),
     );
+  });
+
+  it('运行期降级经注入 onWarn 上送（scope 契约；sink 替换后不再走 console）', async () => {
+    ctx = await setup();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const received: KnowledgeRuntimeWarn[] = [];
+    const r = new KnowledgeRetriever({
+      sourceStore: ctx.store,
+      indexStore: ctx.ingest.indexStore,
+      injectMinScore: 0.05,
+      hintMinScore: 0.01,
+      minCoverage: 0,
+      ragJudgeProvider: stubJudge(new Error('decision service down'), { count: 0 }),
+      onWarn: (w) => received.push(w),
+    });
+    const d = await r.autoGround('compliance retention policy', { agentId: 'a1' });
+    expect(d.mode).toBe('inject'); // 降级路径不受影响
+    expect(received).toHaveLength(1);
+    expect(received[0]!.scope).toBe('rag-judge');
+    expect(received[0]!.message).toContain('rag judge degraded to score floors: decision service down');
+    expect(isKnowledgeRuntimeWarn(received[0])).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('ragJudge=off（每调用覆盖）→ judge 不被调用，恒走 score 分档', async () => {
@@ -404,5 +424,17 @@ describe('观测与纯读轨（独立评审补锚）', () => {
       ragJudge: 'off',
     });
     expect(off.capabilities.ragJudge).toBe(true);
+  });
+});
+
+describe('isKnowledgeRuntimeWarn（进程/线程边界守卫）', () => {
+  it('契约形状收、坏形状拒（消息是数据，不得崩消费者）', () => {
+    expect(isKnowledgeRuntimeWarn({ scope: 'rerank', message: 'x' })).toBe(true);
+    expect(isKnowledgeRuntimeWarn({ scope: 'rag-judge', message: '' })).toBe(true);
+    expect(isKnowledgeRuntimeWarn({ scope: 'other', message: 'x' })).toBe(false);
+    expect(isKnowledgeRuntimeWarn({ scope: 'rerank' })).toBe(false);
+    expect(isKnowledgeRuntimeWarn(null)).toBe(false);
+    expect(isKnowledgeRuntimeWarn('warn')).toBe(false);
+    expect(isKnowledgeRuntimeWarn({ type: 'warn', warn: { scope: 'rerank', message: 'x' } })).toBe(false);
   });
 });

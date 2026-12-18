@@ -247,4 +247,32 @@ describe('manageLocal 子进程自愈（退避重启）', () => {
       await rt.stop();
     }
   });
+
+  it('运行期降级 onWarn：宣告全频 + lifecycle 限频 1/分钟 + 停机闸（评审 M2/m3）', async () => {
+    const { rt, startMock, events } = await boot();
+    try {
+      const opts = startMock.mock.calls[0]![0] as {
+        onWarn?: (w: { scope: 'rerank' | 'rag-judge'; message: string }) => void;
+      };
+      const onWarn = opts.onWarn!;
+      expect(onWarn).toBeTypeOf('function');
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      onWarn({ scope: 'rerank', message: 'rerank degraded to fused order: boom' });
+      onWarn({ scope: 'rerank', message: 'rerank degraded to fused order: boom 2' });
+      expect(warnSpy).toHaveBeenCalledTimes(2); // gateway.log 保留全频（限频只约束广播）
+      const degrade = events.filter((e) => e.type === 'knowledge.degrade.warn');
+      expect(degrade).toHaveLength(1); // 广播限频：同 scope 1 次/分钟
+      expect(degrade[0]!.data.scope).toBe('rerank');
+
+      // 停机/旧代闸（评审 M2）：不得再宣告、再广播
+      await rt.stop();
+      onWarn({ scope: 'rag-judge', message: 'rag judge degraded to score floors: x' });
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(events.filter((e) => e.type === 'knowledge.degrade.warn')).toHaveLength(1);
+    } finally {
+      await rt.stop();
+      vi.restoreAllMocks();
+    }
+  });
 });

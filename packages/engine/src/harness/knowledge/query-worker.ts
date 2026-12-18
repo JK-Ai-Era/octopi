@@ -8,7 +8,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { KnowledgeDatabase } from './db.js';
 import { KnowledgeSourceStore } from './source-store.js';
 import { KnowledgeIndexStore } from './index-store.js';
-import { KnowledgeRetriever } from './retriever.js';
+import { KnowledgeRetriever, type KnowledgeRuntimeWarn } from './retriever.js';
 import type { KnowledgeBootEmbed, KnowledgeBootRetriever } from './boot-config.js';
 import {
   LocalKnowledgeQueryService,
@@ -153,17 +153,28 @@ async function main(): Promise<void> {
     embeddingProvider = runtime?.provider ?? null;
   }
 
-  // 精排可选：配置损坏经 tryCreate 显式告警降级，检索退融合排序（与 engine-thread 同判）
+  // 告警上送宿主（Worker 内无 process.send）：创建期配置错与运行期降级同走一条 best-effort 通道
+  const forwardWarn = (warn: KnowledgeRuntimeWarn): void => {
+    try {
+      port.postMessage({ type: 'warn', warn });
+    } catch {
+      /* 通道已关：告警是 best-effort 通知 */
+    }
+  };
+  // 精排可选：配置损坏经 tryCreate 显式告警降级，检索退融合排序（与 engine-thread 同判；
+  // 告警经 forwardWarn 上送——评审 M1：子进程 stdio 被丢弃，工厂缺省 console.warn 会静默丢失）
   const { tryCreateRerankProviderFromModels } = await import(
     '../capabilities/model-clients/rerank-from-models.js'
   );
   const rerankProvider = tryCreateRerankProviderFromModels(
     boot.models as Parameters<typeof tryCreateRerankProviderFromModels>[0],
+    (msg) => forwardWarn({ scope: 'rerank', message: msg }),
   );
-  // RAG 后置判断可选：创建期配置错同判降级（检索退 score 分档；与 engine-thread 同判）
+  // RAG 后置判断可选：创建期配置错同判降级（检索退 score 分档；与 engine-thread 同判），告警同走上送
   const { tryCreateRagJudgeFromModels } = await import('./rag-judge.js');
   const ragJudgeProvider = tryCreateRagJudgeFromModels(
     boot.models as Parameters<typeof tryCreateRagJudgeFromModels>[0],
+    (msg) => forwardWarn({ scope: 'rag-judge', message: msg }),
   );
 
   const sources = new KnowledgeSourceStore(db);
@@ -175,6 +186,8 @@ async function main(): Promise<void> {
     rerankProvider,
     ragJudgeProvider,
     ...(boot.retriever ?? {}),
+    // 运行期降级经 parentPort 上送宿主；best-effort，不崩检索
+    onWarn: forwardWarn,
   });
   const svc = new LocalKnowledgeQueryService({
     db,

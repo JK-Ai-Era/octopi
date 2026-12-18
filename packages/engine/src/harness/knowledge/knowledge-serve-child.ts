@@ -13,6 +13,7 @@ import { acquireKnowledgeWriterLock } from './writer-lock.js';
 import type { KnowledgeServiceToken } from './http-app.js';
 import type { DocumentCapabilityConfig } from '../capabilities/document/factory.js';
 import type { KnowledgeBootEmbed, KnowledgeBootIngest, KnowledgeBootRetriever } from './boot-config.js';
+import { defaultKnowledgeWarnSink } from './retriever.js';
 
 interface BootFile {
   dbPath: string;
@@ -76,6 +77,14 @@ async function main(): Promise<void> {
     autoDescribe: boot.autoDescribe,
     sqliteVec: boot.sqliteVec,
     allowPublic: boot.allowPublic,
+    // 运行期降级经 IPC 上送父侧（fork stdio 被丢弃）；无 IPC 通道时退回缺省 sink（单源格式）
+    onWarn: (warn) => {
+      if (typeof process.send === 'function') {
+        sendToParent({ type: 'warn', warn });
+      } else {
+        defaultKnowledgeWarnSink(warn);
+      }
+    },
   });
 
   let closing = false;

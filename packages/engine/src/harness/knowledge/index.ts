@@ -107,7 +107,7 @@ export type {
   NetworkGuardOptions,
 } from './network-guard.js';
 export { htmlToStructuredText, looksLikeHtml } from './html.js';
-export { KnowledgeRetriever } from './retriever.js';
+export { KnowledgeRetriever, isKnowledgeRuntimeWarn } from './retriever.js';
 export { createSystemOneRagJudge, RAG_JUDGE_QUESTIONS } from './rag-judge.js';
 export type {
   RagJudge,
@@ -182,6 +182,7 @@ export type {
   GroundingMode,
   KnowledgeRecallMode,
   KnowledgeRetrieverOptions,
+  KnowledgeRuntimeWarn,
 } from './retriever.js';
 export {
   GroundingAssembler,

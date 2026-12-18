@@ -94,6 +94,8 @@ export class GatewayKnowledgeRuntime {
   private stopped = false;
   /** 子进程代际：失效旧代的 exit 回调（换子进程/清理孤儿时自增） */
   private generation = 0;
+  /** 运行期降级 lifecycle 广播限频（per scope，评审 m3：坏端点每查一告，不设限会向 WS 全量放大） */
+  private degradeWarnBroadcastAt = new Map<string, number>();
   private onLifecycle: ((evt: { type: string; data: Record<string, unknown> }) => void) | null =
     null;
   private restartBackoff: { initialMs?: number; maxMs?: number } | null = null;
@@ -236,6 +238,23 @@ export class GatewayKnowledgeRuntime {
         ...(boot.cfg?.connectTimeoutMs != null ? { startTimeoutMs: boot.cfg.connectTimeoutMs } : {}),
         sqliteVec: boot.opts.sqliteVec,
         allowPublic: boot.opts.allowPublic,
+        // 运行期降级上送（M-2 后置项）：子进程 IPC → 父侧宣告（对称创建期回读宣告）+ 生命周期观测面。
+        // 代际/停机闸（评审 M2）：旧代/孤儿子进程的告警不得冒充当前代宣告；lifecycle 广播按 scope
+        // 限频 1/分钟（评审 m3：坏端点 = 每查一告，不限频会向所有 WS 会话放大）；console 每次必出，
+        // 全频留在 gateway.log（限频只约束广播面，不隐藏发生频率）
+        onWarn: (warn) => {
+          if (gen !== this.generation || this.stopped || this._state === 'disabled') return;
+          console.warn(`[Knowledge] ${warn.message}`);
+          const now = Date.now();
+          const last = this.degradeWarnBroadcastAt.get(warn.scope) ?? 0;
+          if (now - last >= 60_000) {
+            this.degradeWarnBroadcastAt.set(warn.scope, now);
+            this.emitLifecycle('knowledge.degrade.warn', {
+              scope: warn.scope,
+              message: warn.message,
+            });
+          }
+        },
       });
       this.local = handle;
 

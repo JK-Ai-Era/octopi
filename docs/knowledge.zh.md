@@ -179,7 +179,7 @@ Freshness
 | **任意规模生产** | **sqlite-vec 必开** | KNN；`stats.sqliteVec=1` |
 
 - **hybrid 默认**：FTS/关键词先收候选 → 向量 rerank；纯向量全库检索不作默认路径。
-- **可选 cross-encoder 精排**（`models.rerank`）：配置后，融合候选在截断前经重排模型精排；未配置或重排失败时维持融合序（显式降级——检索不因精排故障而失败）。重排分数**仅批内可比**（部分 provider 返回原始 logit）：只可用于排序，不可当阈值。
+- **可选 cross-encoder 精排**（`models.rerank`）：配置后，融合候选在截断前经重排模型精排；未配置或重排失败时维持融合序（显式降级——检索不因精排故障而失败）。重排分数**仅批内可比**（部分 provider 返回原始 logit）：只可用于排序，不可当阈值。降级告警在 Service 运行处落地：manageLocal（fork 子进程、stdio 被丢弃）下经 IPC 上送父进程落 `gateway.log`；远程/进程内部署则落 Service 自身 console。
 - **健康检查**：`GET …/knowledge/stats` 含 `sqliteVec`（0/1）、`embeddings` 数量。
 - **真 ANN（HNSW）**：可选后端（`VectorIndex` 抽象）；百万级无扩展时再引入，勿在 JS 全扫上硬扛。
 
@@ -260,7 +260,7 @@ Tier 3  Full        「原文」                knowledge_read
 
 - `auto`（缺省）：配置了 `models.decision` 即把关；`off` 按部署/agent 显式关闭（`agents[].knowledge.ragJudge` 覆盖全局）。
 - 硬约束仍归分数分档掌管：`recall: hint` 永不注入；hint 地板仍是硬相关性底线；judge 只审阅（rescue 也只注入）送审候选前缀。
-- 降级：把关失败/协议违例回退 score 分档（warn + `usedJudge` 缺省）；decision 配置损坏在 boot 期显式禁用把关并经 `ready` 快照回读宣告。观测字段：grounding 决策与合成消息 metadata 上的 `usedJudge` / `judgeVerdict` / `judgeConfidence` / `judgeCanAnswer`。
+- 降级：把关失败/协议违例回退 score 分档（warn + `usedJudge` 缺省）；decision 配置损坏在 boot 期显式禁用把关并经 `ready` 快照回读宣告。运行期降级告警（精排/把关同此）同口径落地——manageLocal 下经 IPC 上送父侧落 `gateway.log`，远程/进程内部署落 Service console（lifecycle 广播按 scope 限频 1 次/分钟）。观测字段：grounding 决策与合成消息 metadata 上的 `usedJudge` / `judgeVerdict` / `judgeConfidence` / `judgeCanAnswer`。
 
 ### 本轮 Grounding
 

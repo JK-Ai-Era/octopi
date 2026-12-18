@@ -6,6 +6,48 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.13 (2026-12-19)
+
+### feat(knowledge): runtime degrade warns ride the Service IPC channel to the parent
+
+- **Problem** (P3 follow-up from the RAG judge pilot, M-2 item): under manageLocal the
+  knowledge Service child's stdio is discarded, so runtime degrade warns (rerank falls
+  back to fused order, rag judge falls back to score floors) were invisible to operators —
+  `usedRerank`/`usedJudge` showed only *that* the step did not run, never *why*.
+- **Mechanism**: `KnowledgeRetriever` gained a single-source warn sink
+  (`onWarn?: (warn: KnowledgeRuntimeWarn) => void`, default `console.warn`;
+  `KnowledgeRuntimeWarn = { scope: 'rerank' | 'rag-judge', message }` plus the boundary
+  guard `isKnowledgeRuntimeWarn`). The warn rides the existing channels hop by hop:
+  Query Worker / Engine thread (`parentPort` `{type:'warn'}` message) → `serve.ts` →
+  `knowledge-serve-child` (`process.send`) → `startKnowledgeServiceProcess` parent-side
+  forwarder → `KnowledgeRuntime` announce (`[Knowledge] …` console + lifecycle event
+  `knowledge.degrade.warn`). Badly-shaped messages are rejected at every receive point
+  (messages are data; they must never crash a consumer).
+- **Semantics unchanged**: identical degrade behavior and warn text (grep-continuity);
+  only visibility moved. Warn details are capped at 2000 chars at the contract ingress
+  (external error text must not become an amplification surface). Console warns stay
+  full-frequency — a hot failing loop can still flood `gateway.log` (accepted give-up:
+  frequency remains visible; only the lifecycle broadcast is bounded).
+- **Tests** (+6): injected-sink contract, boundary-guard accept/reject, envelope→forwarder
+  handler (garbage rejected), a **real-IPC end-to-end** (pre-seeded corpus + dead rerank
+  endpoint → the degrade warn travels retriever → Query Worker → child `process.send` →
+  fork IPC → parent forwarder), a real Query Worker hop, and gateway announce
+  (full-frequency console + rate-limited lifecycle + stop-gate). Dead endpoints are
+  allocated-then-released ports, never a fixed port.
+- **Independent review** (Tester: 0 blocker / 3 major / 5 minor / 4 nit — every finding
+  verified against the code, true ones fixed): M1 creation-time factory warns now ride the
+  same channel (they were still swallowed inside the stdio-discarded child); M2
+  generation/stopped gate on the parent announce + failed-start reclamation (unbind
+  forwarder and stop the orphan child — the latter also closes a pre-existing orphan
+  hole); M3 the real-IPC end-to-end added and the emit-based test renamed to state
+  exactly what it pins. m1 boot-window warn listener moved before the engine boot wait;
+  m2 default-sink fallback at the worker client + worker-only semantics documented; m3
+  lifecycle broadcast rate-limited per scope (1/min); m4 callback exceptions isolated at
+  every receive point; m5 docs scoped to manageLocal; n1 format single-sourced
+  (`defaultKnowledgeWarnSink`). Accepted give-ups: the contract module stays in
+  `retriever.ts` (n3 — no cycles, boundary imports verified).
+  `docs/knowledge(.zh).md` updated in both languages.
+
 ## v0.157.12 (2026-12-19)
 
 ### feat(webui): integrations page activity redesign, scrollable layout, readable audit feed

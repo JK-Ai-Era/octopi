@@ -178,7 +178,7 @@ Data plane: `OCTOPI_HOME/knowledge/` (`knowledge.db` = sole Service write; holds
 | **Any production scale** | **sqlite-vec required** | KNN; `stats.sqliteVec=1` |
 
 - **hybrid by default**: FTS/keywords collect candidates → vector rerank; pure full-store vector search is not the default path.
-- **optional cross-encoder rerank** (`models.rerank`): when configured, fused candidates are re-ranked by a rerank model before truncation. When absent or on rerank failure the fused order stands (explicit degrade — retrieval never fails because of rerank). Rerank scores are **batch-ordinal only** (some providers return raw logits): use for ordering, never as thresholds.
+- **optional cross-encoder rerank** (`models.rerank`): when configured, fused candidates are re-ranked by a rerank model before truncation. When absent or on rerank failure the fused order stands (explicit degrade — retrieval never fails because of rerank). Rerank scores are **batch-ordinal only** (some providers return raw logits): use for ordering, never as thresholds. Degrade warns surface where the Service runs: under manageLocal (forked child, stdio discarded) they are forwarded to the parent and land in `gateway.log`; in remote/in-process deployments they go to the Service's own console.
 - **Health check**: `GET …/knowledge/stats` includes `sqliteVec` (0/1) and the `embeddings` count.
 - **True ANN (HNSW)**: optional backend (`VectorIndex` abstraction); introduce at million scale only when extensions are unavailable — do not force it on a JS full scan.
 
@@ -260,7 +260,7 @@ candidates pass a semantic gate after vector recall + rerank — the three-stage
 
 - `auto` (default): the gate runs whenever `models.decision` is configured; `off` turns it off per deployment / per agent (`agents[].knowledge.ragJudge` overrides the global).
 - Hard constraints stay with the score tiering: `recall: hint` never injects; the hint floor remains the relevance bar; the judge only reviews — and its rescue only injects — the reviewed candidate prefix.
-- Degradation: judge failure or protocol violation falls back to the score tiering (warn + `usedJudge` absent); a broken decision config disables the gate at boot and is surfaced parent-side via the `ready` snapshot. Observability: `usedJudge` / `judgeVerdict` / `judgeConfidence` / `judgeCanAnswer` on the grounding decision and synthesized-message metadata.
+- Degradation: judge failure or protocol violation falls back to the score tiering (warn + `usedJudge` absent); a broken decision config disables the gate at boot and is surfaced parent-side via the `ready` snapshot. Runtime degrade warns (rerank and judge alike) surface the same way — parent-side into `gateway.log` under manageLocal, Service console otherwise (lifecycle broadcasts are rate-limited to one per scope per minute). Observability: `usedJudge` / `judgeVerdict` / `judgeConfidence` / `judgeCanAnswer` on the grounding decision and synthesized-message metadata.
 
 ### This turn’s grounding
 

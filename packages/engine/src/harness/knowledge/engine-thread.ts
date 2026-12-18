@@ -17,7 +17,7 @@ import type { KnowledgeQueryService } from './query-service.js';
 import { LocalKnowledgeQueryService } from './query-service.js';
 import { KnowledgeSourceStore } from './source-store.js';
 import { KnowledgeIndexStore } from './index-store.js';
-import { KnowledgeRetriever } from './retriever.js';
+import { KnowledgeRetriever, type KnowledgeRuntimeWarn } from './retriever.js';
 import type {
   KnowledgeBootEmbed,
   KnowledgeBootIngest,
@@ -177,20 +177,33 @@ async function main(): Promise<void> {
   const port = parentPort;
   if (!port) throw new Error('knowledge engine thread requires parentPort');
 
+  // 降级/配置错告警经 parentPort 上送宿主主线程（serve.ts → 子进程 IPC → gateway）；
+  // best-effort——通道关闭不得崩检索
+  const forwardWarn = (warn: KnowledgeRuntimeWarn): void => {
+    try {
+      port.postMessage({ type: 'warn', warn });
+    } catch {
+      /* 通道已关：告警是 best-effort 通知 */
+    }
+  };
+
   const embeddingProvider = await resolveEmbedding(boot);
-  // 精排可选：配置损坏不拖垮知识服务——创建期配置错经 tryCreate 显式告警降级（检索退融合排序）；
+  // 精排可选：配置损坏不拖垮知识服务——创建期配置错经 tryCreate 显式告警降级（检索退融合排序），
+  // 告警与运行期同走 forwardWarn（评审 M1：子进程 stdio 被丢弃，工厂缺省 console.warn 会静默丢失）；
   // 运行期重排故障在 KnowledgeRetriever 内按批降级（usedRerank=false + warn）
   const { tryCreateRerankProviderFromModels } = await import(
     '../capabilities/model-clients/rerank-from-models.js'
   );
   const rerankProvider = tryCreateRerankProviderFromModels(
     boot.models as Parameters<typeof tryCreateRerankProviderFromModels>[0],
+    (msg) => forwardWarn({ scope: 'rerank', message: msg }),
   );
-  // RAG 后置判断可选：创建期配置错同判显式降级（检索退 score 分档）；
+  // RAG 后置判断可选：创建期配置错同判显式降级（检索退 score 分档），告警同走上送；
   // 运行期决策故障在 KnowledgeRetriever 内按批降级（usedJudge 缺省 + warn）
   const { tryCreateRagJudgeFromModels } = await import('./rag-judge.js');
   const ragJudgeProvider = tryCreateRagJudgeFromModels(
     boot.models as Parameters<typeof tryCreateRagJudgeFromModels>[0],
+    (msg) => forwardWarn({ scope: 'rag-judge', message: msg }),
   );
   const memoryMode = boot.dbPath === ':memory:';
 
@@ -223,6 +236,7 @@ async function main(): Promise<void> {
       rerankProvider,
       ragJudgeProvider,
       ...(boot.retriever ?? {}),
+      onWarn: forwardWarn,
     });
     query = new LocalKnowledgeQueryService({
       db: writeDb,
@@ -261,6 +275,7 @@ async function main(): Promise<void> {
       rerankProvider,
       ragJudgeProvider,
       ...(boot.retriever ?? {}),
+      onWarn: forwardWarn,
     });
     query = new LocalKnowledgeQueryService({
       db: readDb,

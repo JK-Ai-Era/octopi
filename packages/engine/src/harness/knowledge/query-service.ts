@@ -665,6 +665,11 @@ export async function createKnowledgeQueryService(opts: {
   embed?: KnowledgeBootEmbed | null;
   /** 检索调参（透传进 Worker 的 KnowledgeRetriever） */
   retriever?: KnowledgeBootRetriever | null;
+  /**
+   * Worker 内降级/配置错告警上送（转发语义见 start-service-process）。仅 `mode:'worker'` 生效；
+   * local 模式由 `opts.local.retriever` 自身的 `onWarn` 出口负责（缺省 console.warn），本选项不适用。
+   */
+  onWarn?: (warn: import('./retriever.js').KnowledgeRuntimeWarn) => void;
 }): Promise<KnowledgeQueryService> {
   if (opts.mode === 'local' || opts.dbPath === ':memory:') {
     if (!opts.local) throw new Error('local query service requires local deps');
@@ -679,5 +684,6 @@ export async function createKnowledgeQueryService(opts: {
     queryTimeoutMs: opts.queryTimeoutMs,
     embed: opts.embed ?? null,
     retriever: opts.retriever ?? null,
+    ...(opts.onWarn ? { onWarn: opts.onWarn } : {}),
   });
 }
