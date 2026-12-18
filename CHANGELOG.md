@@ -6,6 +6,27 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.10 (2026-12-19)
+
+### fix(webui): deleting/archiving the active session stays in the empty state instead of auto-opening another agent's session
+
+- **Root cause**: the `sessions` listener auto-opened a session whenever there was no active
+  session and the list was non-empty, so the empty state left by deleting/archiving the current
+  session was treated as a fresh load: the subsequent `refreshSessions` / `session.removed`
+  broadcast picked `readLastSession()` (global max-`at` slot across agents) and jumped to
+  another agent's session. Candidates and lastSession lookup were also not scoped to the
+  current agent.
+- **Change**:
+  - Auto-open is now a one-shot window consumed at the first non-empty `sessions` list of a
+    load (`initialAutoOpenCheckedRef`); afterwards an empty state stays empty.
+  - Candidate filtering and lastSession lookup are scoped to the current agent
+    (`readLastSessionForAgent`), removing the cross-agent `setAgentId` jump on restore; the
+    `connection` listener mirrors `agentsRef` synchronously so the first `sessions` event can
+    resolve the current agent before re-render.
+- **Test**: regression cases cover archive-then-empty-state (no jump to another agent) and
+  initial auto-open staying within the current agent; the test FakeClient also stubs the
+  mount-time session-corpus endpoints.
+
 ## v0.157.9 (2026-12-18)
 
 ### fix(webui): load session corpus chip on mount instead of waiting for popover click

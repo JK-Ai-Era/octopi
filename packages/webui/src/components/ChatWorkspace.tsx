@@ -47,7 +47,7 @@ import {
   writePendingAttachments,
   type PendingAttachment,
 } from '../pending-attachments';
-import { clearLastSessionIfMatches, readLastSession, readLastSessionForAgent, writeLastSession } from '../last-session';
+import { clearLastSessionIfMatches, readLastSessionForAgent, writeLastSession } from '../last-session';
 
 /** WebUI 会话级 clientInstanceId（同一标签页稳定） */
 function webuiClientInstanceId(): string {
@@ -797,6 +797,13 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
    * 若用户切换前本就没有活动会话，自动打开会顺手开一个会话——那就不是「回到切换前」了。
    */
   const suppressAutoOpenRef = useRef(false);
+  /**
+   * 首连/刷新后的自动打开窗口（一次性）。
+   * 删除/归档当前会话同样会落到空态并伴随 sessions 事件（refreshSessions /
+   * session.removed 广播）；窗口若还开着会被当成「刷新」抢开全局 lastSession
+   * （可能跨 agent）。窗口在本次加载的首个非空列表处收口，之后空态保持空态。
+   */
+  const initialAutoOpenCheckedRef = useRef(false);
   // §5d：错误卡进对话流（按时间交错）；self-heal 级走 toast/静默，不进卡
   const [flowErrors, setFlowErrors] = useState<Array<FlowErrorItem & { sessionId: string }>>([]);
   const pushFlowError = useCallback((e: Omit<FlowErrorItem, 'id' | 'at'>): void => {
@@ -1048,7 +1055,11 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
 
     store.addEventListener('connection', ((e: CustomEvent) => {
       setConnection(e.detail.state);
-      setAgents(e.detail.agents ?? []);
+      const nextAgents = e.detail.agents ?? [];
+      // 即时镜像：首连的 sessions 事件可能先于本次 setAgents 渲染落地，
+      // 自动打开要靠它解析「当前 agent」而不是等重新渲染
+      agentsRef.current = nextAgents;
+      setAgents(nextAgents);
       if (e.detail.state === 'connected') setConnectError(null);
     }) as EventListener);
     store.addEventListener('models', ((e: CustomEvent) => {
@@ -1067,38 +1078,37 @@ export default function ChatWorkspace({ rightPanelVisible, onAgentIdChange, onOp
       // 运行态/置顶/改名都会走这里：防抖后刷新运行中计数快照
       scheduleRunningCountsRefresh();
       // 刷新/首连后自动打开会话，否则回放文件卡片无从恢复。
+      // 自动打开只属于「本次加载的首个非空列表」这一窗口：删除/归档当前会话也会
+      // 落到空态并伴随 sessions 事件（refreshSessions / session.removed 广播），
+      // 窗口已收口时保持空态，不再抢开全局 lastSession（可能跨 agent）。
       // 若 store 已有活动会话（createSession 刚建完）或本组件已选中，禁止抢开旧会话。
       // 子会话（spawnBy）不参与自动打开：历史对用户隐藏，收进右栏"子会话"
       // 优先回到上次打开的会话（连同它的 agent），其次才退回「最近交互」。
-      const storeChatId = storeRef.current?.getState().chat.sessionId;
-      if (
-        !suppressAutoOpenRef.current &&
-        !activeSessionIdRef.current &&
-        !storeChatId &&
-        list.length > 0
-      ) {
-        const candidates = list.filter((s) => !s.spawnBy && !s.jobOrigin);
-        const remembered = readLastSession();
-        const restored = remembered
-          ? candidates.find((s) => s.id === remembered.sessionId)
-          : undefined;
-        // 归属 agent 以会话投影为准（记录可能陈旧）；该 agent 已删除时不恢复，退回最近交互
-        const ownerAgent = restored?.agentId || remembered?.agentId || '';
-        const agentAlive =
-          ownerAgent === '' ||
-          agentsRef.current.length === 0 ||
-          agentsRef.current.some((a) => a.id === ownerAgent);
-        if (restored && agentAlive) {
-          // 先对齐 agent 再打开：否则左栏过滤与当前会话分属两个 agent
-          if (ownerAgent && ownerAgent !== agentIdRef.current) setAgentId(ownerAgent);
-          void openSession(restored.id);
-          return;
+      if (!initialAutoOpenCheckedRef.current && list.length > 0) {
+        initialAutoOpenCheckedRef.current = true;
+        const storeChatId = storeRef.current?.getState().chat.sessionId;
+        if (
+          !suppressAutoOpenRef.current &&
+          !activeSessionIdRef.current &&
+          !storeChatId
+        ) {
+          // 候选与 lastSession 都收敛在当前 agent 内：自动打开不得跨 agent 跳槽。
+          // 首连时 agentId 可能还没落定，用即将自动选中的第一个 agent。
+          const currentAgentId = agentIdRef.current || agentsRef.current[0]?.id || '';
+          const candidates = list.filter(
+            (s) => !s.spawnBy && !s.jobOrigin && (!currentAgentId || s.agentId === currentAgentId),
+          );
+          const remembered = readLastSessionForAgent(currentAgentId);
+          const restored = remembered
+            ? candidates.find((s) => s.id === remembered.sessionId)
+            : undefined;
+          const target =
+            restored ??
+            [...candidates].sort(
+              (a, b) => (b.lastInteractionAt ?? 0) - (a.lastInteractionAt ?? 0),
+            )[0];
+          if (target) void openSession(target.id);
         }
-        const latest = [...candidates]
-          .sort(
-            (a, b) => (b.lastInteractionAt ?? 0) - (a.lastInteractionAt ?? 0),
-          )[0];
-        if (latest) void openSession(latest.id);
       }
     }) as EventListener);
     store.addEventListener('session', ((e: CustomEvent) => {

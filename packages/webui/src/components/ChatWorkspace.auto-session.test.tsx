@@ -40,7 +40,11 @@ const h = vi.hoisted(() => ({
   /** refreshSessions 对哪个 agent 抛错（模拟切 agent 失败） */
   failRefreshFor: null as string | null,
   /** 已创建的 store 实例（断言 store.chat 是否被回滚） */
-  stores: [] as Array<{ chat: { sessionId: string | null; agentId: string } }>,
+  stores: [] as Array<{
+    chat: { sessionId: string | null; agentId: string };
+    /** 模拟服务端 session.removed 广播落回 store */
+    simulateSessionRemoved?: (sessionId: string) => void;
+  }>,
 }));
 
 vi.mock('@octopi-agent/gateway/web/runtime/store', () => {
@@ -174,6 +178,13 @@ vi.mock('@octopi-agent/gateway/web/runtime/store', () => {
       /* noop */
     }
 
+    /** 真实 store：本端删除/归档后服务端广播 session.removed，本地清理会话并退回空态 */
+    simulateSessionRemoved(sessionId: string): void {
+      if (this.chat.sessionId === sessionId) this.chat.sessionId = null;
+      this.emit('sessions', { sessions: h.sessions });
+      this.emit('session', { session: null });
+    }
+
     async createSession(agentId: string): Promise<Record<string, unknown>> {
       h.calls.push({ kind: 'createSession' });
       if (h.failCreate) throw new Error('create failed');
@@ -232,6 +243,21 @@ vi.mock('@octopi-agent/gateway/web/sdk/client', () => {
     /** agent 卡片「运行中」计数的全量快照来源 */
     async listSessions(): Promise<typeof h.sessions> {
       return h.sessions;
+    }
+
+    /** 归档：服务端把会话移出热库列表并广播 session.removed（随后组件 refreshSessions 会拉到新列表） */
+    async archiveSession(sessionId: string): Promise<void> {
+      h.sessions = h.sessions.filter((s) => s.id !== sessionId);
+      h.stores[h.stores.length - 1]?.simulateSessionRemoved?.(sessionId);
+    }
+
+    /** 语料快挂挂载即拉取（SessionCorpusMenu）：必须返回数组，否则 setState(undefined) 崩渲染 */
+    async listKnowledgeProjects(): Promise<[]> {
+      return [];
+    }
+
+    async getKnowledgeSessionVisibility(): Promise<[]> {
+      return [];
     }
   }
 
@@ -452,6 +478,73 @@ describe('刷新回到上次打开的会话', () => {
     renderWorkspace();
     await composer();
     await expectActiveSession('Task A');
+  });
+
+  it('首连自动打开收敛在当前 agent 内，不跨 agent 恢复 lastSession', async () => {
+    h.agents.push({
+      id: 'alt',
+      model: { model: 'stub-model-alt' },
+      effectMode: 'workspace',
+      effectModeSource: 'default',
+    });
+    h.sessions = [
+      { id: 's-a1', agentId: 'default', title: 'Task A', lastInteractionAt: 2_000 },
+      { id: 's-b1', agentId: 'alt', title: 'Task B', lastInteractionAt: 9_000 },
+    ];
+    // 全局 at 最大的槽在 alt
+    localStorage.setItem(
+      'octopi.lastSession.v2',
+      JSON.stringify({
+        default: { sessionId: 's-a1', at: 1 },
+        alt: { sessionId: 's-b1', at: 2 },
+      }),
+    );
+    renderWorkspace();
+    await composer();
+    await expectActiveSession('Task A'); // 当前 agent（首个 agent = default）的会话
+    expect(
+      screen.getByText('default', { selector: 'div' }).closest('button')?.className,
+    ).toContain('agent-btn-selected');
+  });
+});
+
+describe('删除/归档当前会话后回到空态', () => {
+  it('归档当前会话不回跳到其他 agent 的 lastSession，保持空态与当前 agent', async () => {
+    h.agents.push({
+      id: 'alt',
+      model: { model: 'stub-model-alt' },
+      effectMode: 'workspace',
+      effectModeSource: 'default',
+    });
+    h.sessions = [
+      { id: 's-a1', agentId: 'default', title: 'Task A', lastInteractionAt: 9_000 },
+      { id: 's-a2', agentId: 'default', title: 'Task A2', lastInteractionAt: 1_000 },
+      { id: 's-b1', agentId: 'alt', title: 'Task B', lastInteractionAt: 8_000 },
+    ];
+    renderWorkspace();
+    await composer();
+    await expectActiveSession('Task A'); // 首连自动打开
+
+    // 切到旧会话 A2；再到 alt 留下其 lastSession 记录；切回 default 的 A2
+    fireEvent.click(sessionRow('Task A2'));
+    await expectActiveSession('Task A2');
+    fireEvent.click(screen.getByText('alt', { selector: 'div' }));
+    await expectActiveSession('Task B');
+    fireEvent.click(screen.getByText('default', { selector: 'div' }));
+    await expectActiveSession('Task A2');
+
+    // 归档 A2：清理掉 default 槽后，全局只剩 alt 的槽
+    const card = sessionRow('Task A2').closest('.session-card') as HTMLElement;
+    fireEvent.click(card.querySelector('.session-menu-btn') as HTMLElement);
+    fireEvent.click(screen.getByRole('menuitem', { name: '归档' }));
+
+    // 归档后的空态不得被自动打开抢开 alt 的会话
+    await waitFor(() => expect(screen.getByText('未选择会话')).toBeTruthy());
+    expect(h.stores[0]!.chat.sessionId).toBeNull();
+    expect(document.querySelector('.session-btn-active')).toBeNull();
+    expect(
+      screen.getByText('default', { selector: 'div' }).closest('button')?.className,
+    ).toContain('agent-btn-selected');
   });
 });
 
