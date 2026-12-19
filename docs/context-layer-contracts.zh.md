@@ -93,7 +93,7 @@ interface ContextLayer {
 
 - **systemBudget**：`context.contextAssembler.systemBudgetTokens`（绝对值，优先）→ 否则 `systemBudgetRatio`（默认 `0.22`，schema 范围 0.05–0.5）× `contextWindow`，下限 2000。窗口未知且无绝对预算 → `skippedBudget: true`：层照常装配但**不做** token 硬裁（窗口未知从不构成丢 system prompt 的理由）。
 - **快照组（E8）**：`placement: 'snapshot'` 的层作为**第二组**单独装配，独立预算 `context.contextAssembler.snapshotBudgetTokens`（默认不限），产出 `runtimeSnapshot` 送入本轮 `<turn_context>`；manifest 记录 `usedSnapshotTokens` 与逐条 `placement`。`pluginRuntimeSnapshot`（插件 `before_prompt_build` 贡献）传入装配器并入快照 `RuntimeLayer` 正文，随该层计入 `usedSnapshotTokens`（不再拼在层外）。
-- **消息插槽（turn_context 中非 ContextLayer 的载体）**：自动召回语料（`knowledge_grounding`）与会话附件文本（`session_attachments`）作为 turn 信封槽位送达，不是 ContextLayer。槽正文定形后 Runner 发出 `context.slots.assembled`（`MessageSlotView[]`），Gateway/Store 合并进 `ContextLayersSnapshot.messageSlots` / `usedSlotTokens`（与 `usedSnapshotTokens` 分开记账）。grounding 元信息带 `mode / query / hitCount / coverage / sources`。
+- **消息插槽（turn_context 中非 ContextLayer 的载体）**：自动召回语料（`knowledge_grounding`）与会话附件文本（`session_attachments`）作为 turn 信封槽位送达，不是 ContextLayer。槽正文定形后 Runner 发出 `context.slots.assembled`（`MessageSlotView[]`），Gateway/Store 合并进 `ContextLayersSnapshot.messageSlots` / `usedSlotTokens`（与 `usedSnapshotTokens` 分开记账）。两条槽位视图始终发出——正文为空时产出 `status: 'empty'`、`included: false`、`tokens: 0`（空槽不写入 turn_context，但观测面仍显示插槽行）。grounding 元信息带 `mode / query / hitCount / coverage / sources`（grounding 已执行时，空槽也保留 meta，query 仍可见）。
 
 **预算语义（system 组，`DefaultContextAssembler`）：**
 

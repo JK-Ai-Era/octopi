@@ -174,6 +174,7 @@ describe('Runner context.slots.assembled', () => {
     expect(groundingSlot?.tokens).toBeGreaterThan(0);
     expect(groundingSlot?.meta).toMatchObject({
       mode: 'inject',
+      query: 'What is the retention policy?',
       hitCount: 1,
       coverage: 0.85,
       sources: ['policies/retention.md'],
@@ -190,7 +191,7 @@ describe('Runner context.slots.assembled', () => {
     );
   });
 
-  it('无 grounding 无附件时不发 context.slots.assembled', async () => {
+  it('无 grounding 无附件时也发 context.slots.assembled（两条 empty 插槽）', async () => {
     const provider = createMockProvider();
     const { runner } = await new AgentBuilder()
       .model(provider)
@@ -209,6 +210,19 @@ describe('Runner context.slots.assembled', () => {
     })) {
       // drain
     }
-    expect(observed.some((e) => e.type === 'context.slots.assembled')).toBe(false);
+    const slotEvent = observed.find((e) => e.type === 'context.slots.assembled');
+    expect(slotEvent).toBeTruthy();
+    const slotData = slotEvent!.data as {
+      slots: Array<{ tag: string; status: string; included: boolean; tokens: number; chars: number }>;
+      usedSlotTokens?: number;
+    };
+    expect(slotData.slots.map((s) => s.tag)).toEqual([
+      'knowledge_grounding',
+      'session_attachments',
+    ]);
+    for (const slot of slotData.slots) {
+      expect(slot).toMatchObject({ status: 'empty', included: false, tokens: 0, chars: 0 });
+    }
+    expect(slotData.usedSlotTokens).toBeUndefined();
   });
 });

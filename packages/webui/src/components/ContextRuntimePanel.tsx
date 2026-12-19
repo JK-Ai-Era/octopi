@@ -65,6 +65,13 @@ const PLACEMENT_META: Record<
 
 type LayerRow = LayerRuntimeViewDto & { placement?: 'system' | 'snapshot' };
 
+/** query 择取层（快照组）：详情展示本轮召回 query（与 knowledge_grounding 的 meta.query 对齐） */
+const QUERY_RECALL_LAYER_IDS = new Set<LayerRuntimeViewDto['id']>([
+  'wisdom',
+  'cognition',
+  'memory',
+]);
+
 /** turn_context 消息插槽（非 ContextLayer 槽位）标签与配色 */
 const SLOT_META: Record<string, { labelKey: MessageKey; hue: string }> = {
   knowledge_grounding: { labelKey: 'contextRuntime.slotKnowledgeGrounding', hue: '#0ea5e9' },
@@ -344,6 +351,8 @@ export function ContextRuntimePanel({
   /** 层详情：就地展开在所属卡片下方（不再依赖底部独立区块） */
   const renderDetail = (layer: LayerRow) => {
     const placement = PLACEMENT_META[rowPlacement(layer)];
+    const showRecallQuery =
+      rowPlacement(layer) === 'snapshot' && QUERY_RECALL_LAYER_IDS.has(layer.id);
     return (
       <div className="ctx-detail ctx-detail-inline">
         <div className="ctx-kv">
@@ -351,6 +360,12 @@ export function ContextRuntimePanel({
           <span className="v">{layer.id}</span>
           <span className="k">placement</span>
           <span className={`v ${placement.cls}`}>{t(placement.labelKey)}</span>
+          {showRecallQuery && (
+            <>
+              <span className="k">query</span>
+              <span className="v">{snapshot?.query || '—'}</span>
+            </>
+          )}
           <span className="k">priority</span>
           <span className="v">{layer.priority}</span>
           <span className="k">order</span>
@@ -466,7 +481,10 @@ export function ContextRuntimePanel({
             <div className="ctx-tok-track">
               <div
                 className="ctx-tok-fill"
-                style={{ width: `${Math.max(pct, 0.4)}%`, background: slotHue(slot.tag) }}
+                style={{
+                  width: slot.tokens > 0 ? `${Math.max(pct, 0.4)}%` : '0%',
+                  background: slotHue(slot.tag),
+                }}
               />
             </div>
             <div className="ctx-tok-label">pool</div>

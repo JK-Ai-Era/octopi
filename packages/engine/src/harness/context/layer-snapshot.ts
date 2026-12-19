@@ -93,20 +93,30 @@ export interface MessageSlotView {
 export const MESSAGE_SLOT_PREVIEW_CHARS = 400;
 
 /**
- * 构造单条消息插槽视图（正文为空返回 null——空槽不进 turn_context）
+ * 构造单条消息插槽视图（正文为空也返回 empty 视图——空槽不进 turn_context，
+ * 但观测面仍显式呈现空插槽，与易变组层行保持一致的呈现逻辑）
  *
  * @param params.tag - 槽位标签（SLOT_TAGS）
  * @param params.body - 槽位正文（与写入 turn_context 的正文同源）
- * @param params.meta - 槽位专属元信息
- * @returns MessageSlotView 或 null
+ * @param params.meta - 槽位专属元信息（空槽也保留，例如 grounding 的 query）
+ * @returns MessageSlotView（空正文时 status='empty'、included=false）
  */
 export function buildMessageSlotView(params: {
   tag: SlotTag;
   body: string;
   meta?: Record<string, unknown>;
-}): MessageSlotView | null {
+}): MessageSlotView {
   const body = params.body.trim();
-  if (!body) return null;
+  if (!body) {
+    return {
+      tag: params.tag,
+      status: 'empty',
+      included: false,
+      tokens: 0,
+      chars: 0,
+      ...(params.meta ? { meta: params.meta } : {}),
+    };
+  }
   return {
     tag: params.tag,
     status: 'included',

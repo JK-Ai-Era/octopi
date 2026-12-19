@@ -2303,16 +2303,17 @@ export class SessionAwareRunner {
             ? pendingGrounding.text
             : '';
 
-        // 消息插槽视图（易变组亚侧架）：与写入 turn_context 的正文同源，别二次计算
+        // 消息插槽视图（易变组亚侧架）：与写入 turn_context 的正文同源，别二次计算。
+        // 空槽也保留视图（status=empty），让观测面始终呈现两个插槽行。
         const messageSlots = [
           buildMessageSlotView({
             tag: 'knowledge_grounding',
             body: groundingSlotBody,
-            ...(groundingSlotBody && pendingGrounding
+            ...(pendingGrounding
               ? {
                   meta: {
                     mode: pendingGrounding.mode,
-                    query: pendingGrounding.query,
+                    ...(pendingGrounding.query ? { query: pendingGrounding.query } : {}),
                     hitCount: pendingGrounding.hits.length,
                     ...(pendingGrounding.coverage !== undefined
                       ? { coverage: pendingGrounding.coverage }
@@ -2325,23 +2326,21 @@ export class SessionAwareRunner {
               : {}),
           }),
           buildMessageSlotView({ tag: 'session_attachments', body: attachmentText ?? '' }),
-        ].filter((slot): slot is NonNullable<typeof slot> => slot !== null);
-        if (messageSlots.length > 0) {
-          const usedSlotTokens = messageSlots.reduce((sum, slot) => sum + slot.tokens, 0);
-          this.emitObserved({
-            type: 'context.slots.assembled',
-            timestamp: Date.now(),
-            agentId: _agentId,
+        ];
+        const usedSlotTokens = messageSlots.reduce((sum, slot) => sum + slot.tokens, 0);
+        this.emitObserved({
+          type: 'context.slots.assembled',
+          timestamp: Date.now(),
+          agentId: _agentId,
+          sessionId,
+          data: {
             sessionId,
-            data: {
-              sessionId,
-              agentId: _agentId,
-              assembledAt: Date.now(),
-              slots: messageSlots,
-              usedSlotTokens: usedSlotTokens > 0 ? usedSlotTokens : undefined,
-            },
-          });
-        }
+            agentId: _agentId,
+            assembledAt: Date.now(),
+            slots: messageSlots,
+            usedSlotTokens: usedSlotTokens > 0 ? usedSlotTokens : undefined,
+          },
+        });
 
         const slotsXml = joinSlotXml([
           {

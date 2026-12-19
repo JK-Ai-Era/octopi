@@ -6,6 +6,32 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.23 (2026-12-20)
+
+### fix(webui): context panel volatile layers — empty message slots stay visible and recall layers show their query
+
+Two presentation inconsistencies between the volatile-group layers and the two
+message slots in the WebUI context panel:
+
+- **Empty message slots are no longer hidden**: `buildMessageSlotView` used to
+  return `null` for an empty body, so `knowledge_grounding` / `session_attachments`
+  disappeared whenever they had no content while the volatile layers always
+  rendered empty rows. It now returns an explicit `status: 'empty'`,
+  `included: false`, `tokens: 0`, `chars: 0` view; Runner always emits
+  `context.slots.assembled` with both slot views (empty slots are still not
+  written into `<turn_context>` — only the observation surface shows them).
+  Grounding meta (`mode / query / hitCount / coverage / sources`) is kept for
+  empty grounding slots whenever grounding ran, so the query stays visible.
+- **Query shown on wisdom / cognition / memory layers**: expanding one of these
+  query-picked snapshot layers now renders the turn's recall `query` in the
+  detail KV grid (from `ContextLayersSnapshot.query`), matching the
+  `meta.query` already shown on the knowledge-grounding slot.
+- Empty slots render a zero-width token bar (no phantom sliver).
+- Panel tests cover empty-slot rows, query display on all three recall layers,
+  and the legacy missing-`messageSlots` fallback; engine tests updated for the
+  `empty` slot view and always-emitted slots event.
+- Docs: `docs/context-layer-contracts.md` + `.zh.md` updated together.
+
 ## v0.157.22 (2026-12-20)
 
 ### fix(memory): conflict sweep rides per-pair decision requests — the shared-state shape billed N× state and always timed out

@@ -6,7 +6,7 @@
  * 用户无法判断时间在流逝。修复 = compact.active 期间挂 1s tick 强制刷新。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup, act } from '@testing-library/react';
+import { render, screen, cleanup, act, fireEvent } from '@testing-library/react';
 import { ContextRuntimePanel } from './ContextRuntimePanel';
 import type { InspectorState } from '@octopi-agent/gateway/web/runtime/store';
 import type { ViewMode } from '@octopi-agent/gateway/web/conversation/types';
@@ -172,7 +172,96 @@ describe('ContextRuntimePanel 压缩 elapsed tick', () => {
     expect(screen.getAllByText(/session_attachments/).length).toBeGreaterThan(0);
   });
 
-  it('无消息插槽时显示显式空态而非隐藏子块', () => {
+  it('两条空插槽也渲染为插槽行（不隐藏），详情保留 query', () => {
+    const inspector = {
+      compact: { active: false },
+      contextLayers: {
+        sessionId: 's1',
+        systemBudget: 8000,
+        usedTokens: 100,
+        usedSnapshotTokens: 100,
+        query: '召回查询',
+        shares: {},
+        enabledLayerIds: ['memory'],
+        layers: [
+          {
+            id: 'memory',
+            placement: 'snapshot',
+            status: 'included',
+            included: true,
+            tokens: 100,
+            priority: 30,
+            order: 60,
+            droppable: true,
+          },
+        ],
+        messageSlots: [
+          {
+            tag: 'knowledge_grounding',
+            status: 'empty',
+            included: false,
+            tokens: 0,
+            chars: 0,
+            meta: { mode: 'none', query: '召回查询', hitCount: 0 },
+          },
+          {
+            tag: 'session_attachments',
+            status: 'empty',
+            included: false,
+            tokens: 0,
+            chars: 0,
+          },
+        ],
+      },
+    } as unknown as InspectorState;
+    renderPanel(inspector);
+    expect(screen.getByText('消息插槽 · turn_context')).toBeTruthy();
+    expect(screen.getByText('知识检索')).toBeTruthy();
+    expect(screen.getByText('会话附件')).toBeTruthy();
+    expect(screen.queryByText(/本轮未注入消息插槽/)).toBeNull();
+
+    // 展开知识检索空插槽：meta 中仍有 query
+    fireEvent.click(screen.getByText('knowledge_grounding'));
+    expect(screen.getAllByText('召回查询').length).toBeGreaterThanOrEqual(1);
+    cleanup();
+  });
+
+  it('wisdom/cognition/memory 层详情展示本轮召回 query', () => {
+    const layerBase = {
+      placement: 'snapshot',
+      status: 'included',
+      included: true,
+      tokens: 10,
+      priority: 30,
+      order: 60,
+      droppable: true,
+    };
+    const inspector = {
+      compact: { active: false },
+      contextLayers: {
+        sessionId: 's1',
+        systemBudget: 8000,
+        usedTokens: 100,
+        usedSnapshotTokens: 30,
+        query: '为什么部署脚本失败了',
+        shares: {},
+        enabledLayerIds: ['wisdom', 'cognition', 'memory'],
+        layers: [
+          { ...layerBase, id: 'wisdom', content: '# 思维框架' },
+          { ...layerBase, id: 'cognition', content: '# 相关概念' },
+          { ...layerBase, id: 'memory', content: '# 相关记忆' },
+        ],
+      },
+    } as unknown as InspectorState;
+    renderPanel(inspector);
+    for (const id of ['wisdom', 'cognition', 'memory']) {
+      fireEvent.click(screen.getAllByText(id)[0]!);
+      expect(screen.getAllByText('为什么部署脚本失败了').length).toBeGreaterThan(0);
+    }
+    cleanup();
+  });
+
+  it('旧快照缺 messageSlots 时保留显式空态兜底', () => {
     const inspector = {
       compact: { active: false },
       contextLayers: {

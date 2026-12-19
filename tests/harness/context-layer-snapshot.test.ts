@@ -133,8 +133,22 @@ describe('emptyContextLayersSnapshot', () => {
 });
 
 describe('message slots view', () => {
-  it('buildMessageSlotView 空正文返回 null', () => {
-    expect(buildMessageSlotView({ tag: 'knowledge_grounding', body: '   ' })).toBeNull();
+  it('buildMessageSlotView 空正文返回 empty 视图（不隐藏空插槽），保留 meta', () => {
+    const slot = buildMessageSlotView({
+      tag: 'knowledge_grounding',
+      body: '   ',
+      meta: { mode: 'none', query: 'q' },
+    });
+    expect(slot).toMatchObject({
+      tag: 'knowledge_grounding',
+      status: 'empty',
+      included: false,
+      tokens: 0,
+      chars: 0,
+      meta: { mode: 'none', query: 'q' },
+    });
+    expect(slot?.content).toBeUndefined();
+    expect(slot?.preview).toBeUndefined();
   });
 
   it('buildMessageSlotView 产出 tokens/chars/preview/content 与 meta', () => {
