@@ -27,7 +27,8 @@ import type {
   KnowledgeSourceSync,
 } from './types.js';
 
-const DEFAULT_SYNC: KnowledgeSourceSync = { strategy: 'watch', debounceMs: 2000, enabled: true };
+// debounceMs 仅作为源级覆盖保存；缺省继承 ingest 全局配置（knowledge.load.debounceMs）
+const DEFAULT_SYNC: KnowledgeSourceSync = { strategy: 'watch', enabled: true };
 
 function statusBucket(status: string): string {
   if (status === 'ready') return 'ready';

@@ -226,7 +226,11 @@ export class KnowledgeIngest extends EventEmitter {
   /** walk 发现的文件数（Phase A coverage 分母） */
   private discoveredFiles = new Map<string, number>();
   private watchers = new Map<string, FSWatcher>();
+  /** 源级 watch debounce（startWatch 时解析；避免每个 fs 事件查源行） */
+  private watchDebounceMs = new Map<string, number>();
   private debounceTimers = new Map<string, NodeJS.Timeout>();
+  /** watch 变更遇到同文件 parse 在途（入队去重会丢弃）时记下，待任务终态补跑 */
+  private pendingReparse = new Set<string>();
   private disposed = false;
 
   constructor(options: KnowledgeIngestOptions) {
@@ -1018,6 +1022,10 @@ export class KnowledgeIngest extends EventEmitter {
    */
   handleFsChange(sourceId: string, filePath: string, event: 'change' | 'rename'): void {
     if (this.disposed) return;
+    const debounceMs =
+      this.watchDebounceMs.get(sourceId) ??
+      this.sources.get(sourceId)?.sync.debounceMs ??
+      this.debounceMs;
     const key = `${sourceId}:${filePath}`;
     const prev = this.debounceTimers.get(key);
     if (prev) clearTimeout(prev);
@@ -1029,7 +1037,11 @@ export class KnowledgeIngest extends EventEmitter {
         void stat(filePath)
           .then(async (st) => {
             if (st.isFile()) {
-              await this.enqueue(sourceId, 'parse_file', filePath, 1);
+              const inserted = await this.enqueue(sourceId, 'parse_file', filePath, 1);
+              // 同文件已有 parse 在途：入队去重会丢弃本次变更，记待终态后补跑
+              if (!inserted && this.jobQueue.hasActivePathJob(sourceId, filePath)) {
+                this.markReparsePending(sourceId, filePath);
+              }
             } else if (event === 'rename' || !st.isDirectory()) {
               await this.enqueue(sourceId, 'drop_file', filePath, 1);
             } else {
@@ -1046,8 +1058,44 @@ export class KnowledgeIngest extends EventEmitter {
               })
               .catch(() => undefined);
           });
-      }, this.debounceMs),
+      }, debounceMs),
     );
+  }
+
+  private reparseKey(sourceId: string, filePath: string): string {
+    return `${sourceId}:${filePath}`;
+  }
+
+  private markReparsePending(sourceId: string, filePath: string): void {
+    if (this.disposed || this.isAborted(sourceId)) return;
+    this.pendingReparse.add(this.reparseKey(sourceId, filePath));
+  }
+
+  private clearPendingReparseForSource(sourceId: string): void {
+    const prefix = `${sourceId}:`;
+    for (const key of this.pendingReparse) {
+      if (key.startsWith(prefix)) this.pendingReparse.delete(key);
+    }
+  }
+
+  /**
+   * 当前 parse 任务终态后补跑被去重丢弃的 watch 变更。
+   * 必须在 job 标 done/failed 之后调用，否则 enqueue 仍会把它当成 active 自去重。
+   */
+  private flushPendingReparse(sourceId: string, filePath: string | null): void {
+    if (!filePath) return;
+    const key = this.reparseKey(sourceId, filePath);
+    if (!this.pendingReparse.has(key)) return;
+    this.pendingReparse.delete(key);
+    if (this.disposed || this.isAborted(sourceId)) return;
+    void this.enqueue(sourceId, 'parse_file', filePath, 1)
+      .then((ok) => {
+        if (!ok && this.jobQueue.hasActivePathJob(sourceId, filePath)) {
+          this.pendingReparse.add(key);
+        }
+        this.kick();
+      })
+      .catch(() => undefined);
   }
 
   /**
@@ -1067,6 +1115,7 @@ export class KnowledgeIngest extends EventEmitter {
         this.handleFsChange(sourceId, abs, event === 'rename' ? 'rename' : 'change');
       });
       this.watchers.set(sourceId, watcher);
+      this.watchDebounceMs.set(sourceId, source.sync.debounceMs ?? this.debounceMs);
     } catch (err) {
       this.emitProgress({
         type: 'error',
@@ -1089,6 +1138,8 @@ export class KnowledgeIngest extends EventEmitter {
         this.debounceTimers.delete(key);
       }
     }
+    this.clearPendingReparseForSource(sourceId);
+    this.watchDebounceMs.delete(sourceId);
   }
 
   /**
@@ -1114,6 +1165,8 @@ export class KnowledgeIngest extends EventEmitter {
       this.gapScanTimer = null;
     }
     this.gapScanUrgent.clear();
+    this.pendingReparse.clear();
+    this.watchDebounceMs.clear();
     // 停机 ≠ 用户中止：只打断本进程信号，绝不落库 aborted（否则重启后所有源永久停摆）。
     // 在跑任务保留 running，下次启动由 reclaimOrphanRunningJobs 回收为 queued 续跑。
     for (const s of this.sources.list()) this.jobControl.abortInMemory(s.id);
@@ -1145,6 +1198,7 @@ export class KnowledgeIngest extends EventEmitter {
 
     for (const id of unique) {
       // 1) DB 落中止态（跨重启）+ 打断本进程信号
+      this.clearPendingReparseForSource(id);
       const newly = this.jobControl.markAborted(id);
       if (newly) abortedRunning += 1;
 
@@ -1318,13 +1372,22 @@ export class KnowledgeIngest extends EventEmitter {
     let added = 0;
     let retriedSkipped = 0;
     let retriedIncomplete = 0;
+    let changedFiles = 0;
     for (const f of found.docs) {
       const logical = f.path.replace(/\\/g, '/');
       const existing = byPath.get(logical);
-      // 缺文件必补；indexing=半写入/崩溃残留必补；skipped 且原因可重试时补
+      // 已索引但磁盘 size/mtime 变了：watch 漏事件/事件被去重时的收敛保障
+      const changed =
+        existing?.status === 'indexed' &&
+        f.size != null &&
+        f.mtime != null &&
+        (existing.size !== f.size || existing.mtime !== f.mtime);
+      // 缺文件必补；indexing=半写入/崩溃残留必补；已索引但内容变更必补；
+      // skipped 且原因可重试时补
       const need =
         !existing ||
         existing.status === 'indexing' ||
+        changed ||
         (existing.status === 'skipped' &&
           isRetryableSkipReason(existing.error ?? null, existing.size, this.fileLimits));
       if (!need) continue;
@@ -1332,7 +1395,11 @@ export class KnowledgeIngest extends EventEmitter {
         added += 1;
         if (!existing) continue;
         if (existing.status === 'indexing') retriedIncomplete += 1;
+        else if (changed) changedFiles += 1;
         else retriedSkipped += 1;
+      } else if (changed && this.jobQueue.hasActivePathJob(sourceId, f.path)) {
+        // 变更被在途 parse 挡下：终态后补跑，避免补扫这一轮白等 60s
+        this.markReparsePending(sourceId, f.path);
       }
     }
     if (added > 0) {
@@ -1340,7 +1407,7 @@ export class KnowledgeIngest extends EventEmitter {
         type: 'source',
         sourceId,
         status: 'parse_gap_found',
-        detail: `missing_files=${added - retriedSkipped - retriedIncomplete} retry_skipped=${retriedSkipped} retry_indexing=${retriedIncomplete}`,
+        detail: `missing_files=${added - retriedSkipped - retriedIncomplete - changedFiles} retry_skipped=${retriedSkipped} retry_indexing=${retriedIncomplete} changed=${changedFiles}`,
       });
       this.kick();
     }
@@ -1936,6 +2003,9 @@ export class KnowledgeIngest extends EventEmitter {
         status: 'done',
       });
       // 标 done 后再续跑：否则 enqueue 去重会把「自己」当成 active 而丢掉下一棒
+      if (job.kind === 'parse_file' && job.path) {
+        this.flushPendingReparse(job.source_id, job.path);
+      }
       if (job.kind === 'embed_source' && !this.isAborted(job.source_id)) {
         this.ensureEmbedJob(job.source_id);
         this.refreshCoverage(job.source_id, { force: true });
@@ -1959,6 +2029,9 @@ export class KnowledgeIngest extends EventEmitter {
         .run(aborted ? 'cancelled' : 'failed', aborted ? 'aborted' : message, now, job.id);
       if (job.kind === 'embed_source' && !aborted) {
         this.ensureEmbedJob(job.source_id);
+      }
+      if (job.kind === 'parse_file' && job.path && !aborted) {
+        this.flushPendingReparse(job.source_id, job.path);
       }
       throw err;
     }
@@ -2104,6 +2177,7 @@ export class KnowledgeIngest extends EventEmitter {
         signal,
       });
       if (this.index.isFresh(sourceId, filePath, parsed.contentHash)) {
+        this.index.touchFileStat(sourceId, filePath, st.size, Math.floor(st.mtimeMs));
         return true;
       }
       if (signal?.aborted) throw new Error('aborted');
@@ -2174,6 +2248,7 @@ export class KnowledgeIngest extends EventEmitter {
       const extracted = await this.extractDocument(filePath, sourceId, st.size, signal);
       const contentHash = extracted.contentHash;
       if (this.index.isFresh(sourceId, filePath, contentHash)) {
+        this.index.touchFileStat(sourceId, filePath, st.size, Math.floor(st.mtimeMs));
         return true;
       }
       const markdown = extracted.result.markdown?.trim();

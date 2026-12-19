@@ -6,6 +6,29 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.24 (2026-12-20)
+
+### fix(knowledge): watch sync no longer drops incremental edits
+
+- **In-flight dedupe keeps a trailing reparse**: a watch change arriving while
+  the same file's `parse_file` job is still queued/running used to be dropped
+  silently by the enqueue dedupe. It is now recorded in `pendingReparse` and
+  re-enqueued after that job reaches a terminal state (done/failed);
+  abort/shutdown/remove clear the pending set.
+- **Parse-gap scan detects changed files**: `ensureParseCoverage` now also
+  re-enqueues `indexed` files whose discovered disk `size`/`mtime` differ from
+  the stored record, closing the missed/dropped-watch-event hole. When the
+  content hash is unchanged (`isFresh`), `touchFileStat` refreshes only
+  `size`/`mtime` so touch-only edits do not re-enqueue forever.
+- **Per-source debounce honored**: `sync.debounceMs` is a source-level
+  override; when unset, the global `knowledge.load.debounceMs` applies.
+- **Watcher lifecycle follows source changes**: `updateSource` restarts/stops
+  the watcher on `sync`/`location` changes; `removeSource` stops it before
+  purge.
+- Tests: `tests/harness/knowledge-watch-robustness.test.ts` covers missed
+  events, touch-only no-loop, in-flight change retention, and watcher
+  lifecycle. `docs/knowledge.md` + `.zh.md` synced.
+
 ## v0.157.23 (2026-12-20)
 
 ### fix(webui): context panel volatile layers — empty message slots stay visible and recall layers show their query

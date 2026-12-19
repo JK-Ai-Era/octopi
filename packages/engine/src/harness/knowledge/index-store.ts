@@ -571,6 +571,36 @@ export class KnowledgeIndexStore {
     return row?.content_hash === contentHash && (row?.chunk_count ?? 0) > 0;
   }
 
+  /**
+   * 内容 hash 未变但磁盘 stat 变化（touch / 同内容重写）：只刷新 size/mtime。
+   *
+   * 不重切块、不丢向量；缺此更新时，变更检测会把「mtime 变、内容未变」
+   * 当成持续变更反复入队 parse。
+   */
+  touchFileStat(
+    sourceId: KnowledgeSourceId | string,
+    path: string,
+    size: number,
+    mtime: number,
+  ): void {
+    const logical = path.replace(/\\/g, '/');
+    const row = this.db.raw
+      .prepare(
+        `SELECT f.id AS id, f.size AS size, f.mtime AS mtime
+         FROM knowledge_memberships m
+         JOIN knowledge_files f ON f.id = m.file_id
+         WHERE m.source_id = ? AND m.logical_path = ?`,
+      )
+      .get(String(sourceId), logical) as
+      | { id: string; size: number; mtime: number }
+      | undefined;
+    if (!row) return;
+    if (row.size === size && row.mtime === mtime) return;
+    this.db.raw
+      .prepare('UPDATE knowledge_files SET size = ?, mtime = ? WHERE id = ?')
+      .run(size, mtime, row.id);
+  }
+
   invalidateFileForReparse(
     sourceId: KnowledgeSourceId | string,
     path: string,

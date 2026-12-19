@@ -410,11 +410,11 @@ POST   /api/v1/agents/:id/knowledge/resume
 | **File identity** | `identity_key` (inode/win fileId/url+authRef) + Membership; same file under multiple sources parses once; purge only at zero claims |
 | **Service** | **Sole writer** of `knowledge.db`; Gateway uses the Client only; `writer.lock` (`wx`); default port 18280 |
 | **Startup recovery** | `startIngestRuntime`: restore watch, catch up pending, start reconciler/poll |
-| **watch** | Directory increments; missed events are covered by the reconciler’s **parse-gap scan** (on disk but not indexed, or `status='indexing'` half-written → parse) |
+| **watch** | Directory increments; missed events are covered by the reconciler’s **parse-gap scan** (missing, `status='indexing'`, or indexed files whose disk `size`/`mtime` changed → parse); a change arriving while the same file’s parse is in flight is re-queued after that job settles |
 | **Enqueue increments** | Local discover carries `size`/`mtime`; if `status='indexed' && chunk_count>0 && content_hash` and the version is unchanged, **do not enqueue** `parse_file`; force redo via `reprocessFiles` (invalidates hash) |
 | **Half-written** | `upsertFile` writes in batches; on failure/abort clear partial and stop at `indexing` (`chunk_count=0`, not searchable); **never** mark partial as `error` so it becomes searchable |
 | **Deleted files** | watch → `drop_file` → `removePathTree` (sub-paths + FTS/vec); `(source_id,path)` must be indexed |
-| **Watchdog** | `startReconciler`: reclaim orphan running jobs, backfill embed, backfill parse gaps (including indexing), clear `path:` zero-claim entries, clean terminal jobs, auto-describe after stability (**also triggers on pure-keyword deployments**) |
+| **Watchdog** | `startReconciler`: reclaim orphan running jobs, backfill embed, backfill parse gaps (including indexing and disk `size`/`mtime` changes), clear `path:` zero-claim entries, clean terminal jobs, auto-describe after stability (**also triggers on pure-keyword deployments**) |
 | **Abort** | **Survives restart**: `knowledge_source_control` is authoritative; claim skips aborted; resume revives only `aborted` cancellations; **shared File parse is not killed** |
 | **poll vs reindex** | reindex=supersede; **poll=`incremental`**: skipped if anything active; `walk_source`=`fromQueue` does not invalidate the queue |
 | **Modules** | `job-control` / `job-queue` / `embed-runner` / `fts` / `vector-ann` / `http-app` / `serve` / `client` are split out; `ingest.ts` orchestrates only |

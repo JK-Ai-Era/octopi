@@ -481,7 +481,20 @@ export class LocalKnowledgeWriteService implements KnowledgeWriteService {
     // 治理枚举在 wire 边界校验（评审 MINOR-2）：脏值 fail-loud，不再静默忽略或撞 NOT NULL 500
     const next: Record<string, unknown> = { ...patch };
     if (next.visibility !== undefined) next.visibility = this.parseVisibility(next.visibility);
-    return this.sources.update(sourceId, next as never);
+    const updated = this.sources.update(sourceId, next as never);
+    if (updated && (next.sync !== undefined || next.location !== undefined)) {
+      // watch 生命周期跟随 sync/location 变更：先停旧监听，再按新配置幂等启动
+      this.ingest.stopWatch(sourceId);
+      if (
+        updated.status !== 'removed' &&
+        updated.status !== 'disabled' &&
+        updated.sync.enabled !== false &&
+        updated.sync.strategy === 'watch'
+      ) {
+        this.ingest.startWatch(sourceId);
+      }
+    }
+    return updated;
   }
 
   async removeSource(
@@ -496,7 +509,8 @@ export class LocalKnowledgeWriteService implements KnowledgeWriteService {
       .prepare('SELECT registered_by, tenant_id FROM knowledge_sources WHERE id = ?')
       .get(sourceId) as { registered_by?: string; tenant_id?: string } | undefined;
     this.assertSourceWritable(identity, row, sourceId);
-    // 先停在途 parse/embed：否则 purge 让出窗口内 upsert 会把 File/Chunk 再写回来
+    // 先停在途 parse/embed 与 watch：否则 purge 让出窗口内 upsert 会把 File/Chunk 再写回来
+    this.ingest.stopWatch(sourceId);
     this.ingest.abortJobs({ sourceId });
     const purged = await this.memberships.unclaimAllForSourceAsync(sourceId, (fileId) =>
       this.index.purgeFileAsync(fileId),
