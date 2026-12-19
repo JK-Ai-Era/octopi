@@ -42,8 +42,8 @@ session:
 
 lifecycle:
   maxConcurrent: 1
-  # 语义巡检含 decision/LLM 三态裁决（decision 真实档案 10 问单前向实测 ~30s、
-  # 超时 45s + LLM 兜底 ~60s），240s 兜住最坏路径
+  # 语义巡检含 decision/LLM 三态裁决（decision 逐对请求 ~3s/对、总预算缺省 120s +
+  # LLM 兜底 ~60s），240s 兜住最坏路径
   maxDurationMs: 240000
 
 runtimeInject:

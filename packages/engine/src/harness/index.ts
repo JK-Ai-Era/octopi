@@ -529,7 +529,6 @@ export {
 export {
   createSystemOneConflictAdjudicator,
   effectiveConflictVerdict,
-  CONFLICT_DECISION_QUESTIONS_PER_FORWARD,
   CONFLICT_DECISION_DEFAULT_TIMEOUT_MS,
   CONFLICT_DECISION_DEFAULT_MIN_CONFIDENCE,
   type ConflictAdjudicator,

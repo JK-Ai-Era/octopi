@@ -127,7 +127,7 @@ export interface SystemOneConfig {
 export interface SystemOneClient {
   /** 提供者名称 */
   readonly name: string;
-  /** 单前向问题数上限（配置面 maxQuestions）；分批消费方（冲突裁决器）据此取批大小 */
+  /** 单前向问题数上限（配置面 maxQuestions）；分批消费方据此取批大小（conflict 逐对请求后恒 1 问/请求，不再消费此值） */
   readonly maxQuestions?: number;
   /**
    * 对 state 提出一组类型化问题，单次前向返回全量概率结构。

@@ -6,6 +6,63 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.22 (2026-12-20)
+
+### fix(memory): conflict sweep rides per-pair decision requests — the shared-state shape billed N× state and always timed out
+
+Runtime evidence (govern 00:27 run + probe replays on the live 9B): the sweep
+packed all 10 candidate pairs into one shared `state` and asked 10 questions in a
+single systemone forward — but the server treats **every question as an
+independent forward over the full state** (measured `usage`: 43,400 tokens =
+4,340 × 10, exact) with no cross-question KV reuse. The 10-pair forward took
+69.3s against a 45s timeout, so `decision=degraded` / `llm_fallback` was the only
+possible outcome in production — the decision path never actually completed.
+
+- **Request shape** (conflict-judge.ts): one request per pair — `state` carries
+  only that pair's dossier and exactly one question. Same 10 pairs: 6,158 tokens
+  / 28.3s (~3s per request), an 86% token cut; the ctx-8192 truncation risk of the
+  fat shared state disappears with the single-request size. (Self-contained
+  questions in one request measured 24.5s but re-approach the context wall on fat
+  libraries — per-pair wins on robustness.)
+- **Total budget semantics** (`adjudicateTimeoutMs`, default 45s → **120s**):
+  now the round budget shared by all per-pair requests (aligned with the recall
+  gate's per-round budget), replacing the old per-forward timeout. Each pair's
+  request is capped at **2×remaining/(pairsLeft+1)** — one hung pair eats at most
+  twice the average share and the rest are always left a third of the budget
+  (the naive "2× fair share" collapsed to "all remaining" at pairsLeft≤2, review
+  M1). Round upper bound ≈ budget + hung-pairs × 500ms guard grace; govern
+  `maxDurationMs` 240s still covers decision budget + LLM fallback worst path
+  (assuming the default `adjudicateMaxBatch` 10 — re-check headroom if raised).
+- **Per-pair failure isolation** (new `deferred` marker on `ConflictDecision`):
+  a failed pair (timeout / protocol violation / budget exhausted) becomes a
+  conservative `ok` with `deferred: true` and a root-cause reason — zero action,
+  re-proposed next run — while the rest of the batch is judged normally. Only
+  when *every* pair is unavailable does the adjudicator throw and the handler
+  fall back to the LLM path (pilot A's mandate). Abort still cancels the round
+  outright (never synthesized into deferrals).
+- **Report** (govern handler): `decisionDeferred` count in the sweep line +
+  `conflictSweep` telemetry; `decisions[]` carries `deferred`; `okPairs` counts
+  only genuinely-judged `ok` pairs (deferred pairs are their own bucket, so the
+  report buckets sum to `batch`); the advisory `semantic_sweep_decision_degraded`
+  now also fires on partial deferral (`fallback: 'none'`), so persistent endpoint
+  flakiness is visible.
+- `CONFLICT_DECISION_QUESTIONS_PER_FORWARD` removed (the per-forward question cap
+  is meaningless per-pair) — **public barrel exports trimmed accordingly**
+  (breaking for any external consumer importing that constant; no in-repo refs
+  remain).
+- Cost-model fix for the record: the earlier "superlinear in questions×state"
+  reading was this billing artifact, not model slowness — single-sequence prefill
+  is ~205 tok/s (≈ the M4 GPU ceiling for 9B Q4; `n-gpu-layers` changes nothing,
+  verified by CPU-time sampling) and multi-question batches only add aggregate
+  throughput (~626 tok/s), never token savings.
+- Tests: conflict-judge 17 (per-pair shape/order, partial-failure isolation,
+  all-fail throw, fair-share timeout cap, budget-exhaustion deferral, guard
+  race, abort semantics) + govern-sweep-handler 15 (per-pair decision path,
+  partial-deferral report + advisory). Docs: memory.md + memory.zh.md §5 (both
+  languages, one commit).
+
+Full suite 7606 passed / 9 skipped (711 files); build + lint green.
+
 ## v0.157.21 (2026-12-19)
 
 ### fix(knowledge): ground timeout root-caused — slim judge state + judge budget; grounding query strips the turn envelope

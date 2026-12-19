@@ -7,7 +7,7 @@
  *
  * 语义巡检（OP-2 三态判，2026-12-09 拍板；试点 A 2026-12-19 接 decision）：embedding 漏斗
  * 成对 → decision/LLM 三态裁决 duplicate / contradiction / ok（decision 优先——注入了
- * decisionClient 即走 systemone 单前向逐对判决，失败/未配置降级现行 LLM 裁决）→
+ * decisionClient 即走 systemone 逐对判决（每对独立请求），失败/未配置降级现行 LLM 裁决）→
  * duplicate 合并规范命题（新建 canonical + 整簇 supersede）、
  * contradiction 强通道对立自动 supersede / 弱通道降权共存 + conflictWith 标注。
  * **dryRun 缺省 true**：LLM 裁决质量人工抽查过后再开实删（高风险动作先报告观察）。
@@ -77,13 +77,15 @@ interface SweepRun {
   okPairs: number;
   failed: number;
   staleMarksCleared: number;
-  decisions: Array<{ pairId: string; verdict: string; reason?: string; confidence?: number }>;
+  decisions: Array<{ pairId: string; verdict: string; reason?: string; confidence?: number; deferred?: boolean }>;
   actions: Array<{ op: string; ids: string[]; winnerId?: string; reason?: string }>;
   dryRun: boolean;
   /** 裁决器实况：decision / llm / llm_fallback（decision 失败降级现行 LLM 逻辑） */
   adjudicator?: 'decision' | 'llm' | 'llm_fallback';
   /** decision 裁决失败原因（降级 LLM 时留痕；报告可见） */
   decisionError?: string;
+  /** decision 逐对隔离递延数（该对未获真实裁决、按保守 ok 递延下轮；报告可见） */
+  decisionDeferred?: number;
   /** 显式跳过（能力缺席/未启用）——区别于"跑过且 0 结果" */
   skipped?: 'disabled' | 'no_embeddings';
   /** 巡检子步失败（缺 llmPort / LLM 错误 / 解析失败 / 越界裁决 / 异常）；确定性治理照常执行 */
@@ -110,8 +112,10 @@ function emptySweep(dryRun: boolean): SweepRun {
  * OP-2 语义巡检子步：漏斗 → decision/LLM 三态裁决 → 处置计划 → 写入（或 dryRun 报告）。
  *
  * 裁决器（试点 A，2026-12-19 拍板）：注入了 decisionClient 且未显式 'llm' 时走 decision
- * 单前向逐对判决；decision 失败（调用/超时/协议违例/覆盖违例）降级现行 LLM 裁决并留痕
- * （decisionError），不吞批次不报错跳过。
+ * 逐对判决（每对独立请求；2026-12-20 定标修正——见 conflict-judge 模块注）；decision
+ * 全部对不可用（调用/超时/协议违例）降级现行 LLM 裁决并留痕
+ * （decisionError），单对失败只废该对（保守 ok 递延下轮，decisionDeferred 计数），
+ * 不吞批次不报错跳过。
  *
  * 失败不抛不吞：任何异常包进 error（确定性治理报告不丢——B1/M3 评审修复）。
  * 无向量能力（listEmbeddings 缺省/空）时显式 skipped='no_embeddings'——不得退化为
@@ -190,10 +194,13 @@ async function runConflictSweep(
         });
         const judged = await judge.adjudicate(dossiers, {
           timeoutMs: sweep.adjudicateTimeoutMs,
+          // 已知边界（评审 m7）：lifecycle maxDurationMs 的 abort 未透传到此——后台
+          // 裁决不被外部中止，但自限于总预算（120s ≪ 240s）内终止，不悬挂。
         });
         // B1 同口径：decision 裁决也必须逐对覆盖送审批次——坏裁决绝不执行处置。
         // 纵深防御（评审 M7）：内置适配器逐对齐备（dossiers 与 batch 同源同长），此闸
         // 只防未来自定义/演化实现——语义由 verifyVerdictCoverage 单测锚定。
+        // （递延对以 conservative ok 入列：零动作零写入，coverage 不失守。）
         const judgedCoverage = verifyVerdictCoverage(judged, batch);
         if (!judgedCoverage.ok) {
           throw new Error(`${judgedCoverage.reason}: ${judgedCoverage.detail}`);
@@ -252,14 +259,18 @@ async function runConflictSweep(
     run.superseded = applied.superseded;
     run.coexist = applied.coexist;
     run.failed = applied.failed;
-    run.okPairs = plan.okPairs;
     run.actions = applied.actions;
     run.decisions = decided.map((d) => ({
       pairId: d.pairId,
       verdict: d.verdict,
       reason: d.reason,
       confidence: d.confidence,
+      deferred: d.deferred,
     }));
+    run.decisionDeferred = decided.filter((d) => d.deferred).length;
+    // 报告口径（评审 m2）：ok 只数「真判了 ok」，递延对单列 decisionDeferred——
+    // plan.okPairs 含递延对（verdict=ok 无动作），此处扣回保证各桶加和 = batch
+    run.okPairs = plan.okPairs - run.decisionDeferred;
     return run;
   } catch (err) {
     // 非预期异常也不击穿降级契约：确定性治理已落库，其报告必须完整送达（M3）
@@ -320,6 +331,7 @@ async function handler(_input: SubsystemInput, deps?: InjectedDependencies): Pro
     (sweep.adjudicator ? ` adjudicator=${sweep.adjudicator}` : '') +
     (sweep.skipped ? ` sweepSkipped=${sweep.skipped}` : '') +
     (sweep.decisionError ? ` decision=degraded` : '') +
+    (sweep.decisionDeferred ? ` decisionDeferred=${sweep.decisionDeferred}` : '') +
     (sweep.error ? ` sweep=failed reason=${sweep.error.reason}` : '');
 
   return {
@@ -381,6 +393,7 @@ async function handler(_input: SubsystemInput, deps?: InjectedDependencies): Pro
             staleMarksCleared: sweep.staleMarksCleared,
             adjudicator: sweep.adjudicator,
             decisionError: sweep.decisionError,
+            decisionDeferred: sweep.decisionDeferred,
             decisions: sweep.decisions,
             actions: sweep.actions,
             dryRun: sweep.dryRun,
@@ -399,13 +412,23 @@ async function handler(_input: SubsystemInput, deps?: InjectedDependencies): Pro
           ]
         : []),
       // decision 降级观测面（评审 N5）：降级按拍板不算失败（LLM 现行逻辑接管），
-      // 但端点故障/配置错导致的持续 llm_fallback 必须对信号消费者可见（advisory）
+      // 但端点故障/配置错导致的持续 llm_fallback 必须对信号消费者可见（advisory）。
+      // 逐对隔离的递延同理：部分递延持续出现 = 端点不稳/预算不足，一并上报。
       ...(sweep.decisionError
         ? [
             {
               action: 'alert' as const,
               reason: 'semantic_sweep_decision_degraded',
               data: { error: sweep.decisionError, fallback: 'llm' },
+            },
+          ]
+        : []),
+      ...(sweep.decisionDeferred
+        ? [
+            {
+              action: 'alert' as const,
+              reason: 'semantic_sweep_decision_degraded',
+              data: { deferred: sweep.decisionDeferred, fallback: 'none' },
             },
           ]
         : []),

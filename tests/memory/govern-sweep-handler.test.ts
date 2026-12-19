@@ -273,16 +273,18 @@ describe('govern handler 集成（M10）', () => {
 
   // ── 试点 A（2026-12-19）：decision 三态裁决优先，失败/未配置降级现行 LLM 逻辑 ──
 
-  /** decision stub：按问题 key 回 choice 答案；dropOne=true 故意漏一题（协议违例） */
+  /** decision stub：按问题 key 回 choice 答案；failIds = pairId 含这些片段即漏答（协议违例） */
   function decisionStub(
     reply: (pairIds: string[]) => Record<string, { choice: string; confidence: number }>,
-    opts?: { dropOne?: boolean },
+    opts?: { dropOne?: boolean; failIds?: string[] },
   ) {
     return {
       name: 'fake-decision',
       decide: async (_state: unknown, questions: Record<string, unknown>) => {
         const all = Object.keys(questions);
-        const answered = opts?.dropOne ? all.slice(1) : all;
+        const answered = all
+          .filter((pairId) => !opts?.failIds?.some((f) => pairId.includes(f)))
+          .slice(opts?.dropOne ? 1 : 0);
         const picked = reply(answered);
         return {
           answers: Object.fromEntries(
@@ -388,6 +390,51 @@ describe('govern handler 集成（M10）', () => {
     expect(sweep.adjudicator).toBe('llm_fallback');
     expect(String(sweep.decisionError)).toMatch(/answer missing/);
     expect(sweep.merged).toBe(0); // LLM 判 ok → 零处置（坏裁决没有被执行）
+  });
+
+  it('逐对隔离（坏一对只废一对）：单对协议违例递延，同批其余照常判决（decisionDeferred 计数 + decisions 留痕）', async () => {
+    const store = await seedStore(3); // 3 条平行向量 → 3 对
+    const entries = await store.listForGovern();
+    const badId = entries[0].id;
+    const out = await handler(
+      {} as never,
+      deps(
+        store,
+        undefined, // 不需要 LLM：部分递延不降级整批
+        { dryRun: false },
+        {
+          decisionClient: decisionStub(
+            (ids) => Object.fromEntries(ids.map((id) => [id, { choice: 'ok', confidence: 0.9 }])),
+            // 含 badId 的对（3 条全邻接 → 2 对）漏答触发协议违例
+            { failIds: [badId] },
+          ),
+        },
+      ),
+    );
+    const sweep = (out.signals[0]?.data as {
+      conflictSweep: {
+        adjudicator: string;
+        decisionDeferred?: number;
+        decisions: Array<{ pairId: string; deferred?: boolean }>;
+        error?: string;
+      };
+    }).conflictSweep;
+    expect(sweep.error).toBeUndefined(); // 部分失败不击穿整批
+    expect(sweep.adjudicator).toBe('decision');
+    // badId 出现在 2 对里（3 条全邻接）→ 这 2 对递延，剩 1 对照常判决
+    expect(sweep.decisionDeferred).toBe(2);
+    expect(sweep.decisions.filter((d) => d.deferred)).toHaveLength(2);
+    expect(sweep.decisions.filter((d) => !d.deferred)).toHaveLength(1);
+    // 递延对零处置零写入（NIT n3）：递延按 ok 落计划=零动作，库必须原样
+    const after = await store.listForGovern();
+    expect(after).toHaveLength(3);
+    expect(after.every((e) => !e.deleted)).toBe(true);
+    // 部分递延对信号消费者可见（advisory）
+    const alerts = (out.signals as Array<{ action: string; reason?: string; data?: unknown }>).filter(
+      (s) => s.action === 'alert' && s.reason === 'semantic_sweep_decision_degraded',
+    );
+    expect(alerts).toHaveLength(1);
+    expect((alerts[0].data as { deferred: number }).deferred).toBe(2);
   });
 
   it('低置信裁决保守回 ok：零处置 + reason 留痕（宁弱勿杀）', async () => {

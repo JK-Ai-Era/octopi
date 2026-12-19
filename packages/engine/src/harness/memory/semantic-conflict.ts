@@ -63,7 +63,7 @@ export interface ConflictSweepConfig {
    * 不可逆）；缺省 0.8（conflict-judge.CONFLICT_DECISION_DEFAULT_MIN_CONFIDENCE，冒烟标定）
    */
   adjudicateMinConfidence?: number;
-  /** decision 单前向超时 ms；缺省 conflict-judge.CONFLICT_DECISION_DEFAULT_TIMEOUT_MS（45s，冒烟实测 10 问 ≈ 29s） */
+  /** decision 整轮裁决总预算 ms（逐对请求共享，缺省 conflict-judge.CONFLICT_DECISION_DEFAULT_TIMEOUT_MS = 120s；逐对 ~3s/对、批 10 ≈ 30–80s）；预算尽的对保守递延下轮 */
   adjudicateTimeoutMs?: number;
 }
 
@@ -97,6 +97,11 @@ export interface ConflictDecision {
   reason?: string;
   /** decision 裁决的分布集中度（LLM 裁决无此项）；报告展示与阈值标定用 */
   confidence?: number;
+  /**
+   * 逐对隔离标记：该对未获真实裁决（请求失败/协议违例/预算耗尽），按保守 ok 递延
+   * ——零动作、下轮重提。报告据此把「没判」与「判了 ok」区分开，不冒充裁决。
+   */
+  deferred?: boolean;
 }
 
 export type ConflictPlanItem =
