@@ -59,9 +59,14 @@ export interface GroundingAssemblerOptions {
 /** 真实用户发言判定（载体插槽不是用户发言，query 不采信；谓词见 context/layer-types） */
 import { isHumanSpeech } from '../context/layer-types.js';
 import { estimateTextTokens } from '../context/token-estimate-fns.js';
+import { extractUserMessageText } from '../context/turn-envelope.js';
 
 /**
- * v1 query：最近 user + 可选前 1–2 条 user；不用 assistant 长文
+ * v1 query：最近 user + 可选前 1–2 条 user 的**问题正文**（经 canonical
+ * `extractUserMessageText` 剥 turn 信封——解实体、取最后 user_message 块；盲截开头
+ * 会优先保留 boilerplate 把真问题挤出窗口，2026-12-19 grounding 排查发现）。
+ * 不用 assistant 长文。缺省截 500 字（真机定标：judge state 成本随体积超线性，
+ * q 2000 字 + 候选节选会让 RagJudge 单跑 13.4s 击穿 grounding 12s 预算）。
  */
 export function resolveGroundingQuery(
   messages: Message[],
@@ -70,9 +75,11 @@ export function resolveGroundingQuery(
   const prior = Math.max(0, opts?.includePriorUserTurns ?? 1);
   const users = messages.filter((m) => isHumanSpeech(m));
   const recent = users.slice(-1 - prior);
-  const parts = recent.map((m) => getTextContent(m.content).trim()).filter(Boolean);
+  const parts = recent
+    .map((m) => extractUserMessageText(m.content).trim())
+    .filter(Boolean);
   const joined = parts.join('\n');
-  return joined.slice(0, opts?.maxChars ?? 2000);
+  return joined.slice(0, opts?.maxChars ?? 500);
 }
 
 /**

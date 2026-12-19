@@ -8,6 +8,7 @@ import {
   tryCreateRagJudgeFromModels,
   RAG_JUDGE_QUESTIONS,
   RAG_JUDGE_DEFAULT_MAX_CANDIDATES,
+  RAG_JUDGE_DEFAULT_BUDGET_MS,
 } from '@octopi-agent/engine/harness/knowledge/rag-judge.js';
 import type {
   SystemOneClient,
@@ -17,6 +18,7 @@ import type {
 interface Capture {
   state?: unknown;
   questions?: unknown;
+  opts?: { timeoutMs?: number };
 }
 
 function fakeClient(
@@ -25,10 +27,11 @@ function fakeClient(
 ): SystemOneClient {
   return {
     name: 'fake',
-    async decide(state, questions) {
+    async decide(state, questions, opts) {
       if (capture) {
         capture.state = state;
         capture.questions = questions;
+        capture.opts = opts;
       }
       return { answers };
     },
@@ -220,6 +223,68 @@ describe('createSystemOneRagJudge — 数值守约与默认负载帽', () => {
     });
     const state = capture.state as { candidates: unknown[] };
     expect(state.candidates).toHaveLength(6);
+  });
+
+  it('瘦身默认帽（2026-12-19 定标）：query 截 500、节选截 200', async () => {
+    const capture: Capture = {};
+    const judge = createSystemOneRagJudge(
+      fakeClient(
+        { can_answer: { type: 'noul', noul: 0.5 }, next_action: CHOICE_ANSWER },
+        capture,
+      ),
+    );
+    await judge.judge({
+      query: '问'.repeat(2000),
+      candidates: [{ path: 'p', text: '材'.repeat(1000) }],
+    });
+    const state = capture.state as { question: string; candidates: { excerpt: string }[] };
+    expect(state.question).toHaveLength(500);
+    expect(state.candidates[0].excerpt).toHaveLength(200);
+  });
+
+  it('判决预算（B）：缺省 10s 透传 timeoutMs；自定义生效；非法回落缺省（评审口径）', async () => {
+    const answers: SystemOneResult['answers'] = {
+      can_answer: { type: 'noul', noul: 0.5 },
+      next_action: CHOICE_ANSWER,
+    };
+    const c1: Capture = {};
+    await createSystemOneRagJudge(fakeClient(answers, c1)).judge({
+      query: 'q',
+      candidates: [{ path: 'p', text: 't' }],
+    });
+    expect(c1.opts?.timeoutMs).toBe(RAG_JUDGE_DEFAULT_BUDGET_MS);
+    // 与只读预算单源派生：12s − 4s 余量（检索/精排/传输）
+    expect(RAG_JUDGE_DEFAULT_BUDGET_MS).toBe(8_000);
+
+    const c2: Capture = {};
+    await createSystemOneRagJudge(fakeClient(answers, c2), { budgetMs: 3000 }).judge({
+      query: 'q',
+      candidates: [{ path: 'p', text: 't' }],
+    });
+    expect(c2.opts?.timeoutMs).toBe(3000);
+
+    for (const bad of [0, NaN, -5, Number.POSITIVE_INFINITY, '3000', null]) {
+      const c3: Capture = {};
+      await createSystemOneRagJudge(fakeClient(answers, c3), {
+        budgetMs: bad as unknown as number,
+      }).judge({
+        query: 'q',
+        candidates: [{ path: 'p', text: 't' }],
+      });
+      expect(c3.opts?.timeoutMs).toBe(8_000);
+    }
+  });
+
+  it('判决超时（B）原样上抛（消费点降级 score 分档由 knowledge-rag-judge 测试锁定）', async () => {
+    const judge = createSystemOneRagJudge({
+      name: 'slow',
+      async decide(_s, _q, opts) {
+        throw new Error(`aborted after ${String(opts?.timeoutMs)}ms`);
+      },
+    });
+    await expect(
+      judge.judge({ query: 'q', candidates: [{ path: 'p', text: 't' }] }),
+    ).rejects.toThrow(/aborted after 8000ms/);
   });
 });
 

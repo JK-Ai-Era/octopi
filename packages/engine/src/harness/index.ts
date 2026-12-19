@@ -500,6 +500,7 @@ export {
   RAG_JUDGE_QUESTIONS,
   RAG_JUDGE_VERDICTS,
   RAG_JUDGE_DEFAULT_MAX_CANDIDATES,
+  RAG_JUDGE_DEFAULT_BUDGET_MS,
   type RagJudge,
   type RagJudgeInput,
   type RagJudgeCandidate,

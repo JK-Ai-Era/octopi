@@ -261,7 +261,7 @@ Tier 3  Full        「原文」                knowledge_read
 
 - `auto`（缺省）：配置了 `models.decision` 即把关；`off` 按部署/agent 显式关闭（`agents[].knowledge.ragJudge` 覆盖全局）。
 - 硬约束仍归分数分档掌管：`recall: hint` 永不注入；hint 地板仍是硬相关性底线；judge 只审阅（rescue 也只注入）送审候选前缀。
-- 降级：把关失败/协议违例回退 score 分档（warn + `usedJudge` 缺省）；decision 配置损坏在 boot 期显式禁用把关并经 `ready` 快照回读宣告。运行期降级告警（精排/把关同此）同口径落地——manageLocal 下经 IPC 上送父侧落 `gateway.log`，远程/进程内部署落 Service console（lifecycle 广播按 scope 限频 1 次/分钟）。观测字段：grounding 决策与合成消息 metadata 上的 `usedJudge` / `judgeVerdict` / `judgeConfidence` / `judgeCanAnswer`。
+- 降级：把关失败/协议违例**/判决超预算**（判决自带预算 `RAG_JUDGE_DEFAULT_BUDGET_MS` = 8s——由 12s 只读预算减 4s 检索/精排/传输余量派生；2026-12-19 实测瘦身 state 单跑 ~5.5s、排在 recall 门控后 ~8.7s，满尺寸曾达 13.4s 击穿预算）回退 score 分档（warn + `usedJudge` 缺省）——判决自身超时降级是尽力取舍而非硬保证，外层 12s 只读超时仍兜底整体调用；decision 配置损坏在 boot 期显式禁用把关并经 `ready` 快照回读宣告。运行期降级告警（精排/把关同此）同口径落地——manageLocal 下经 IPC 上送父侧落 `gateway.log`，远程/进程内部署落 Service console（lifecycle 广播按 scope 限频 1 次/分钟）。观测字段：grounding 决策与合成消息 metadata 上的 `usedJudge` / `judgeVerdict` / `judgeConfidence` / `judgeCanAnswer`。
 
 ### 本轮 Grounding
 

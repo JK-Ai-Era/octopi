@@ -374,7 +374,8 @@ export class KnowledgeRetriever {
     if (this.ragJudgeProvider && judgeMode !== 'off' && hintable.length > 0) {
       // 送审集 = rescue 注入集的候选前缀（评审 m-2）：judge 只裁决它看过的候选，rescue 只取
       // 送审前缀——审阅集与注入集对齐（上限取 maxChunks 与协议负载帽的较小者，单源常量）。
-      // 已知 give-up：judge 只看每条 600 字符节选，注入为完整 chunk（节选后内容未经裁决）。
+      // 已知 give-up：judge 只看每条 200 字符节选（RagJudgeOptions.maxCharsPerCandidate
+      // 缺省），注入为完整 chunk（节选后内容未经裁决）。
       const reviewed = hintable.slice(
         0,
         Math.min(this.maxChunks, RAG_JUDGE_DEFAULT_MAX_CANDIDATES),

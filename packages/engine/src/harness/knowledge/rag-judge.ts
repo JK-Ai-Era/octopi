@@ -17,6 +17,7 @@ import type {
   SystemOneState,
 } from '../capabilities/model-clients/systemone.js';
 import { tryCreateSystemOneClientFromModels } from '../capabilities/model-clients/systemone-from-models.js';
+import { KNOWLEDGE_DEFAULT_READ_TIMEOUT_MS } from './client.js';
 import type { ModelsConfig } from '../../config.js';
 
 /** 判决动作（next_action 胜出项） */
@@ -76,16 +77,29 @@ export const RAG_JUDGE_VERDICTS = new Set<RagJudgeVerdict>(['answer', 'supplemen
 
 /** 内容输入上限（9B 单前向的负载保护；可在工厂覆盖） */
 export const RAG_JUDGE_DEFAULT_MAX_CANDIDATES = 6;
-const DEFAULT_MAX_CHARS_PER_CANDIDATE = 600;
-const DEFAULT_MAX_QUERY_CHARS = 2000;
+// 2026-12-19 真机定标（满尺寸 state 单跑 13.4s 击穿 grounding 12s 预算）：节选 200、
+// query 500 —— can_answer/next_action 判断不需要全文，瘦身把判决实测压回 ~5.5s
+const DEFAULT_MAX_CHARS_PER_CANDIDATE = 200;
+const DEFAULT_MAX_QUERY_CHARS = 500;
+
+/**
+ * 判决内部预算（缺省 8s，与只读预算单源派生留 4s 余量给检索/精排/传输）：判决超时
+ * 上抛由消费点降级 score 分档（warn + usedJudge=false）。注意这是「判决自身超时
+ * 降级」的取舍而非硬保证——预算跑满时总耗时仍受 grounding 外层 12s 只读超时兜底
+ * （宁弱勿杀：宁可 judge 降级，也不让 ground 整体失败）。实测（2026-12-19，瘦身
+ * 口径）：solo ~5.5s、与 recall 门控并发排队 ~8.7s——深排队会降级（如实取舍）。
+ */
+export const RAG_JUDGE_DEFAULT_BUDGET_MS = KNOWLEDGE_DEFAULT_READ_TIMEOUT_MS - 4_000;
 
 export interface RagJudgeOptions {
   /** 候选条数上限（默认 6） */
   maxCandidates?: number;
-  /** 单条候选节选字符上限（默认 600） */
+  /** 单条候选节选字符上限（默认 200） */
   maxCharsPerCandidate?: number;
-  /** query 字符上限（默认 2000；与 resolveGroundingQuery 同量级） */
+  /** query 字符上限（默认 500；问题正文经 userMessageBody 提取） */
   maxQueryChars?: number;
+  /** 判决内部预算 ms（默认 RAG_JUDGE_DEFAULT_BUDGET_MS；超时降级 score 分档） */
+  budgetMs?: number;
 }
 
 /**
@@ -102,6 +116,12 @@ export function createSystemOneRagJudge(
   const maxCandidates = opts?.maxCandidates ?? RAG_JUDGE_DEFAULT_MAX_CANDIDATES;
   const maxChars = opts?.maxCharsPerCandidate ?? DEFAULT_MAX_CHARS_PER_CANDIDATE;
   const maxQueryChars = opts?.maxQueryChars ?? DEFAULT_MAX_QUERY_CHARS;
+  // 预算阈值自守卫：非法回落缺省（与 recall-judge 同规，不让坏配置拖死主链）
+  const rawBudget = opts?.budgetMs;
+  const budgetMs =
+    typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget > 0
+      ? rawBudget
+      : RAG_JUDGE_DEFAULT_BUDGET_MS;
 
   return {
     name: `systemone-rag-judge(${client.name})`,
@@ -119,7 +139,11 @@ export function createSystemOneRagJudge(
         })),
       };
 
-      const result = await client.decide(state, RAG_JUDGE_QUESTIONS);
+      const result = await client.decide(state, RAG_JUDGE_QUESTIONS, {
+        // 判决内部预算（B）：超时上抛 → 消费点降级 score 分档；grounding 主链
+        // 不被 judge 拖死（并发排队场景同样兜住）
+        timeoutMs: budgetMs,
+      });
 
       const next = result.answers.next_action;
       const can = result.answers.can_answer;

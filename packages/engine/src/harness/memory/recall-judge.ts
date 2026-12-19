@@ -90,7 +90,9 @@ export const RECALL_JUDGE_DEFAULT_MAX_CANDIDATES = 16;
 export const RECALL_JUDGE_MAX_QUESTIONS_PER_BATCH = 2;
 
 const DEFAULT_MAX_CHARS_PER_CANDIDATE = 400;
-const DEFAULT_MAX_QUERY_CHARS = 2000;
+/** query 字符上限（2026-12-19 瘦身：2000→500——state 体积是每问成本主放大器；
+ * 真实 ctx.query 是长文本，2000 字实测把单批顶到 6-9s） */
+const DEFAULT_MAX_QUERY_CHARS = 500;
 
 /** 注入路径缺省判断超时（每轮发生；超时由消费点降级回现状） */
 export const RECALL_JUDGE_DEFAULT_TIMEOUT_MS = 8_000;
@@ -229,7 +231,7 @@ export interface RecallJudgeOptions {
   maxQuestionsPerBatch?: number;
   /** 单条候选节选字符上限（默认 400） */
   maxCharsPerCandidate?: number;
-  /** query 字符上限（默认 2000） */
+  /** query 字符上限（默认 500；问题正文经 extractUserMessageText 剥信封） */
   maxQueryChars?: number;
 }
 

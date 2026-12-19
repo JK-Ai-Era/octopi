@@ -18,6 +18,12 @@ export function runTenantClaimProvider(): () => string | undefined {
   };
 }
 
+/** 只读 API 缺省超时（search/list/stats/ground，单源）：查询走 Query Worker 应快速
+ * 失败并由 UI 重试；下游判决预算（RAG_JUDGE_DEFAULT_BUDGET_MS）从本值派生留余量 */
+export const KNOWLEDGE_DEFAULT_READ_TIMEOUT_MS = 12_000;
+/** 写/管理 API 缺省超时：索引期 FTS/写库会让 Service 短暂繁忙 */
+export const KNOWLEDGE_DEFAULT_WRITE_TIMEOUT_MS = 30_000;
+
 export interface KnowledgeClientOptions {
   baseUrl: string;
   token: string;
@@ -66,8 +72,8 @@ export class KnowledgeClient {
     const url = `${this.opts.baseUrl.replace(/\/+$/, '')}${path}`;
     // 显式 timeoutMs 约束所有请求；readTimeoutMs 仅在未设 timeoutMs 时给只读更短缺省
     const timeoutMs = opts?.read
-      ? (this.opts.readTimeoutMs ?? this.opts.timeoutMs ?? 12_000)
-      : (this.opts.timeoutMs ?? 30_000);
+      ? (this.opts.readTimeoutMs ?? this.opts.timeoutMs ?? KNOWLEDGE_DEFAULT_READ_TIMEOUT_MS)
+      : (this.opts.timeoutMs ?? KNOWLEDGE_DEFAULT_WRITE_TIMEOUT_MS);
     const ac = new AbortController();
     const timeoutErr = new Error(
       `knowledge_http_timeout ${method} ${path} after ${timeoutMs}ms (service busy or blocked)`,

@@ -6,6 +6,58 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.21 (2026-12-19)
+
+### fix(knowledge): ground timeout root-caused — slim judge state + judge budget; grounding query strips the turn envelope
+
+Runtime symptom (recurring since 12-17): `knowledge_http_timeout … after 12000ms
+(service busy or blocked)` on turn grounding. Root cause measured on the live 9B:
+the RagJudge state (2000-char query + 6 candidates × 600-char excerpts) took **13.4s
+alone** — blowing the 12s read budget on every full-size round — and queued behind
+the recall gate's decision calls the wall clock hit 19.2s.
+
+- **State slimming** (rag-judge.ts, recall-judge.ts): query capped at 500 chars,
+  candidate excerpts at 200 — measured 13.4s → ~5.5s solo, 19.2s → 8.7s concurrent.
+  The recall judge's query cap likewise 2000 → 500 (its `ctx.query` is long text too).
+- **Envelope-stripped grounding query** (grounding.ts): `resolveGroundingQuery` now
+  extracts the user question body via the canonical `extractUserMessageText` (entity-
+  unescaping, last-`user_message`-block semantics — single source, review M1) — the
+  turn envelope puts boilerplate first and the actual question last, so the blind
+  `slice(0, 2000)` kept boilerplate and could squeeze the real question out of the
+  window (why grounding quality looked "sometimes fine, sometimes off").
+- **Judge budget** (rag-judge.ts, `RAG_JUDGE_DEFAULT_BUDGET_MS` = 8s, threshold-guarded):
+  derived from the read budget single source (`KNOWLEDGE_DEFAULT_READ_TIMEOUT_MS` =
+  12s, now exported from client.ts) minus a 4s reserve for search/rerank/transfer —
+  judge overruns degrade to score tiering like any judge failure. A self-timeout
+  trade-off, not a hard guarantee: the outer 12s read timeout still backstops the
+  whole call (wording corrected after review M2).
+- Cost-model note: recall-gate batch cost with the slim query is ~3–4s (the 3.1s
+  calibration used a short query — corrected in docs); "top-4 judged within 8s" holds
+  under the slim cap.
+- Tests: rag-judge +4 (slim caps, budget transmit, invalid-budget fallback, timeout
+  propagates to consumer degradation), knowledge-grounding +2 (envelope stripping,
+  500-char default cap); barrel exports `RAG_JUDGE_DEFAULT_BUDGET_MS`. Docs:
+  knowledge.md + knowledge.zh.md degradation line (budget semantics) and
+  memory.md + memory.zh.md cost line (both languages, one commit).
+- **Independent review** (fresh-eyes, del-e5594ffe — 0 BLOCKER / 2 MAJOR / 7 MINOR,
+  every claim verified against code and dispositioned): M1 — the hand-rolled
+  `userMessageBody` was a second envelope parser (no entity-unescaping, first-block
+  instead of last-block, raw fallback on malformed envelopes) → deleted in favor of
+  the canonical `extractUserMessageText` (single source) + boundary tests; M2 — the
+  10s judge budget left only 2s for search/rerank/transfer and the "never dragged"
+  wording over-promised → budget derived from the single-source read budget
+  (`KNOWLEDGE_DEFAULT_READ_TIMEOUT_MS` = 12s − 4s reserve = 8s, exported from
+  client.ts), wording corrected (self-timeout trade-off; the outer read timeout
+  still backstops); m1–m3 — stale "2000 / 600 chars / ~4s" comments unified to
+  500 / 200 / ~5.5s; m4 — the timeout test's name over-claimed consumer degradation
+  (already locked by knowledge-rag-judge tests) → renamed instead of duplicating
+  anchors; m5 — envelope boundary cases added (entity text, fake tag in slots,
+  last-block, maxChars override); m6 — invalid-budget cases extended to
+  Infinity/non-numbers; m7 — docs name the layer-query pipeline (envelope-stripped
+  600-char layer query + fallback join, trimmed to 500).
+
+Full suite 7600 passed / 9 skipped (711 files); build + lint green.
+
 ## v0.157.20 (2026-12-19)
 
 ### fix(memory): recall gate rides a time budget — batched partial gating replaces the single-forward bet
