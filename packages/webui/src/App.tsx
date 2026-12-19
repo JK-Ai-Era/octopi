@@ -45,13 +45,14 @@ export default function App() {
   // 归档页「恢复→打开」请求：切 playground 并让 ChatWorkspace 选中该会话（token 防重放）
   const [openSessionRequest, setOpenSessionRequest] = useState<{ id: string; token: number } | null>(null);
   // 设置深链（#settings / #settings-services）：左栏连接条「设置 →」入口。
+  // #settings-services 指向「系统与治理」组（服务连接/备份/未知键都在该组）。
   // hashchange 监听 + 消费后清 hash——已加载页点击即跳；点回 Playground 后刷新不回跳（收敛批 B2/NIT-9）。
   useEffect(() => {
     const apply = (): void => {
       const h = window.location.hash;
       if (!h.startsWith('#settings')) return;
       setSurface('settings');
-      setSettingsTab(h === '#settings-services' ? 'services' : 'models');
+      setSettingsTab(h === '#settings-services' ? 'system' : 'models');
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     };
     apply();

@@ -16,6 +16,7 @@ import type {
   ChannelConversation,
   ChannelPairingResult,
 } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
+import type { ConfigSectionSpec } from '@octopi-agent/engine/config-admin/section-registry.js';
 
 // ──────────────────────────────────────
 // Types
@@ -1284,6 +1285,19 @@ export interface ConfigApplyResultDto {
   backupPath: string;
   /** 运行时会忽略的未知键（告警不阻断；UI 提供手动清理） */
   warnings?: string[];
+}
+
+/** 配置段注册表登记项（镜像 engine ConfigSectionSpec——类型引用而非手抄，评审 M5） */
+export type ConfigSectionSpecDto = ConfigSectionSpec;
+/** 通用配置段视图（敏感叶子已脱敏为 '[redacted]'，回传占位 = 保持现值） */
+export interface ConfigSectionViewDto {
+  section: string;
+  spec: ConfigSectionSpecDto;
+  /** 段级 JSON Schema（通用表单数据源） */
+  schema: Record<string, unknown> | undefined;
+  /** 段现值（脱敏）；未设置为 null */
+  value: unknown;
+  hash: string;
 }
 
 /** 模型清单发现/连通测试结果 */
@@ -3802,6 +3816,26 @@ export class OctopiClient {
   async getAgentRolePresets(): Promise<AgentRolePresetDto[]> {
     const res = await this.getJson<{ ok: boolean; data: AgentRolePresetDto[] }>(
       '/config/presets/agent-roles',
+    );
+    return res.data;
+  }
+
+  /** 读单个配置段视图（脱敏现值 + 段级 JSON Schema） */
+  async getConfigSection(section: string): Promise<ConfigSectionViewDto | null> {
+    const res = await this.getJson<{ ok: boolean; data: ConfigSectionViewDto | null }>(
+      `/config/sections/${encodeURIComponent(section)}`,
+    );
+    return res.data ?? null;
+  }
+
+  /**
+   * 通用段写回（白名单段；`'[redacted]'` 占位叶子 = 保持现值；value 传 null = 清段）。
+   * 危险段（security/effectPolicy/…）要求认证部署（无认证 503）。
+   */
+  async updateConfigSection(section: string, value: unknown, hash: string): Promise<ConfigApplyResultDto> {
+    const res = await this.putJson<{ ok: boolean; data: ConfigApplyResultDto }>(
+      `/config/sections/${encodeURIComponent(section)}`,
+      { value, hash },
     );
     return res.data;
   }

@@ -63,6 +63,31 @@ export { readConsoleAccessKey } from './console-access-key.js';
 export type { ConsoleAccessKey } from './console-access-key.js';
 
 export {
+  CONFIG_SECTIONS,
+  APPLY_LEVEL_LABEL_KEYS,
+  PRODUCT_LANGUAGES,
+  PROTECTED_SECTION_LEAVES,
+  getConfigSection,
+  listConfigSections,
+  isGenericWritableSection,
+  isSecretConfigKey,
+  isConfigPlaceholder,
+  redactSectionSecrets,
+  resolveSectionEchoes,
+  assertProtectedLeavesUnchanged,
+  assertNoSecretSmuggling,
+  diffLeafPaths,
+  getSectionJsonSchema,
+  SECTION_REDACTED,
+} from './section-registry.js';
+export type {
+  ConfigApplyLevel,
+  ConfigSectionGroup,
+  ConfigSectionUi,
+  ConfigSectionSpec,
+} from './section-registry.js';
+
+export {
   ONBOARDING_STEPS,
   DEPLOYMENT_MODES,
   pickLang,

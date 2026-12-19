@@ -15,7 +15,7 @@
  * - **schema default 只作提示不填充值**（placeholder「默认：X」）：显示与提交
  *   不骗人——未设置就是未设置，不把默认值伪装成已设值（review M2）。
  */
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useT } from '../i18n/react';
 
 /** 脱敏占位：服务端投影用它表达「已设置，值不下发」；提交原样回传=保持现值 */
@@ -61,7 +61,9 @@ export function schemaFormFields(
     } else if (prop.type === 'number' || prop.type === 'integer') {
       fields.push({ ...base, kind: 'number' });
     } else if (prop.type === 'array') {
-      fields.push({ ...base, kind: 'stringArray' });
+      // 对象数组不是行文本——降级 JSON 编辑（String(obj) 会毁数据，评审 M4）
+      const items = prop.items as { type?: string } | undefined;
+      fields.push({ ...base, kind: items && items.type === 'object' ? 'json' : 'stringArray' });
     } else if (prop.type === 'object') {
       fields.push({ ...base, kind: 'json' });
     } else {
@@ -84,12 +86,32 @@ interface SchemaFormProps {
   fields: SchemaFormField[];
   values: Record<string, unknown>;
   onChange: (key: string, value: unknown) => void;
+  /** 密钥「保持现值」的基线：输入后清空 = 回退基线值（而非保留草稿输入），评审 M4 */
+  baseline?: Record<string, unknown>;
+  /** JSON 草稿合法性上报：调用方保存前必须拒绝仍有非法草稿的提交（提交侧 fail-loud） */
+  onInvalidDraftsChange?: (invalidKeys: string[]) => void;
 }
 
-export function SchemaForm({ fields, values, onChange }: SchemaFormProps): JSX.Element {
+export function SchemaForm({ fields, values, onChange, baseline, onInvalidDraftsChange }: SchemaFormProps): JSX.Element {
   const t = useT();
   // 多行/JSON 字段的本地草稿（用户原始输入）；缺省 = 从 values 派生显示
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const invalidKeys = Object.keys(drafts).filter((k) => {
+    const f = fields.find((x) => x.key === k);
+    if (f?.kind !== 'json') return false;
+    const text = drafts[k];
+    if (text === undefined || text.trim() === '') return false;
+    try {
+      JSON.parse(text);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    onInvalidDraftsChange?.(invalidKeys);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在非法键集合变化时上报
+  }, [invalidKeys.join(',')]);
   return (
     <div style={{ display: 'grid', gap: 8 }}>
       {fields.map((f) => {
@@ -175,8 +197,10 @@ export function SchemaForm({ fields, values, onChange }: SchemaFormProps): JSX.E
                 onChange={(e) => {
                   const text = e.target.value;
                   setDrafts((prev) => ({ ...prev, [f.key]: text }));
-                  // 草稿空=不改（keep 现值，含 REDACTED 占位）；非空=新值替换
+                  // 非空=新值替换；空=回退 baseline 现值（评审 M4：绝不把「输入又清空」
+                  // 的草稿当现值提交）；无 baseline 的旧用法保持 review H1 语义：空=不改
                   if (text !== '') onChange(f.key, text);
+                  else if (baseline) onChange(f.key, baseline[f.key]);
                 }}
               />
             ) : (

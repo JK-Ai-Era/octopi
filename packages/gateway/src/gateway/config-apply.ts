@@ -40,6 +40,17 @@ import { contentHash, assertNoSecretShapedOptionKeys, isBuiltinChannel } from '@
 import { channelInstanceNameError } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/plugins/manifest.js';
 import { expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
 import { redactProvider, redactEmbedding, redactRerank, redactDecision, redactSecret, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
+import {
+  getConfigSection,
+  getSectionJsonSchema,
+  isGenericWritableSection,
+  redactSectionSecrets,
+  resolveSectionEchoes,
+  assertProtectedLeavesUnchanged,
+  assertNoSecretSmuggling,
+  diffLeafPaths,
+  type ConfigSectionSpec,
+} from '@octopi-agent/engine/config-admin/section-registry.js';
 import type { RedactedEmbedding, RedactedRerank, RedactedDecision } from '@octopi-agent/engine/config-admin/redact.js';
 import type { ModelsConfig } from '@octopi-agent/engine/config.js';
 import {
@@ -136,6 +147,10 @@ export interface ConfigAuditEntry {
   action: string;
   /** 目标（provider 名 / agent id） */
   target?: string;
+  /** 操作方（who：持钥身份 / unattributed；评审 M7——危险写必须可归因） */
+  actor?: string;
+  /** 变化叶子路径摘要（what：只记路径不记值，审计日志不成为第二个明文面） */
+  changedPaths?: string[];
   /** 摘要（人可读 diff 说明） */
   summary: string;
   /** 写前 hash */
@@ -2409,4 +2424,118 @@ export class ConfigApplyService {
       warnings: [],
     };
   }
+
+  /**
+   * 读单个配置段视图（脱敏现值 + 段级 JSON Schema）。
+   *
+   * 脱敏保守（评审 H2）：`custom`/`readonly` 段**不下发现值**（它们有定制面板/只读
+   * 面，通用 GET 的弱脱敏不配持有 providers/agents 的完整现值）；generic 段走
+   * {@link redactSectionSecrets}（敏感键整子树打码、`${VAR:-明文默认}` 打码）。
+   *
+   * @param section - octopi.json 顶层键（注册表白名单）
+   * @returns 段视图；未登记的段返回 undefined
+   */
+  getSectionView(section: string): ConfigSectionView | undefined {
+    const spec = getConfigSection(section);
+    if (!spec) return undefined;
+    const { raw, hash } = this.deps.configAdmin.read();
+    // 可写段下发现值（language 也读）；custom-only/readonly 不下发（弱脱敏不配持有全量现值）
+    const showValue = spec.writable;
+    const value = showValue ? getJsonPath(raw, [section]) : undefined;
+    return {
+      section,
+      spec,
+      schema: getSectionJsonSchema(section),
+      value: value === undefined ? null : redactSectionSecrets(value),
+      hash,
+    };
+  }
+
+  /**
+   * 通用段写回（arch/settings-face.md §4：白名单 + 守卫 + 占位保持 + 全量校验兜底）。
+   *
+   * 生效级按注册表如实返回（`applied`）。P1 无运行时配置刷新机制——**不调用任何
+   * 热应用**，registry 对 generic 段一律如实标 `restart-required`（评审 H3：此前
+   * 「新 run 生效」回执是虚报）。写前全量 Zod 校验在 configAdmin.write 内兜底。
+   *
+   * 守卫顺序（评审 H1/H2/M2）：
+   * 1. {@link assertNoSecretSmuggling}：占位保密钥 + 改兄弟键 = 密钥外送，拒绝；
+   * 2. {@link assertProtectedLeavesUnchanged}：§4.3.1 禁区 / 跨租户任命叶子拒绝；
+   * 3. danger 段写后 {@link reattestAfterSecurityWrite} 安全指纹重锚（署名确认，
+   *    否则守卫保持漂移、新 run 拒至重启——与 agent.update 同链）。
+   *
+   * @param section - octopi.json 顶层键（须 generic 可写）
+   * @param value - 新段值；`null` = 清段（回 schema 缺省）；`[redacted]` 占位叶子保持现值；标量段接受 string/number/boolean
+   * @param expectedHash - 乐观锁
+   * @param actor - 操作方标识（审计归因；router 传 approverIdentity）
+   * @returns 热应用结果
+   * @throws 未登记/不可写段、形状非法、守卫拒绝时抛错（fail-loud）；{@link ConfigConflictError} 并发冲突
+   */
+  async updateSection(
+    section: string,
+    value: unknown,
+    expectedHash: string,
+    actor?: string,
+  ): Promise<ConfigApplyResult> {
+    const spec = getConfigSection(section);
+    if (!spec) throw new Error(`unknown config section: ${section}`);
+    if (!isGenericWritableSection(section)) {
+      throw new Error(`section "${section}" is not writable via generic API (ui=${spec.ui})`);
+    }
+    const isScalar = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+    if (value !== null && !isScalar && (typeof value !== 'object' || Array.isArray(value))) {
+      throw new Error(`section "${section}" value must be an object, scalar, or null`);
+    }
+    const before = this.deps.configAdmin.read();
+    const stored = getJsonPath(before.raw, [section]);
+    if (value !== null && !isScalar) {
+      // 守卫在占位解析**前**跑（占位保持语义正是外送攻击的入口）
+      assertNoSecretSmuggling(value, stored);
+      assertProtectedLeavesUnchanged(section, value, stored);
+    }
+    const final = value === null ? null : resolveSectionEchoes(value, stored);
+    const changedPaths = diffLeafPaths(stored, final);
+    const written = await this.deps.configAdmin.write((raw) => {
+      if (final === null) {
+        deleteJsonPath(raw, [section]);
+      } else {
+        setJsonPath(raw, [section], final);
+      }
+    }, expectedHash);
+    this.audit('section.update', `更新配置段 ${section}（生效级 ${spec.apply}）`, {
+      target: section,
+      actor: actor ?? 'unattributed',
+      changedPaths,
+      hashBefore: expectedHash,
+      hashAfter: written.hash,
+      backupPath: written.backupPath,
+    });
+    // danger 段 = 安全指纹覆盖域：署名重锚（与 agent.update 的 console 受控写同链；
+    // 失败则守卫保持漂移、新 run 拒至重启——比静默漂移诚实，评审 H1）
+    let warnings = written.warnings;
+    if (spec.risk === 'danger') {
+      warnings = this.reattestAfterSecurityWrite(written, [section], `section:${section}`);
+    }
+    return {
+      hash: written.hash,
+      applied: spec.apply,
+      affectedAgents: [],
+      backupPath: written.backupPath,
+      warnings,
+    };
+  }
+}
+
+/** 通用配置段视图（设置页通用段卡；敏感叶子已脱敏为 `[redacted]`） */
+export interface ConfigSectionView {
+  /** octopi.json 顶层键 */
+  section: string;
+  /** 注册表登记（分组 / 生效级 / 呈现 / 风险） */
+  spec: ConfigSectionSpec;
+  /** 段级 JSON Schema（通用表单数据源；由 Zod 现场生成） */
+  schema: Record<string, unknown> | undefined;
+  /** 段现值（脱敏）；段未设置为 null */
+  value: unknown;
+  /** 当前配置 hash（乐观锁） */
+  hash: string;
 }

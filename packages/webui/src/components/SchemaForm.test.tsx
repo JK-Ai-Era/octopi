@@ -135,7 +135,7 @@ describe('SchemaForm 渲染', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('H1：密码框永不回显现值（含占位/明文）；输入新值才回传，清空=保持现值', () => {
+  it('H1：密码框永不回显现值（含占位/明文）；输入新值才回传，清空=无 baseline 保持现值', () => {
     const onChange = vi.fn();
     const { container } = render(
       <SchemaForm
@@ -151,10 +151,29 @@ describe('SchemaForm 渲染', () => {
     // 输入新值才替换
     fireEvent.change(pwd, { target: { value: 'new-pass' } });
     expect(onChange).toHaveBeenCalledWith('password', 'new-pass');
-    // 清空输入 = 保持现值（不回传 undefined，不丢键）
+    // 无 baseline：清空输入 = 保持现值（不回传 undefined，不丢键；review H1）
     onChange.mockClear();
     fireEvent.change(pwd, { target: { value: '' } });
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('M4：有 baseline 时清空=回退基线值（不把草稿输入当现值提交）', () => {
+    const onChange = vi.fn();
+    const { container } = render(
+      <SchemaForm
+        fields={fields}
+        values={{ password: '[redacted]', host: 'h' }}
+        baseline={{ password: '[redacted]', host: 'h' }}
+        onChange={onChange}
+      />,
+    );
+    const pwd = container.querySelector('input[type="password"]') as HTMLInputElement;
+    fireEvent.change(pwd, { target: { value: 'typed-then-cleared' } });
+    expect(onChange).toHaveBeenLastCalledWith('password', 'typed-then-cleared');
+    onChange.mockClear();
+    fireEvent.change(pwd, { target: { value: '' } });
+    // 回退基线（保持现值的占位），而不是保留草稿输入
+    expect(onChange).toHaveBeenCalledWith('password', '[redacted]');
   });
 
   it('H2：行列表可增量输入换行（草稿态不回弹，末尾换行不被吞）', () => {

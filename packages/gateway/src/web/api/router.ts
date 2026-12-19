@@ -10,6 +10,7 @@ import type { Gateway } from '../../gateway/gateway.js';
 import type { ConfigApplyService } from '../../gateway/config-apply.js';
 import { ConfigConflictError } from '@octopi-agent/engine/config-admin/port.js';
 import { assertSafeConfigName } from '@octopi-agent/engine/config-admin/name-guard.js';
+import { getConfigSection } from '@octopi-agent/engine/config-admin/section-registry.js';
 import { makeDiagnosticId } from '@octopi-agent/engine/config-admin/error-copy.js';
 import { listProviderAccessModes, listProviderPresets } from '@octopi-agent/engine/config-admin/model-presets.js';
 import { KNOWLEDGE_SOURCE_KINDS } from '@octopi-agent/engine/harness/knowledge/location.js';
@@ -3266,6 +3267,41 @@ export class WebApiRouter {
         return this.json(res, 200, { ok: true, data: rendered });
       }
 
+      // ── 通用配置段（arch/settings-face.md §4：段注册表白名单） ──
+      const sectionMatch = relativePath.match(/^\/config\/sections\/([^/]+)$/);
+      if (sectionMatch && method === 'GET') {
+        const view = apply.getSectionView(sectionMatch[1]!);
+        if (!view) {
+          return this.json(res, 404, { ok: false, error: `unknown config section: ${sectionMatch[1]}` });
+        }
+        return this.json(res, 200, { ok: true, data: view });
+      }
+
+      if (sectionMatch && method === 'PUT') {
+        const section = sectionMatch[1]!;
+        // 危险段（security/effectPolicy/…）无认证拒写：对齐 skills/review 先例——
+        // console API 无法区分人与 agent，匿名可写安全段 = 劫持面
+        const spec = getConfigSection(section);
+        if (spec?.risk === 'danger' && !this.approverIdentity) {
+          return this.json(res, 503, {
+            ok: false,
+            error: `config_section_unauthenticated: writing security-sensitive section "${section}" requires an authenticated console (configure apiKey)`,
+          });
+        }
+        const body = await this.readBody(req);
+        // value 必须显式传入（null = 清段是显式动作）；忘带 value 静默清段 = fail-loud 违背
+        if (!body || !Object.prototype.hasOwnProperty.call(body, 'value')) {
+          return this.json(res, 400, { ok: false, error: 'value is required (pass null to clear the section)' });
+        }
+        const result = await apply.updateSection(
+          section,
+          body.value,
+          typeof body.hash === 'string' ? body.hash : '',
+          this.approverIdentity ?? undefined,
+        );
+        return this.json(res, 200, { ok: true, data: result });
+      }
+
       // ── 未知键告警 + 手动清理（方案3） ──
       if (relativePath === '/config/unknown-keys' && method === 'GET') {
         return this.json(res, 200, { ok: true, data: apply.getUnknownKeys() });
@@ -3283,6 +3319,14 @@ export class WebApiRouter {
       }
 
       if (relativePath === '/config/rollback' && method === 'POST') {
+        // 回滚可恢复含放宽安全段的旧备份 = 危险写（评审 M2 存量缺口）：无认证拒
+        if (!this.approverIdentity) {
+          return this.json(res, 503, {
+            ok: false,
+            error:
+              'config_rollback_unauthenticated: rolling back config (may restore relaxed security sections) requires an authenticated console (configure apiKey)',
+          });
+        }
         const body = await this.readBody(req);
         const result = await apply.rollbackTo(
           String(body?.backupPath ?? ''),
