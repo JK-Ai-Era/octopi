@@ -595,7 +595,7 @@ async function wireContextStores(
     // 试点 A 2026-12-19）：单源创建避免同配置两实例将来状态分叉（评审 N4）。
     // 创建期配置错显式降级 null（warn），各消费点维持现有路径（可降级）。
     {
-      const { tryCreateSystemOneClientFromModels } = await import(
+      const { tryCreateSystemOneClientFromModels, warmUpSystemOneClient } = await import(
         '../capabilities/model-clients/systemone-from-models.js'
       );
       const client = tryCreateSystemOneClientFromModels({
@@ -604,6 +604,10 @@ async function wireContextStores(
       });
       if (client) {
         builder.decisionClient(client);
+        // 冷启动预热（best-effort；运行观测 2026-12-19）：本地 decision 模型冷载
+        // 分钟级，重启后首个真实判决必撞满超时（gateway.log 两次 recall 超时皆因
+        // Artemis 冷载）。取舍与失败面见 warmUpSystemOneClient 契约注释。
+        warmUpSystemOneClient(client);
         // 召回注入门控（memory.recallJudge）：auto/缺省 = 配置了 models.decision 即对
         // 记忆召回注入三档把关（显式 memory_search 不过闸）；off = 显式关闭。
         if (input.memoryConfig?.recallJudge !== 'off') {

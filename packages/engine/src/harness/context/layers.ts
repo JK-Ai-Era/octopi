@@ -420,7 +420,7 @@ export class MemoryLayer extends BaseLayer {
   private readonly minSimilarity?: number;
   /** 召回门控（decision 三档判决）；缺省不过闸 = 现状注入 */
   private readonly judge?: RecallJudge;
-  /** 门控单次判断超时（注入路径每轮发生；超时降级回现状注入） */
+  /** 门控每轮总预算（分批到预算尽；超时降级回现状注入） */
   private readonly judgeTimeoutMs?: number;
   /** 连续失败计数与退避截止（judge 故障时的失败面收缩） */
   private judgeFailures = 0;
@@ -501,7 +501,7 @@ export class MemoryLayer extends BaseLayer {
         const kept: typeof injectable = [];
         for (const m of injectable) {
           const decision = decisionById.get(m.id);
-          // 未获判决（超出 judge 单前向上限）= adopt 现状；低置信 drop 保守降 demote
+          // 未获判决（预算未及或超出单轮候选上限）= adopt 现状；低置信 drop 保守降 demote
           const verdict = decision ? effectiveRecallVerdict(decision) : 'adopt';
           if (verdict === 'drop') {
             droppedCount += 1;
@@ -909,7 +909,7 @@ export interface CreateDefaultLayersOptions {
   memoryStore?: MemoryStore;
   /** 召回门控（decision 三档判决）；缺省不过闸 */
   memoryRecallJudge?: RecallJudge;
-  /** 门控单次判断超时（注入路径每轮发生） */
+  /** 门控每轮总预算（分批到预算尽） */
   memoryRecallJudgeTimeoutMs?: number;
   cognitionStore?: ConceptGraphStore;
   wisdomStore?: import('../memory/types.js').WisdomStore;

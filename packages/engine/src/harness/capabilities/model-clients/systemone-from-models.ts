@@ -19,6 +19,8 @@ import {
   type SystemOneConfig,
 } from './systemone.js';
 
+export { warmUpSystemOneClient, SYSTEMONE_WARMUP_TIMEOUT_MS } from './systemone.js';
+
 /**
  * 从 models.decision 解析 baseUrl / apiKey（可引用 models.providers）。
  *

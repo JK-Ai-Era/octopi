@@ -1,6 +1,6 @@
 /**
  * 记忆召回注入门控（RecallJudge）回归锚：
- * - 判决协议形状（单前向逐条 choice 判决）与守约校验（越界判决/坏数值 = 抛错降级）
+ * - 判决协议形状（逐条 choice 判决，分批编排）与守约校验（越界判决/坏数值 = 抛错降级）
  * - MemoryLayer 三档处置（adopt 照常 / demote 尾随+标注 / drop 不注入）与失败降级回现状
  * - 工厂降级（未配置/配置损坏 = null + warn，装配照常）
  */
@@ -27,6 +27,10 @@ import type {
   SystemOneQuestion,
   SystemOneResult,
   SystemOneState,
+} from '@octopi-agent/engine/harness/capabilities/model-clients/systemone.js';
+import {
+  warmUpSystemOneClient,
+  SYSTEMONE_WARMUP_TIMEOUT_MS,
 } from '@octopi-agent/engine/harness/capabilities/model-clients/systemone.js';
 import type { LayerAssembleContext } from '@octopi-agent/engine/harness/context/layer-types.js';
 import type { MemoryEntry, MemoryStore } from '@octopi-agent/engine/harness/memory/types.js';
@@ -110,13 +114,13 @@ describe('createSystemOneRecallJudge 协议形状与守约', () => {
     { id: 'c', type: 'norm', content: '记忆 C' },
   ];
 
-  it('单前向逐条 choice 判决：state 真实数据 + 问题 id 与候选对位', async () => {
+  it('单批逐条 choice 判决（批上限 ≥ 候选数 = 单前向全量）：state 真实数据 + 问题 id 与候选对位', async () => {
     const client = mockClient({
       m0: choiceAnswer('adopt'),
       m1: choiceAnswer('demote'),
       m2: choiceAnswer('drop'),
     });
-    const judge = createSystemOneRecallJudge(client);
+    const judge = createSystemOneRecallJudge(client, { maxQuestionsPerBatch: 3 });
     const decisions = await judge.judge({ query: '怎么部署', candidates });
 
     expect(client.captured).toHaveLength(1);
@@ -143,15 +147,18 @@ describe('createSystemOneRecallJudge 协议形状与守约', () => {
     const answers = { m0: choiceAnswer('adopt') };
     const clientDefault = mockClient(answers);
     await createSystemOneRecallJudge(clientDefault).judge({ query: 'q', candidates: candidates.slice(0, 1) });
-    expect(clientDefault.captured[0].opts?.timeoutMs).toBe(RECALL_JUDGE_DEFAULT_TIMEOUT_MS);
+    // 分批语义下传给客户端的是剩余预算（≤ 缺省值；毫秒流逝使精确值断言 flake）
+    expect(clientDefault.captured[0].opts?.timeoutMs).toBeLessThanOrEqual(RECALL_JUDGE_DEFAULT_TIMEOUT_MS);
+    expect(clientDefault.captured[0].opts?.timeoutMs).toBeGreaterThan(RECALL_JUDGE_DEFAULT_TIMEOUT_MS - 100);
 
     const clientOverride = mockClient(answers);
     await createSystemOneRecallJudge(clientOverride).judge(
       { query: 'q', candidates: candidates.slice(0, 1) },
       { timeoutMs: 1234 },
     );
-    // 评审 B-5-2：断言覆盖值真的到了客户端（旧测试只验了缺省）
-    expect(clientOverride.captured[0].opts?.timeoutMs).toBe(1234);
+    // 评审 B-5-2：断言覆盖值真的到了客户端（分批语义下传的是剩余预算：≤ 覆盖值）
+    expect(clientOverride.captured[0].opts?.timeoutMs).toBeLessThanOrEqual(1234);
+    expect(clientOverride.captured[0].opts?.timeoutMs).toBeGreaterThan(1200);
   });
 
   it('超出 maxCandidates 的候选不判决（子集契约：调用方按 adopt 现状注入）', async () => {
@@ -165,7 +172,8 @@ describe('createSystemOneRecallJudge 协议形状与守约', () => {
   it('守约校验：缺答案 / 类型不符 / 越界判决 / 置信度越界 → 抛错（消费点降级）', async () => {
     const base = { m0: choiceAnswer('adopt'), m1: choiceAnswer('adopt'), m2: choiceAnswer('adopt') };
     const cases: Record<string, Record<string, unknown>> = {
-      'missing answer': { m0: choiceAnswer('adopt'), m1: choiceAnswer('adopt') },
+      // 缺首批判（m0 缺失 = 批 1 违例）：零判决 → 上抛（消费点降级）
+      'missing answer': { m1: choiceAnswer('adopt'), m2: choiceAnswer('adopt') },
       'wrong type': { ...base, m1: { type: 'noul', noul: 0.5 } },
       'unknown verdict': { ...base, m1: choiceAnswer('yeet') },
       'confidence out of range': { ...base, m1: choiceAnswer('adopt', 1.5) },
@@ -338,6 +346,191 @@ describe('MemoryLayer 召回门控（三档处置 + 失败降级回现状）', (
   });
 });
 
+describe('分批编排（部分门控：总预算内串行小批、部分判决生效）', () => {
+  const mkCandidates = (n: number): RecallJudgeCandidate[] =>
+    Array.from({ length: n }, (_, i) => ({ id: `c${i}`, type: 'fact', content: `记忆 ${i}` }));
+
+  /** 按调用回显答案的 mock：每问回 choice；支持逐调用延迟/失败/坏判决脚本；记录 opts */
+  function echoClient(script?: {
+    delayMs?: number[];
+    failAtCall?: number;
+    badVerdictAtCall?: number;
+    maxQuestions?: number;
+  }): SystemOneClient & {
+    captured: {
+      state: SystemOneState;
+      questions: Record<string, SystemOneQuestion>;
+      opts?: { timeoutMs?: number };
+    }[];
+  } {
+    const captured: {
+      state: SystemOneState;
+      questions: Record<string, SystemOneQuestion>;
+      opts?: { timeoutMs?: number };
+    }[] = [];
+    return {
+      name: 'echo',
+      captured,
+      ...(script?.maxQuestions !== undefined ? { maxQuestions: script.maxQuestions } : {}),
+      async decide(state, questions, opts) {
+        const call = captured.length;
+        captured.push({ state, questions, opts });
+        const delay = script?.delayMs?.[call] ?? 0;
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+        if (script?.failAtCall === call) throw new Error('endpoint down');
+        const answers: Record<string, unknown> = {};
+        for (const key of Object.keys(questions)) {
+          answers[key] = choiceAnswer(script?.badVerdictAtCall === call ? 'yeet' : 'adopt');
+        }
+        return { answers } as unknown as SystemOneResult;
+      },
+    };
+  }
+
+  const stateRefs = (c: { state: SystemOneState }): string[] =>
+    (c.state as { memories: { ref: string }[] }).memories.map((m) => m.ref);
+
+  it('默认批=2 切批：5 候选 → 3 批 [2,2,1]，ref 全局对位、state 只含本批候选', async () => {
+    const client = echoClient();
+    const decisions = await createSystemOneRecallJudge(client).judge({
+      query: 'q',
+      candidates: mkCandidates(5),
+    });
+    expect(client.captured.map((c) => Object.keys(c.questions))).toEqual([
+      ['m0', 'm1'],
+      ['m2', 'm3'],
+      ['m4'],
+    ]);
+    // state 逐批只带本批候选（定标：state 体积是每问成本主放大器）
+    expect(client.captured.map(stateRefs)).toEqual([['m0', 'm1'], ['m2', 'm3'], ['m4']]);
+    expect(decisions.map((d) => d.id)).toEqual(['c0', 'c1', 'c2', 'c3', 'c4']);
+  });
+
+  it('批失败 → 丢该批 + 停止后续批，已验真部分生效（宁弱勿杀）', async () => {
+    const client = echoClient({ failAtCall: 1 });
+    const decisions = await createSystemOneRecallJudge(client).judge({
+      query: 'q',
+      candidates: mkCandidates(5),
+    });
+    expect(decisions.map((d) => d.id)).toEqual(['c0', 'c1']); // 批 1 生效
+    expect(client.captured).toHaveLength(2); // 批 3 不再打
+  });
+
+  it('第一批失败（零判决）→ 上抛，消费点降级现状注入（含连续失败退避）', async () => {
+    const client = echoClient({ failAtCall: 0 });
+    await expect(
+      createSystemOneRecallJudge(client).judge({ query: 'q', candidates: mkCandidates(5) }),
+    ).rejects.toThrow('endpoint down');
+  });
+
+  it('批协议违例 → 丢该批 + 停 + 部分返回；首批违例（零判决）→ 上抛', async () => {
+    const partial = echoClient({ badVerdictAtCall: 1 });
+    const decisions = await createSystemOneRecallJudge(partial).judge({
+      query: 'q',
+      candidates: mkCandidates(5),
+    });
+    expect(decisions.map((d) => d.id)).toEqual(['c0', 'c1']);
+
+    const whole = echoClient({ badVerdictAtCall: 0 });
+    await expect(
+      createSystemOneRecallJudge(whole).judge({ query: 'q', candidates: mkCandidates(5) }),
+    ).rejects.toThrow(/protocol violation/);
+  });
+
+  it('预算耗尽：批间按 deadline 停止，已判部分生效；逐批剩余预算递减透传', async () => {
+    // 批 1 完成于 ~15ms（已完成的判决有效——decide 落定即验真入库）；批 2 开始前
+    // 批间检查已过 deadline(5ms) → 不打。15ms 延迟只会更长，断言无 flake。
+    const client = echoClient({ delayMs: [15] });
+    const decisions = await createSystemOneRecallJudge(client).judge(
+      { query: 'q', candidates: mkCandidates(5) },
+      { timeoutMs: 5 },
+    );
+    expect(client.captured).toHaveLength(1);
+    expect(decisions.map((d) => d.id)).toEqual(['c0', 'c1']);
+
+    // 剩余预算逐批递减（2ms 延迟保证时钟严格前进；锁「每批 timeoutMs = 剩余预算」
+    // 而非完整预算——mock 记录 opts 后回放 bug 不可隐藏）
+    const client2 = echoClient({ delayMs: [2, 2] });
+    await createSystemOneRecallJudge(client2).judge(
+      { query: 'q', candidates: mkCandidates(4) },
+      { timeoutMs: 1000 },
+    );
+    expect(client2.captured).toHaveLength(2);
+    expect(client2.captured[0].opts?.timeoutMs).toBeLessThanOrEqual(1000);
+    expect(client2.captured[1].opts?.timeoutMs).toBeLessThan(
+      client2.captured[0].opts?.timeoutMs ?? 0,
+    );
+  });
+
+  it('批大小按 client.maxQuestions 收敛（协议上限保护，与 conflict-judge 同规）', async () => {
+    const client = echoClient({ maxQuestions: 1 });
+    await createSystemOneRecallJudge(client).judge({ query: 'q', candidates: mkCandidates(3) });
+    expect(client.captured.map((c) => Object.keys(c.questions).length)).toEqual([1, 1, 1]);
+  });
+
+  it('timeoutMs 非法（0/NaN/负）回落缺省预算（不静默全放行也不把 NaN 传给客户端）', async () => {
+    for (const bad of [0, NaN, -5]) {
+      const client = echoClient();
+      await createSystemOneRecallJudge(client).judge(
+        { query: 'q', candidates: mkCandidates(3) },
+        { timeoutMs: bad },
+      );
+      expect(client.captured[0].opts?.timeoutMs).toBeGreaterThan(
+        RECALL_JUDGE_DEFAULT_TIMEOUT_MS - 100,
+      );
+    }
+  });
+
+  it('预算内批失败 → warn 留痕（部分失败不静默，评审 m5）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const client = echoClient({ failAtCall: 1 });
+      const decisions = await createSystemOneRecallJudge(client).judge(
+        { query: 'q', candidates: mkCandidates(5) },
+        { timeoutMs: 5000 },
+      );
+      expect(decisions).toHaveLength(2);
+      expect(warn.mock.calls.map((c) => String(c[0])).join('\n')).toContain(
+        'batch failed after 2 judged',
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('maxQuestionsPerBatch 阈值自守卫：0 / NaN / 负数 回落缺省 2', async () => {
+    for (const bad of [0, NaN, -1, 0.5]) {
+      const client = echoClient();
+      await createSystemOneRecallJudge(client, { maxQuestionsPerBatch: bad }).judge({
+        query: 'q',
+        candidates: mkCandidates(5),
+      });
+      // 5 候选按缺省批 2 切 [2,2,1]（批 1 不是批 5）；0.5 回落缺省而非 floor=0 饿死
+      expect(client.captured.map((c) => Object.keys(c.questions).length)).toEqual([2, 2, 1]);
+    }
+  });
+
+  it('调用方取消不吞批失败：abort 时立即上抛', async () => {
+    const ac = new AbortController();
+    // 模拟内置客户端契约：decide 响应 signal abort 即 reject（不理会 signal 的
+    // 自定义实现由 runRecallJudge 的 guard 兜底，非本层责任）
+    const client: SystemOneClient = {
+      name: 'abortable-hang',
+      decide: (_state, _questions, opts) =>
+        new Promise((_res, rej) => {
+          opts?.signal?.addEventListener('abort', () => rej(new Error('recall-judge aborted')));
+        }),
+    };
+    const pending = createSystemOneRecallJudge(client).judge(
+      { query: 'q', candidates: mkCandidates(3) },
+      { timeoutMs: 5000, signal: ac.signal },
+    );
+    pending.catch(() => undefined);
+    ac.abort();
+    await expect(pending).rejects.toThrow(/aborted/);
+  });
+});
+
 describe('tryCreateRecallJudgeFromModels 工厂降级', () => {
   it('未配置 decision → null；配置完好 → 有 judge；enabled=false → null；坏配置 → null + warn', () => {
     expect(tryCreateRecallJudgeFromModels(null)).toBeNull();
@@ -361,6 +554,35 @@ describe('tryCreateRecallJudgeFromModels 工厂降级', () => {
     );
     expect(broken).toBeNull();
     expect(warns.join('\n')).toContain('systemone client disabled');
+  });
+});
+
+describe('warmUpSystemOneClient 预热探针（best-effort）+ barrel 导出锁', () => {
+  it('发出一发最小 noul 问题、带等待上限；失败被吞不外抛（评审 m4）', async () => {
+    const captured: {
+      state: SystemOneState;
+      questions: Record<string, SystemOneQuestion>;
+      opts?: { timeoutMs?: number };
+    }[] = [];
+    const client: SystemOneClient = {
+      name: 'warm-stub',
+      async decide(state, questions, opts) {
+        captured.push({ state, questions, opts });
+        throw new Error('cold'); // 探针失败必须被吞（fire-and-forget 契约）
+      },
+    };
+    expect(() => warmUpSystemOneClient(client)).not.toThrow();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(captured).toHaveLength(1);
+    expect(captured[0].opts?.timeoutMs).toBe(SYSTEMONE_WARMUP_TIMEOUT_MS);
+    expect(Object.values(captured[0].questions)[0].type).toBe('noul');
+  });
+
+  it('barrel 导出面：RECALL_JUDGE_MAX_QUESTIONS_PER_BATCH 经 memory 与 harness 公开入口可达', async () => {
+    const mem = await import('@octopi-agent/engine/harness/memory/index.js');
+    expect(mem.RECALL_JUDGE_MAX_QUESTIONS_PER_BATCH).toBe(2);
+    const h = await import('@octopi-agent/engine/harness/index.js');
+    expect(h.RECALL_JUDGE_MAX_QUESTIONS_PER_BATCH).toBe(2);
   });
 });
 

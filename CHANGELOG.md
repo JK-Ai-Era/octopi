@@ -6,6 +6,62 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.20 (2026-12-19)
+
+### fix(memory): recall gate rides a time budget — batched partial gating replaces the single-forward bet
+
+Runtime evidence from the first live hours (gateway restart 2026-12-19): both
+recall-gate calls timed out and degraded to ungated injection. Root cause in two
+layers: model cold-load (minutes for the local 9B) made the first call a guaranteed
+loss, and the single forward of up to 16 questions (~62s measured on real candidate
+state) blew the 8s budget even hot — the 8s timeout had been calibrated on the
+tiny-state benchmark that the 2026-12-19 cost-model correction already refuted.
+
+- **Batched partial gating** (harness/memory/recall-judge.ts): judging now runs as
+  serial mini-batches (`RECALL_JUDGE_MAX_QUESTIONS_PER_BATCH` = 2, threshold-guarded
+  — invalid values fall back to the default) within one total budget
+  (`recallJudgeTimeoutMs`, default 8s; semantics = total deadline, no longer a
+  per-forward timeout). Each batch's state carries only its own candidates — local
+  calibration: a 3-question batch costs ~4.2s with 3 candidates vs ~15.2s with 16;
+  2-question batches ≈ 3.1s, so a hot 8s budget covers the top 4 candidates.
+  Whatever does not fit stays ungated = injected as-is (consumer semantics
+  unchanged — MemoryLayer zero-diff).
+- Per-batch protocol verification (`verifyBatchAnswers`, single source): a failing
+  batch (call error / timeout / protocol violation) is dropped and judging stops —
+  its already-verified verdicts still apply. Only zero-verdict + failure throws
+  (whole-round degradation + consecutive-failure backoff preserved). Caller abort
+  is never swallowed.
+- **Startup warmup** (wire-agent-builder.ts): a best-effort 1-question probe fires
+  when the shared systemone client is wired, so the model's cold load lands in idle
+  time instead of the first real judgment (both live timeouts were cold-load kills;
+  warm calls measured at 0.45–0.49s/question, tiny state).
+- Calibration (real 16-candidate state, hot, double-run): 16q/16c ≈ 62s · 3q/3c ≈
+  4.2s · 3q/16c ≈ 15.2s · 1q/1c ≈ 1.7s · 2q/2c ≈ 3.1s. Also confirmed on the llama.
+  cpp multi-model proxy: the three models co-reside (no swap contention — embed
+  16ms alongside hot systemone).
+- **Independent review** (fresh-eyes, del-c22e94cb — 0 BLOCKER / 1 MAJOR / 5 MINOR + 4 NIT,
+  every claim verified against code and dispositioned): M1 — the default-budget test
+  still asserted the exact 8000 while the batch loop transmits remaining budget
+  (flake on any 1ms tick) → interval assertions on both paths; m1 — the budget-stop
+  test's mock ignored `timeoutMs`, locking a fake behavior and hiding the remaining-
+  budget transmit → mock records opts, deterministic deadline-stop case plus a strict
+  per-batch budget-decrease assertion; m2 — seven stale "per-judgment timeout"
+  comments across config schema / config / layers / builder / assembler / tests now
+  say "per-turn total budget"; m3 — `RECALL_JUDGE_MAX_QUESTIONS_PER_BATCH` exported
+  from both barrels (parallel-value symmetry) + package-path export lock; m4 —
+  warmup extracted as `warmUpSystemOneClient` with a named `SYSTEMONE_WARMUP_TIMEOUT_MS`
+  constant (no magic 120s), rationale for unconditional fire documented, behavior
+  test added; m5 — batch failure inside a round that already produced verdicts now
+  warns once (`recall judge batch failed after N judged`) instead of silent swallow,
+  documented as not entering the consumer backoff; n1 — per-batch abort check; n2 —
+  batch size clamped by `client.maxQuestions`; n3 — invalid `timeoutMs` (0/NaN/negative)
+  falls back to the default budget; n4 — arch doc updated (obsolete 600ms+447ms×n
+  formula struck) and verdict/confidence predicates unified into `assertVerdictConfidence`.
+- Docs: docs/memory.md + docs/memory.zh.md gate paragraph + config tables (both
+  languages, one commit).
+
+Full suite 7594 passed / 9 skipped (711 files); build + lint green.
+
 ## v0.157.19 (2026-12-19)
 
 ### feat(memory): semantic-sweep conflict adjudication rides the decision model (pilot A)

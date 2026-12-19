@@ -162,7 +162,7 @@ export function createDefaultSystemPromptAssembler(options?: {
   memoryLimit?: number;
   /** 召回门控（decision 三档判决：adopt/demote/drop）；缺省不过闸 = 现状注入 */
   memoryRecallJudge?: import('../memory/recall-judge.js').RecallJudge;
-  /** 门控单次判断超时 ms（注入路径每轮发生；超时降级回现状注入） */
+  /** 门控每轮总预算 ms（分批到预算尽；超时降级回现状注入） */
   memoryRecallJudgeTimeoutMs?: number;
   knowledgeMaxEntries?: number;
   knowledgeGroupByScope?: boolean;

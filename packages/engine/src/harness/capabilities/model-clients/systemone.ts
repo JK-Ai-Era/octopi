@@ -149,6 +149,32 @@ const DEFAULT_MAX_QUESTIONS = 16;
 /** 协议硬上限 */
 const HARD_MAX_QUESTIONS = 32;
 
+/** 预热探针等待上限（独立于判决超时：本值只限探针自身等待冷载；断开不中断服务端
+ * 加载——2026-12-19 实测客户端 abort 后冷载照常完成，探针有效性不受本上限影响） */
+export const SYSTEMONE_WARMUP_TIMEOUT_MS = 120_000;
+
+/**
+ * 冷启动预热（best-effort）：后台发一发最小 noul 问题，把 decision 模型的冷载
+ * （本机 9B 分钟级）做在空闲时，而不是撞在首个真实判决的超时预算上。
+ *
+ * 无条件下发的取舍（评审 m4）：decisionClient 注入即消费面承诺（recall 门控、
+ * 子系统裁决都可能用），逐一判定消费面启用状态的复杂度高于多发一发探针的代价
+ * （本机 ~0.45s/发；云端每个 agent 挂载一发）。多 agent 各自探针在单槽模型上串行
+ * 排队 ~1s 量级，不阻塞装配。不做取消/去重：探针进程生命周期即弃，悬空请求由
+ * 超时上限自清。
+ *
+ * @param client - systemone 决策客户端
+ */
+export function warmUpSystemOneClient(client: SystemOneClient): void {
+  void client
+    .decide(
+      { question: 'warmup', memories: [] },
+      { warm: { type: 'noul', instructions: 'warmup probe' } },
+      { timeoutMs: SYSTEMONE_WARMUP_TIMEOUT_MS },
+    )
+    .catch(() => undefined); // 吞并范围：探针一切失败（网络/超时/协议），无功能影响
+}
+
 /**
  * 前置校验（fail-fast，省一次网络往返）。
  *

@@ -1125,7 +1125,7 @@ export interface HarnessConfig {
      * 把关失败/超时降级回现状注入。
      */
     recallJudge?: 'auto' | 'off';
-    /** 门控单次判断超时 ms（注入路径每轮发生；超时降级回现状注入） */
+    /** 门控每轮总预算 ms（分批到预算尽；超时降级回现状注入） */
     recallJudgeTimeoutMs?: number;
     /** 自动补录开关（默认 true）；false 时不启动 BackfillTrigger */
     backfill?: {

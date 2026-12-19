@@ -929,7 +929,7 @@ export class AgentBuilder {
    * 显式 memory_search 不过闸；judge 故障降级回现状注入。
    *
    * @param judge - 门控实现（null = 不过闸）
-   * @param opts.timeoutMs - 单次判断超时（注入路径每轮发生）
+   * @param opts.timeoutMs - 门控每轮总预算（分批到预算尽）
    */
   memoryRecallJudge(
     judge: import('../memory/recall-judge.js').RecallJudge | null,

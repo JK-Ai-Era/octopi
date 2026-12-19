@@ -161,7 +161,7 @@ export const MemoryConfigSchema = z.object({
    * off = 显式关闭。把关失败/超时降级回现状注入。
    */
   recallJudge: z.enum(['auto', 'off']).optional(),
-  /** 门控单次判断超时 ms（注入路径每轮发生；超时降级回现状注入） */
+  /** 门控每轮总预算 ms（分批到预算尽；超时降级回现状注入） */
   recallJudgeTimeoutMs: z.number().int().positive().optional(),
   /** 自动补录脉搏（硬收敛 / idle / 覆盖差）；false 时省 LLM 成本，govern 仍可跑 */
   backfill: z
