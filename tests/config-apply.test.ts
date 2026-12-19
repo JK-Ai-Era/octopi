@@ -316,6 +316,253 @@ describe('ConfigApplyService', () => {
     }
   });
 
+  it('testModelCapability：embedding —— 维度校验/留空 apiKey 回落已存 key/${VAR} 展开', async () => {
+    // 先经 updateEmbedding 落一份已存配置（apiKey 为 ${VAR} 形态）
+    await apply.updateEmbedding(
+      {
+        type: 'openai',
+        model: 'bge-m3',
+        baseUrl: 'http://stub-embed/v1',
+        apiKey: '${TEST_OPENAI_KEY}',
+        dimensions: 3,
+      },
+      service.read().hash,
+    );
+    const hashBeforeTest = service.read().hash;
+    const fetchStub = vi.fn(async () =>
+      new Response(JSON.stringify({ data: [{ embedding: [0.1, 0.2, 0.3] }] }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchStub);
+    try {
+      // 未显式给 apiKey：回落盘上已存 embedding key（${TEST_OPENAI_KEY} → 展开进 Authorization）
+      const ok = await apply.testModelCapability('embedding', {
+        type: 'openai',
+        model: 'bge-m3',
+        baseUrl: 'http://stub-embed/v1',
+        dimensions: 3,
+      });
+      expect(ok).toEqual({ ok: true, detail: '向量维度 3' });
+      const [u0, init] = fetchStub.mock.calls[0]! as unknown as [
+        string,
+        { headers: Record<string, string>; body: string },
+      ];
+      expect(u0).toContain('/embeddings');
+      expect(init.headers.Authorization).toBe('Bearer sk-test-env');
+      const reqBody = JSON.parse(init.body) as { model?: string; input?: unknown };
+      expect(reqBody.model).toBe('bge-m3');
+      expect(reqBody.input).toBeDefined();
+
+      // dimensions 与服务返回不一致 → 失败且说明两值（显式 apiKey 生效）
+      const mismatch = await apply.testModelCapability('embedding', {
+        type: 'openai',
+        model: 'bge-m3',
+        baseUrl: 'http://stub-embed/v1',
+        dimensions: 4,
+        apiKey: 'explicit-key',
+      });
+      expect(mismatch.ok).toBe(false);
+      expect(mismatch.error).toMatch(/dimensions=4.*3/);
+      const [, mismatchInit] = fetchStub.mock.calls[1]! as unknown as [
+        string,
+        { headers: Record<string, string> },
+      ];
+      expect(mismatchInit.headers.Authorization).toBe('Bearer explicit-key');
+
+      // 脱敏占位符（RedactedSecret）不外发：还原为已存 key
+      const restored = await apply.testModelCapability('embedding', {
+        type: 'openai',
+        model: 'bge-m3',
+        baseUrl: 'http://stub-embed/v1',
+        apiKey: { configured: true, ref: 'TEST_OPENAI_KEY' },
+      });
+      expect(restored).toEqual({ ok: true, detail: '向量维度 3' });
+      const [, restoredInit] = fetchStub.mock.calls[2]! as unknown as [
+        string,
+        { headers: Record<string, string> },
+      ];
+      expect(restoredInit.headers.Authorization).toBe('Bearer sk-test-env');
+
+      // 缺 model / 已禁用 → 明确失败
+      const noModel = await apply.testModelCapability('embedding', { baseUrl: 'http://stub-embed/v1' });
+      expect(noModel.ok).toBe(false);
+      const disabled = await apply.testModelCapability('embedding', {
+        type: 'openai',
+        model: 'bge-m3',
+        baseUrl: 'http://stub-embed/v1',
+        enabled: false,
+      });
+      expect(disabled.ok).toBe(false);
+      expect(disabled.error).toMatch(/已禁用/);
+
+      // 测试不落盘：hash 不变
+      expect(service.read().hash).toBe(hashBeforeTest);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('testModelCapability：rerank —— 最小请求(2 文档)返回得分摘要；HTTP 错误归一为 ok=false', async () => {
+    const hashBefore = service.read().hash;
+    const fetchStub = vi.fn(async (url: unknown, init?: { body?: string }) => {
+      if (String(url).includes('denied')) {
+        return new Response('{"error":{"message":"Invalid API Key"}}', { status: 401 });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        query?: string;
+        documents?: unknown[];
+      };
+      expect(body.query).toBe('connectivity test');
+      expect(body.documents).toHaveLength(2);
+      return new Response(JSON.stringify({ results: [{ index: 0, relevance_score: 0.75 }] }), {
+        status: 200,
+      });
+    });
+    vi.stubGlobal('fetch', fetchStub as never);
+    try {
+      const ok = await apply.testModelCapability('rerank', {
+        type: 'cohere',
+        model: 'bge-reranker',
+        baseUrl: 'http://stub',
+        apiKey: 'k',
+      });
+      expect(ok.ok).toBe(true);
+      expect(ok.detail).toContain('1 条得分');
+      expect(ok.detail).toContain('0.7500');
+
+      // 401：错误摘要进 error（含状态码，便于对照网关日志）
+      const denied = await apply.testModelCapability('rerank', {
+        type: 'cohere',
+        model: 'bge-reranker',
+        baseUrl: 'http://denied',
+        apiKey: 'bad',
+      });
+      expect(denied.ok).toBe(false);
+      expect(denied.error).toMatch(/401/);
+
+      expect(service.read().hash).toBe(hashBefore);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('testModelCapability：decision —— /v1/systemone 最小 noul 问；缺线索返回未启用', async () => {
+    const fetchStub = vi.fn(async (url: unknown, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        state?: string;
+        questions?: Record<string, { type: string }>;
+      };
+      expect(String(url)).toBe('http://stub-decision/v1/systemone');
+      expect(body.state).toBe('connectivity test');
+      expect(body.questions?.reachable?.type).toBe('noul');
+      return new Response(
+        JSON.stringify({ answers: { reachable: { type: 'noul', noul: 0.875 } } }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal('fetch', fetchStub as never);
+    try {
+      const ok = await apply.testModelCapability('decision', {
+        type: 'systemone',
+        model: 'active-decision-model',
+        baseUrl: 'http://stub-decision',
+        apiKey: 'k',
+      });
+      expect(ok).toEqual({ ok: true, detail: 'noul=0.875' });
+
+      const noClue = await apply.testModelCapability('decision', { type: 'systemone' });
+      expect(noClue.ok).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('testModelCapability：decision 经 provider 引用继承 baseUrl/apiKey（${VAR} 展开）', async () => {
+    const fetchStub = vi.fn(async (url: unknown, init?: { headers: Record<string, string> }) => {
+      expect(String(url)).toMatch(/^https:\/\/api\.openai\.com\/v1\//);
+      expect(String(url)).toMatch(/\/v1\/systemone$/);
+      expect(init?.headers.Authorization).toBe('Bearer sk-test-env');
+      return new Response(
+        JSON.stringify({ answers: { reachable: { type: 'noul', noul: 0.5 } } }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal('fetch', fetchStub as never);
+    try {
+      const ok = await apply.testModelCapability('decision', {
+        type: 'systemone',
+        model: 'active-decision-model',
+        provider: 'openai',
+      });
+      expect(ok).toEqual({ ok: true, detail: 'noul=0.500' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('testModelCapability：错误摘要擦除已展开的密钥明文（供应商 401 回显 key 也不外泄）', async () => {
+    const fetchStub = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ error: { message: 'Incorrect API key provided: sk-test-env' } }),
+        { status: 401 },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchStub);
+    try {
+      const denied = await apply.testModelCapability('decision', {
+        type: 'systemone',
+        model: 'm',
+        baseUrl: 'http://stub-decision',
+        apiKey: '${TEST_OPENAI_KEY}',
+      });
+      expect(denied.ok).toBe(false);
+      expect(denied.error).toMatch(/401/);
+      expect(denied.error).not.toContain('sk-test-env');
+      expect(denied.error).toContain('***');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('URL 形 apiKey：三分区 PUT 与 test 都在服务端拒绝（不再只靠前端）', async () => {
+    const before = service.read();
+    await expect(
+      apply.updateEmbedding(
+        { type: 'openai', model: 'm', baseUrl: 'http://x/v1', apiKey: 'http://127.0.0.1:18380' },
+        before.hash,
+      ),
+    ).rejects.toThrow(/looks like a URL/);
+    await expect(
+      apply.updateRerank(
+        { type: 'cohere', model: 'm', baseUrl: 'http://x', apiKey: 'http://127.0.0.1:18380' },
+        before.hash,
+      ),
+    ).rejects.toThrow(/looks like a URL/);
+    await expect(
+      apply.updateDecision(
+        { type: 'systemone', model: 'm', baseUrl: 'http://x', apiKey: 'https://127.0.0.1:18380' },
+        before.hash,
+      ),
+    ).rejects.toThrow(/looks like a URL/);
+    // 盘上没被写
+    expect((service.read().raw.models as Record<string, unknown>).decision).toBeUndefined();
+
+    const fetchStub = vi.fn();
+    vi.stubGlobal('fetch', fetchStub);
+    try {
+      const res = await apply.testModelCapability('decision', {
+        type: 'systemone',
+        model: 'm',
+        baseUrl: 'http://x',
+        apiKey: 'http://127.0.0.1:18380',
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/looks like a URL/);
+      expect(fetchStub).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('testProvider：纯 plugin 无 api 且插件未声明 defaultApi → fail-loud 拒绝探测', async () => {
     const result = await apply.testProvider('mystery', {
       baseUrl: 'https://mystery.example',

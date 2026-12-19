@@ -1297,6 +1297,15 @@ export interface DiscoverModelsResultDto {
   note?: string;
 }
 
+/** 共享能力模型分区（embedding/rerank/decision）连通测试结果 */
+export interface ModelCapabilityTestResultDto {
+  ok: boolean;
+  /** 成功摘要（真实调用返回的关键值：向量维度 / 重排条数 / noul 概率） */
+  detail?: string;
+  /** 失败原因（配置校验或服务端错误） */
+  error?: string;
+}
+
 /** provider 预设条目（生成器/表单默认值） */
 /** provider 预设条目（生成器/表单默认值） */
 export interface ModelPresetDto {
@@ -3652,6 +3661,42 @@ export class OctopiClient {
   async clearModelDecision(hash: string): Promise<ConfigApplyResultDto> {
     const res = await this.deleteJson<{ ok: boolean; data: ConfigApplyResultDto }>(
       `/config/models/decision?hash=${encodeURIComponent(hash)}`,
+    );
+    return res.data;
+  }
+
+  /**
+   * 向量模型连通测试（不落盘）：表单当前值真发一次 embed；
+   * apiKey 留空 = 用盘上已存 key（与服务端保留语义一致）。
+   */
+  async testModelEmbedding(
+    embedding: Record<string, unknown>,
+  ): Promise<ModelCapabilityTestResultDto> {
+    const res = await this.postJson<{ ok: boolean; data: ModelCapabilityTestResultDto }>(
+      '/config/models/embedding/test',
+      { embedding },
+    );
+    return res.data;
+  }
+
+  /** 重排模型连通测试（不落盘）：表单当前值真发一次 rerank */
+  async testModelRerank(
+    rerank: Record<string, unknown>,
+  ): Promise<ModelCapabilityTestResultDto> {
+    const res = await this.postJson<{ ok: boolean; data: ModelCapabilityTestResultDto }>(
+      '/config/models/rerank/test',
+      { rerank },
+    );
+    return res.data;
+  }
+
+  /** 决策模型连通测试（不落盘）：表单当前值真发一次 noul 决策 */
+  async testModelDecision(
+    decision: Record<string, unknown>,
+  ): Promise<ModelCapabilityTestResultDto> {
+    const res = await this.postJson<{ ok: boolean; data: ModelCapabilityTestResultDto }>(
+      '/config/models/decision/test',
+      { decision },
     );
     return res.data;
   }

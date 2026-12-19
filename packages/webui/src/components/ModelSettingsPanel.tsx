@@ -9,6 +9,7 @@ import {
   OctopiClient,
   type ConfigApplyResultDto,
   type ConfigModelsViewDto,
+  type ModelCapabilityTestResultDto,
   type ModelPresetDto,
 } from '@octopi-agent/gateway/web/sdk/client';
 import { resolveDefaultBase } from '../gateway-base';
@@ -378,6 +379,14 @@ function isConflictError(err: unknown): boolean {
   return err instanceof Error && /HTTP 409/.test(err.message);
 }
 
+/**
+ * API Key 形似 URL（Base URL 串进密钥框的经典误填，曾致 decision 401：
+ * 密钥成了 url 而校验只查非空）——三分区保存/测试前统一拦截。
+ */
+function apiKeyLooksLikeUrl(v: string): boolean {
+  return /^https?:\/\//i.test(v.trim());
+}
+
 /** 表单已建模键（保存时由表单值接管）；apiKey 永不从视图回写（脱敏占位绝不落盘） */
 const EMBEDDING_FORM_KEYS = [
   'enabled', 'type', 'model', 'baseUrl', 'apiKey', 'dimensions', 'maxBatchSize',
@@ -431,6 +440,9 @@ export function ModelSettingsPanel() {
   const [rerankConfigured, setRerankConfigured] = useState(false);
   const [decision, setDecision] = useState<DecisionForm>(EMPTY_DECISION_FORM);
   const [decisionConfigured, setDecisionConfigured] = useState(false);
+  const [embeddingTest, setEmbeddingTest] = useState<string | null>(null);
+  const [rerankTest, setRerankTest] = useState<string | null>(null);
+  const [decisionTest, setDecisionTest] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -449,6 +461,9 @@ export function ModelSettingsPanel() {
       // 决策模型：视图为 null 表示未配置（微决策走现有路径）
       setDecision(decisionFormFromView(modelsView.decision));
       setDecisionConfigured(modelsView.decision !== null);
+      setEmbeddingTest(null);
+      setRerankTest(null);
+      setDecisionTest(null);
       setLevels(
         Object.entries(modelsView.level ?? {}).map(([name, lv]) => {
           const v = lv as { primary?: string; fallback?: string[] };
@@ -697,6 +712,10 @@ export function ModelSettingsPanel() {
   };
 
   const saveEmbedding = async () => {
+    if (apiKeyLooksLikeUrl(embedding.apiKey)) {
+      setError(t('modelSettings.apiKeyLooksLikeUrl'));
+      return;
+    }
     if (!embedding.model.trim()) {
       setError(t('modelSettings.embeddingModelRequired'));
       return;
@@ -734,13 +753,23 @@ export function ModelSettingsPanel() {
     }
   };
 
-  /** embedding 字段更新（受控表单） */
-  const setEmb = (patch: Partial<EmbeddingForm>) => setEmbedding((p) => ({ ...p, ...patch }));
+  /** embedding 字段更新（受控表单）；改动即清旧测试结果（防陈旧「✓ 连通成功」误导） */
+  const setEmb = (patch: Partial<EmbeddingForm>) => {
+    setEmbedding((p) => ({ ...p, ...patch }));
+    setEmbeddingTest(null);
+  };
 
   /** rerank 字段更新（受控表单） */
-  const setRer = (patch: Partial<RerankForm>) => setRerank((p) => ({ ...p, ...patch }));
+  const setRer = (patch: Partial<RerankForm>) => {
+    setRerank((p) => ({ ...p, ...patch }));
+    setRerankTest(null);
+  };
 
   const saveRerank = async () => {
+    if (apiKeyLooksLikeUrl(rerank.apiKey)) {
+      setError(t('modelSettings.apiKeyLooksLikeUrl'));
+      return;
+    }
     if (!rerank.model.trim()) {
       setError(t('modelSettings.rerankModelRequired'));
       return;
@@ -779,9 +808,16 @@ export function ModelSettingsPanel() {
   };
 
   /** decision 字段更新（受控表单） */
-  const setDec = (patch: Partial<DecisionForm>) => setDecision((p) => ({ ...p, ...patch }));
+  const setDec = (patch: Partial<DecisionForm>) => {
+    setDecision((p) => ({ ...p, ...patch }));
+    setDecisionTest(null);
+  };
 
   const saveDecision = async () => {
+    if (apiKeyLooksLikeUrl(decision.apiKey)) {
+      setError(t('modelSettings.apiKeyLooksLikeUrl'));
+      return;
+    }
     // 启用判据单源 hasDecisionClue（含 provider 线索）；仅关闭启用态允许无线索保存
     if (
       decision.enabled &&
@@ -825,6 +861,81 @@ export function ModelSettingsPanel() {
     } finally {
       setBusy(false);
     }
+  };
+
+  /**
+   * 共享能力分区连通测试统一执行（结果文案：成功带实际返回摘要 / 失败带原因）。
+   * 不落盘——后端用表单当前值真发一次最小请求（apiKey 缺省回落已存值）。
+   */
+  const runCapabilityTest = async (
+    call: () => Promise<ModelCapabilityTestResultDto>,
+    setResult: (text: string | null) => void,
+  ) => {
+    setBusy(true);
+    setResult(null);
+    // 清掉顶部旧提示：避免「顶部红条报错 + 分区成功」同屏
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await call();
+      setResult(
+        result.ok
+          ? result.detail
+            ? t('modelSettings.testPassed', { detail: result.detail })
+            : t('modelSettings.testPassedNoDetail')
+          : t('modelSettings.testFailed', { error: result.error ?? t('modelSettings.unknownError') }),
+      );
+    } catch (err) {
+      setResult(
+        t('modelSettings.testFailed', {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const testEmbedding = () => {
+    if (apiKeyLooksLikeUrl(embedding.apiKey)) {
+      setEmbeddingTest(t('modelSettings.apiKeyLooksLikeUrl'));
+      return;
+    }
+    void runCapabilityTest(
+      () =>
+        client.testModelEmbedding(
+          mergeExtras(view?.embedding, embeddingFormToConfig(embedding), EMBEDDING_FORM_KEYS),
+        ),
+      setEmbeddingTest,
+    );
+  };
+
+  const testRerank = () => {
+    if (apiKeyLooksLikeUrl(rerank.apiKey)) {
+      setRerankTest(t('modelSettings.apiKeyLooksLikeUrl'));
+      return;
+    }
+    void runCapabilityTest(
+      () =>
+        client.testModelRerank(
+          mergeExtras(view?.rerank, rerankFormToConfig(rerank), RERANK_FORM_KEYS),
+        ),
+      setRerankTest,
+    );
+  };
+
+  const testDecision = () => {
+    if (apiKeyLooksLikeUrl(decision.apiKey)) {
+      setDecisionTest(t('modelSettings.apiKeyLooksLikeUrl'));
+      return;
+    }
+    void runCapabilityTest(
+      () =>
+        client.testModelDecision(
+          mergeExtras(view?.decision, decisionFormToConfig(decision), DECISION_FORM_KEYS),
+        ),
+      setDecisionTest,
+    );
   };
 
   return (
@@ -1316,6 +1427,9 @@ export function ModelSettingsPanel() {
         </label>
 
         <div className="set-actions">
+          <button type="button" className="btn-secondary small" onClick={testEmbedding} disabled={busy}>
+            {t('modelSettings.testConnectionButton')}
+          </button>
           <button type="button" className="btn-secondary" onClick={saveEmbedding} disabled={busy}>
             {busy ? t('modelSettings.saving') : t('modelSettings.saveAndRestart')}
           </button>
@@ -1325,6 +1439,11 @@ export function ModelSettingsPanel() {
             </button>
           )}
         </div>
+        {embeddingTest && (
+          <div className="small" role="status">
+            {embeddingTest}
+          </div>
+        )}
       </div>
 
       {/*
@@ -1431,6 +1550,9 @@ export function ModelSettingsPanel() {
         </div>
 
         <div className="set-actions">
+          <button type="button" className="btn-secondary small" onClick={testRerank} disabled={busy}>
+            {t('modelSettings.testConnectionButton')}
+          </button>
           <button type="button" className="btn-secondary" onClick={saveRerank} disabled={busy}>
             {busy ? t('modelSettings.saving') : t('modelSettings.saveAndRestart')}
           </button>
@@ -1440,6 +1562,11 @@ export function ModelSettingsPanel() {
             </button>
           )}
         </div>
+        {rerankTest && (
+          <div className="small" role="status">
+            {rerankTest}
+          </div>
+        )}
       </div>
 
       {/*
@@ -1533,6 +1660,9 @@ export function ModelSettingsPanel() {
         </div>
 
         <div className="set-actions">
+          <button type="button" className="btn-secondary small" onClick={testDecision} disabled={busy}>
+            {t('modelSettings.testConnectionButton')}
+          </button>
           <button type="button" className="btn-secondary" onClick={saveDecision} disabled={busy}>
             {busy ? t('modelSettings.saving') : t('modelSettings.saveAndRestart')}
           </button>
@@ -1542,6 +1672,11 @@ export function ModelSettingsPanel() {
             </button>
           )}
         </div>
+        {decisionTest && (
+          <div className="small" role="status">
+            {decisionTest}
+          </div>
+        )}
       </div>
     </div>
   );

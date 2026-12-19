@@ -3190,6 +3190,22 @@ export class WebApiRouter {
         return this.json(res, 200, { ok: true, data: result });
       }
 
+      // 共享能力模型分区（embedding/rerank/decision）：连通测试——不落盘，
+      // 用表单当前值（apiKey 缺省回落已存值）真发一次最小请求。
+      const capabilityTestMatch = relativePath.match(
+        /^\/config\/models\/(embedding|rerank|decision)\/test$/,
+      );
+      if (capabilityTestMatch && method === 'POST') {
+        const kind = capabilityTestMatch[1] as 'embedding' | 'rerank' | 'decision';
+        const body = await this.readBody(req);
+        const payload = body?.[kind];
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return this.json(res, 400, { ok: false, error: `${kind} object is required` });
+        }
+        const result = await apply.testModelCapability(kind, payload as Record<string, unknown>);
+        return this.json(res, 200, { ok: true, data: result });
+      }
+
       // 浏览器引擎（arch/browser-capability.md §3.9；WebUI 设置页联动热生效）
       if (relativePath === '/config/browser' && method === 'GET') {
         return this.json(res, 200, { ok: true, data: apply.getBrowserView() });

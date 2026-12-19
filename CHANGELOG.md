@@ -6,6 +6,58 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.18 (2026-12-19)
+
+### feat(models): harden the three shared model sections — URL-shaped apiKey guard + per-section connection test
+
+- **What**: the WebUI settings page's embedding/rerank/decision sections (`models.embedding` /
+  `models.rerank` / `models.decision`) gain two guards against the config mistake that
+  silently broke the decision path (apiKey accidentally holding the base URL → every
+  SystemOne call 401 → judges degrade):
+  1. **Save/test-time apiKey guard**: an apiKey starting with `http://` or `https://` is
+     rejected before any request (all three sections) with a clear message
+     ("API Key looks like a URL…") — the field's only previous validation was non-empty.
+  2. **Test connection button** per section: `POST /config/models/{embedding|rerank|decision}/test`
+     — does not write config; uses the form's current values (apiKey omitted → falls back to
+     the stored value via the same `mergeRetainedApiKey` semantics as PUT; redacted
+     placeholders restored; `${VAR}`/`${cred:…}` expanded like runtime; provider reference
+     inheritance works) and sends one minimal real request: embedding `embed('connectivity test')`
+     (explicit `dimensions` mismatch is a failure naming both numbers), rerank
+     `rerank(query, [doc1, doc2])` (returns score summary), decision one `noul` question on
+     `/v1/systemone`. Returns `{ok, detail?, error?}` — HTTP errors are normalized into
+     `error` (status + truncated body excerpt, no credentials).
+- **Gateway**: `ConfigApplyService.testModelCapability(kind, incoming)` (new
+  `ModelCapabilityKind`/`ModelCapabilityTestResult` exports) + router route
+  `/config/models/(embedding|rerank|decision)/test` + SDK
+  `testModelEmbedding/testModelRerank/testModelDecision` (new `ModelCapabilityTestResultDto`).
+- **WebUI**: `apiKeyLooksLikeUrl` guard in `saveEmbedding`/`saveRerank`/`saveDecision` and all
+  three test handlers; three test-result states cleared on reload; test buttons + result
+  lines in each section's action row; new i18n keys (zh/en): `testConnectionButton`,
+  `testPassed`, `apiKeyLooksLikeUrl`.
+- **Tests**: `tests/config-apply.test.ts` (+3) — embedding dimension check + stored-key
+  fallback + `${VAR}` expansion + explicit apiKey; rerank score summary + 401 normalized;
+  decision `/v1/systemone` request shape + `noul` detail + missing-clue rejection.
+  `ModelSettingsPanel.test.tsx` (+4) — URL-shaped apiKey blocks save & test (zero PUT/POST
+  across all three sections), decision test POST body/shape + success line, failure line,
+  embedding/rerank route split.
+- **Server-side guard (review M-2)**: the same URL-shaped-apiKey rejection is enforced in
+  `updateEmbedding`/`updateRerank`/`updateDecision` (throw, nothing written) and in
+  `testModelCapability` (`ok:false`, no request sent) — the guard no longer depends on the WebUI.
+- **Review (Tester, del-f638bbd5)**: 3 MAJOR + 8 MINOR verified and dispositioned —
+  M-1 secrets scrubbed from test error messages (expanded apiKey/provider keys replaced with
+  `***` before returning, so a provider 401 body echoing the key no longer leaks to the UI);
+  M-2 server-side guard (above); M-3 test 1 strengthened (embedding/rerank test buttons
+  exercised under URL state, per-section result asserted); m-1 disabled config gets an
+  explicit「已禁用」message; m-3 editing a field clears that section's stale test result;
+  m-4 test runs clear the top error/notice and the three save handlers share the URL-check
+  ordering; m-5 test coverage expanded (request body/headers, RedactedSecret placeholder
+  restore, provider-inheritance path, hash unchanged = no write, enabled=false);
+  m-6 new route-contract test `tests/gateway/config-models-test-route.test.ts`;
+  m-7 switch with fail-loud default; m-8 result rows are `role="status"` and a no-detail
+  success message. Give-ups: server detail/error strings stay Chinese (matches the
+  existing testProvider convention); provider-section apiKey field untouched (out of scope).
+- Verification: build + lint green; full suite 7564 passed / 9 skipped (710 files).
+
 ## v0.157.17 (2026-12-19)
 
 ### feat(memory): recall injection gate — per-candidate decision-model verdicts before injection

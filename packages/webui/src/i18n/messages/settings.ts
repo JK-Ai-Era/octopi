@@ -121,6 +121,11 @@ export const zh = {
   'modelSettings.testOk': '✓ 连通成功，发现 {count} 个模型',
   'modelSettings.testOkDegraded': '✓ 连通成功，但该端点不提供模型清单（模型参数请按官方文档填写）',
   'modelSettings.testFailed': '✗ 连通失败：{error}',
+  'modelSettings.testConnectionButton': '测试连接',
+  'modelSettings.testPassed': '✓ 连通成功（{detail}）',
+  'modelSettings.testPassedNoDetail': '✓ 连通成功',
+  'modelSettings.apiKeyLooksLikeUrl':
+    'API Key 形似 URL（以 http:// 或 https:// 开头）：请检查是否把 Base URL 填进了 API Key 字段',
   'modelSettings.unknownError': '未知错误',
   'modelSettings.numberMustBeNumber': '{label} 必须是数字：{value}',
 
@@ -379,6 +384,11 @@ export const en: Record<keyof typeof zh, string> = {
   'modelSettings.testOkDegraded':
     '✓ Connected, but this endpoint does not expose a model list (fill model parameters per the vendor docs)',
   'modelSettings.testFailed': '✗ Connection failed: {error}',
+  'modelSettings.testConnectionButton': 'Test connection',
+  'modelSettings.testPassed': '✓ Connected ({detail})',
+  'modelSettings.testPassedNoDetail': '✓ Connected',
+  'modelSettings.apiKeyLooksLikeUrl':
+    'API Key looks like a URL (starts with http:// or https://): check that the Base URL was not pasted into the API Key field',
   'modelSettings.unknownError': 'unknown error',
   'modelSettings.numberMustBeNumber': '{label} must be a number: {value}',
 

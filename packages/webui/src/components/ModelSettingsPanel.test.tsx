@@ -504,3 +504,191 @@ describe('ModelSettingsPanel · 未建模键透传（评审 M-1 回归锚）', (
     expect(puts[0]!.enabled).toBe(false);
   });
 });
+
+describe('ModelSettingsPanel · 三分区配置加固（apiKey 形似 URL 拦截 + 测试连接）', () => {
+  const KEY_PLACEHOLDER = '建议用 ${ENV_VAR} 引用；也可填明文';
+  const respond = (data: unknown): unknown =>
+    ({ ok: true, json: async () => ({ ok: true, data }) }) as unknown as Response;
+
+  interface CallRecord {
+    pathname: string;
+    method: string;
+    body: Record<string, unknown> | null;
+  }
+
+  function stubHardenedFetch(testResult?: unknown): CallRecord[] {
+    const calls: CallRecord[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const pathname = new URL(String(url)).pathname;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+        calls.push({ pathname, method, body });
+        if (pathname.endsWith('/config/models') && method === 'GET') {
+          return respond({
+            providers: [],
+            level: {},
+            embedding: null,
+            rerank: null,
+            decision: null,
+            hash: 'h1',
+          });
+        }
+        if (pathname.endsWith('/config/presets/models')) return respond([]);
+        if (
+          method === 'POST' &&
+          /\/config\/models\/(embedding|rerank|decision)\/test$/.test(pathname)
+        ) {
+          return respond(testResult ?? { ok: true, detail: 'x' });
+        }
+        if (method === 'PUT') {
+          return respond({
+            hash: 'h2',
+            applied: 'restart-required',
+            affectedAgents: [],
+            backupPath: '/b',
+          });
+        }
+        return {
+          ok: false,
+          json: async () => ({ ok: false, error: `unstubbed ${method} ${String(url)}` }),
+        } as unknown as Response;
+      }),
+    );
+    return calls;
+  }
+
+  const section = (title: string): HTMLElement =>
+    screen.getByText(title).closest('.set-levels') as HTMLElement;
+
+  it('三分区：apiKey 填成 URL → 保存与测试连接都被拦下（不产生 PUT/POST）', async () => {
+    const calls = stubHardenedFetch();
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('决策模型（models.decision）')).toBeTruthy());
+
+    // decision
+    const d = section('决策模型（models.decision）');
+    fireEvent.change(within(d).getByPlaceholderText('active-decision-model'), {
+      target: { value: 'active-decision-model' },
+    });
+    fireEvent.change(within(d).getByPlaceholderText('http://localhost:8080'), {
+      target: { value: 'http://127.0.0.1:18380' },
+    });
+    fireEvent.change(within(d).getByPlaceholderText(KEY_PLACEHOLDER), {
+      target: { value: 'http://127.0.0.1:18380' },
+    });
+    fireEvent.click(within(d).getByRole('button', { name: '保存（需重启生效）' }));
+    await waitFor(() => expect(screen.getAllByText(/API Key 形似 URL/).length).toBeGreaterThan(0));
+    fireEvent.click(within(d).getByRole('button', { name: '测试连接' }));
+    await waitFor(() => expect(within(d).getByText(/API Key 形似 URL/)).toBeTruthy());
+
+    // embedding
+    const e = section('向量模型（models.embedding）');
+    fireEvent.change(
+      within(e).getByPlaceholderText('text-embedding-3-small / bge-m3 / qwen3.7-text-embedding'),
+      { target: { value: 'bge-m3' } },
+    );
+    fireEvent.change(within(e).getByPlaceholderText(KEY_PLACEHOLDER), {
+      target: { value: 'https://example.invalid' },
+    });
+    fireEvent.click(within(e).getByRole('button', { name: '保存（需重启生效）' }));
+    await waitFor(() => expect(screen.getAllByText(/API Key 形似 URL/).length).toBeGreaterThan(0));
+    // 测试按钮同样被拦：结果落在本分区（不是靠全局错误横幅的空断言）
+    fireEvent.click(within(e).getByRole('button', { name: '测试连接' }));
+    await waitFor(() => expect(within(e).getByText(/API Key 形似 URL/)).toBeTruthy());
+
+    // rerank
+    const r = section('重排模型（models.rerank）');
+    fireEvent.change(within(r).getByPlaceholderText('bge-reranker / bge-reranker-v2'), {
+      target: { value: 'bge-reranker' },
+    });
+    fireEvent.change(within(r).getByPlaceholderText(KEY_PLACEHOLDER), {
+      target: { value: 'http://x' },
+    });
+    fireEvent.click(within(r).getByRole('button', { name: '保存（需重启生效）' }));
+    await waitFor(() => expect(screen.getAllByText(/API Key 形似 URL/).length).toBeGreaterThan(0));
+    fireEvent.click(within(r).getByRole('button', { name: '测试连接' }));
+    await waitFor(() => expect(within(r).getByText(/API Key 形似 URL/)).toBeTruthy());
+
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0);
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+  });
+
+  it('决策分区：测试连接 POST /config/models/decision/test（表单值入 body）并显示成功摘要', async () => {
+    const calls = stubHardenedFetch({ ok: true, detail: 'noul=0.875' });
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('决策模型（models.decision）')).toBeTruthy());
+    const d = section('决策模型（models.decision）');
+    fireEvent.change(within(d).getByPlaceholderText('active-decision-model'), {
+      target: { value: 'active-decision-model' },
+    });
+    fireEvent.change(within(d).getByPlaceholderText('http://localhost:8080'), {
+      target: { value: 'http://127.0.0.1:18380' },
+    });
+    fireEvent.change(within(d).getByPlaceholderText(KEY_PLACEHOLDER), {
+      target: { value: 'sk-key' },
+    });
+    fireEvent.click(within(d).getByRole('button', { name: '测试连接' }));
+    await waitFor(() =>
+      expect(within(d).getByText('✓ 连通成功（noul=0.875）')).toBeTruthy(),
+    );
+    const post = calls.find(
+      (c) => c.method === 'POST' && c.pathname.endsWith('/config/models/decision/test'),
+    );
+    expect(post?.body?.decision).toMatchObject({
+      type: 'systemone',
+      model: 'active-decision-model',
+      baseUrl: 'http://127.0.0.1:18380',
+      apiKey: 'sk-key',
+    });
+    // 测试不落盘
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0);
+
+    // 改字段即清旧结果（评审 m-3）：陈旧「✓ 连通成功」不得残留
+    fireEvent.change(within(d).getByPlaceholderText('active-decision-model'), {
+      target: { value: 'other-model' },
+    });
+    expect(within(d).queryByText('✓ 连通成功（noul=0.875）')).toBeNull();
+  });
+
+  it('测试连接失败：显示 ✗ 连通失败 + 服务端原因', async () => {
+    stubHardenedFetch({ ok: false, error: 'SystemOne request failed: 401 Unauthorized' });
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('决策模型（models.decision）')).toBeTruthy());
+    const d = section('决策模型（models.decision）');
+    fireEvent.change(within(d).getByPlaceholderText('active-decision-model'), {
+      target: { value: 'active-decision-model' },
+    });
+    fireEvent.click(within(d).getByRole('button', { name: '测试连接' }));
+    await waitFor(() =>
+      expect(
+        within(d).getByText('✗ 连通失败：SystemOne request failed: 401 Unauthorized'),
+      ).toBeTruthy(),
+    );
+  });
+
+  it('向量/重排分区：测试连接分别打各自 /test 路由', async () => {
+    const calls = stubHardenedFetch({ ok: true, detail: 'ok' });
+    render(<ModelSettingsPanel />);
+    await waitFor(() => expect(screen.getByText('向量模型（models.embedding）')).toBeTruthy());
+    const e = section('向量模型（models.embedding）');
+    fireEvent.change(
+      within(e).getByPlaceholderText('text-embedding-3-small / bge-m3 / qwen3.7-text-embedding'),
+      { target: { value: 'bge-m3' } },
+    );
+    fireEvent.click(within(e).getByRole('button', { name: '测试连接' }));
+    await waitFor(() => expect(within(e).getByText('✓ 连通成功（ok）')).toBeTruthy());
+
+    const r = section('重排模型（models.rerank）');
+    fireEvent.change(within(r).getByPlaceholderText('bge-reranker / bge-reranker-v2'), {
+      target: { value: 'bge-reranker' },
+    });
+    fireEvent.click(within(r).getByRole('button', { name: '测试连接' }));
+    await waitFor(() => expect(within(r).getByText('✓ 连通成功（ok）')).toBeTruthy());
+
+    const paths = calls.filter((c) => c.method === 'POST').map((c) => c.pathname);
+    expect(paths.some((p) => p.endsWith('/config/models/embedding/test'))).toBe(true);
+    expect(paths.some((p) => p.endsWith('/config/models/rerank/test'))).toBe(true);
+  });
+});

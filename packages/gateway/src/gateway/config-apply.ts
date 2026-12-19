@@ -41,7 +41,13 @@ import { channelInstanceNameError } from '@octopi-agent/engine/harness/extension
 import { expandHomePath, getOctopiHome } from '@octopi-agent/engine/paths.js';
 import { redactProvider, redactEmbedding, redactRerank, redactDecision, redactSecret, isRedactedSecret, resolveEchoPlaceholders } from '@octopi-agent/engine/config-admin/redact.js';
 import type { RedactedEmbedding, RedactedRerank, RedactedDecision } from '@octopi-agent/engine/config-admin/redact.js';
-import { hasDecisionClue } from '@octopi-agent/engine/harness/capabilities/model-clients/systemone-from-models.js';
+import type { ModelsConfig } from '@octopi-agent/engine/config.js';
+import {
+  hasDecisionClue,
+  createSystemOneClientFromModels,
+} from '@octopi-agent/engine/harness/capabilities/model-clients/systemone-from-models.js';
+import { createRerankProviderFromModels } from '@octopi-agent/engine/harness/capabilities/model-clients/rerank-from-models.js';
+import { createEmbeddingProviderFromModels } from '@octopi-agent/engine/harness/memory/sqlite/embedding-from-models.js';
 import {
   discoverProviderModels,
   type DiscoverModelsResult,
@@ -328,6 +334,33 @@ function aggregateChannelHash(store: ChannelStore, configHash: string): string {
 const CRED_EXPAND_OPTS = {
   resolveCredentialRef: (name: string): string => resolveCredentialRefSync(getOctopiHome(), name),
 };
+
+/** 共享能力模型分区（models.embedding / models.rerank / models.decision） */
+export type ModelCapabilityKind = 'embedding' | 'rerank' | 'decision';
+
+/** apiKey 被误填成 URL（Base URL 串进密钥框）的判据——与 WebUI 校验同源：http(s):// 开头 */
+export function isUrlShapedApiKey(value: unknown): boolean {
+  return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
+}
+
+/** 从错误文本中抹掉已展开的密钥明文（供应商 401 报文常回显 key 片段） */
+function scrubSecrets(message: string, secrets: Iterable<string>): string {
+  let out = message;
+  for (const s of secrets) {
+    if (s.length < 6) continue;
+    out = out.split(s).join('***');
+  }
+  return out;
+}
+
+/** 共享能力模型分区连通测试结果（不落盘） */
+export interface ModelCapabilityTestResult {
+  ok: boolean;
+  /** 成功摘要（真实调用返回的关键值：向量维度 / 重排条数 / noul 概率） */
+  detail?: string;
+  /** 失败原因（配置校验或服务端错误） */
+  error?: string;
+}
 
 export class ConfigApplyService {
   private readonly deps: ConfigApplyServiceDeps;
@@ -965,6 +998,11 @@ export class ConfigApplyService {
     if (!rerank || typeof rerank !== 'object' || Array.isArray(rerank)) {
       throw new Error('rerank must be an object');
     }
+    if (isUrlShapedApiKey(rerank.apiKey)) {
+      throw new Error(
+        'rerank.apiKey looks like a URL — the Base URL was probably pasted into the API key field',
+      );
+    }
     if (typeof rerank.model !== 'string' || !rerank.model.trim()) {
       throw new Error('rerank.model is required');
     }
@@ -1032,6 +1070,11 @@ export class ConfigApplyService {
     if (!decision || typeof decision !== 'object' || Array.isArray(decision)) {
       throw new Error('decision must be an object');
     }
+    if (isUrlShapedApiKey(decision.apiKey)) {
+      throw new Error(
+        'decision.apiKey looks like a URL — the Base URL was probably pasted into the API key field',
+      );
+    }
     // 启用判据单源 hasDecisionClue（引擎工厂/前端校验共用）；enabled:false 允许仅保存关闭态
     if (decision.enabled !== false && !hasDecisionClue(decision)) {
       throw new Error('decision requires model, baseUrl or provider (at least one)');
@@ -1089,6 +1132,98 @@ export class ConfigApplyService {
   }
 
   /**
+   * 三类共享模型分区（embedding/rerank/decision）连通测试——不落盘。
+   *
+   * 用表单当前值真发一次最小请求（embed 一条 / 重排两条 / 决策一个 noul 问），
+   * apiKey 缺省回落盘上已存值（与 PUT 的保留语义同源：mergeRetainedApiKey），
+   * `${VAR}` / `${cred:…}` 占位符按运行期同口径展开；provider 引用继承同样生效。
+   * 失败一律归一为 { ok: false, error }（不抛），由 UI 直接展示。
+   *
+   * @param kind - 模型分区（models.embedding / models.rerank / models.decision）
+   * @param incoming - 待测表单片段（可未保存、可缺字段）
+   * @returns 测试结果（ok=false 时含原因；ok=true 时含实际返回摘要）
+   */
+  async testModelCapability(
+    kind: ModelCapabilityKind,
+    incoming: Record<string, unknown>,
+  ): Promise<ModelCapabilityTestResult> {
+    const secrets = new Set<string>();
+    try {
+      const modelsRaw = (this.deps.configAdmin.read().raw.models ?? {}) as Record<string, unknown>;
+      const stored = modelsRaw[kind] as Record<string, unknown> | undefined;
+      const merged = this.mergeRetainedApiKey(incoming, stored);
+      const expanded = expandEnvValues(merged, CRED_EXPAND_OPTS);
+      const providers = expandEnvValues(
+        (modelsRaw.providers ?? {}) as Record<string, unknown>,
+        CRED_EXPAND_OPTS,
+      );
+      // 密钥明文只进请求本身：错误摘要返回前定向擦除（供应商 401 报文可能回显 key 片段）
+      if (typeof expanded.apiKey === 'string' && expanded.apiKey) secrets.add(expanded.apiKey);
+      for (const p of Object.values(providers)) {
+        const k = (p as Record<string, unknown> | null)?.apiKey;
+        if (typeof k === 'string' && k) secrets.add(k);
+      }
+      // 判据与 WebUI 同源：URL 形 apiKey 连请求都不发（保存路径也会被 PUT 拒绝）
+      if (isUrlShapedApiKey(expanded.apiKey)) {
+        return {
+          ok: false,
+          error: `${kind}.apiKey looks like a URL — the Base URL was probably pasted into the API key field`,
+        };
+      }
+      if (expanded.enabled === false) {
+        return { ok: false, error: '配置已禁用（enabled=false），未发起测试' };
+      }
+      const models = { providers, [kind]: expanded } as unknown as ModelsConfig;
+
+      switch (kind) {
+        case 'embedding': {
+          const provider = createEmbeddingProviderFromModels(models);
+          if (!provider) return { ok: false, error: '未启用：缺少模型名（model）' };
+          const vec = await provider.embed('connectivity test');
+          const dimsRaw = expanded.dimensions;
+          const dims = typeof dimsRaw === 'number' ? dimsRaw : undefined;
+          if (dims !== undefined && vec.length !== dims) {
+            return {
+              ok: false,
+              error: `向量维度不匹配：配置 dimensions=${dims}，服务返回 ${vec.length}`,
+            };
+          }
+          return { ok: true, detail: `向量维度 ${vec.length}` };
+        }
+        case 'rerank': {
+          const provider = createRerankProviderFromModels(models);
+          if (!provider) return { ok: false, error: '未启用：缺少模型名（model）' };
+          const results = await provider.rerank('connectivity test', [
+            'connectivity test',
+            'unrelated text',
+          ]);
+          if (results.length === 0) return { ok: false, error: '服务返回空结果' };
+          return {
+            ok: true,
+            detail: `返回 ${results.length} 条得分（top=${results[0]!.score.toFixed(4)}）`,
+          };
+        }
+        case 'decision': {
+          const client = createSystemOneClientFromModels(models);
+          if (!client) return { ok: false, error: '未启用：缺少 model / baseUrl / provider 线索' };
+          const result = await client.decide('connectivity test', {
+            reachable: { type: 'noul', instructions: 'Is this a connectivity test message?' },
+          });
+          const answer = result.answers.reachable;
+          const detail =
+            answer?.type === 'noul' ? `noul=${answer.noul.toFixed(3)}` : '已返回结构化判断';
+          return { ok: true, detail };
+        }
+        default:
+          return { ok: false, error: `未知模型分区：${String(kind)}` };
+      }
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: scrubSecrets(raw, secrets) };
+    }
+  }
+
+  /**
    * 写入 models.embedding（整段替换）。
    *
    * 生效边界是 restart-required：knowledge 是独立子进程，embedding provider 只在
@@ -1104,6 +1239,11 @@ export class ConfigApplyService {
   ): Promise<ConfigApplyResult> {
     if (!embedding || typeof embedding !== 'object' || Array.isArray(embedding)) {
       throw new Error('embedding must be an object');
+    }
+    if (isUrlShapedApiKey(embedding.apiKey)) {
+      throw new Error(
+        'embedding.apiKey looks like a URL — the Base URL was probably pasted into the API key field',
+      );
     }
     if (typeof embedding.model !== 'string' || !embedding.model.trim()) {
       throw new Error('embedding.model is required');
