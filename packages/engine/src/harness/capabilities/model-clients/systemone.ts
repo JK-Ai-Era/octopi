@@ -127,6 +127,8 @@ export interface SystemOneConfig {
 export interface SystemOneClient {
   /** 提供者名称 */
   readonly name: string;
+  /** 单前向问题数上限（配置面 maxQuestions）；分批消费方（冲突裁决器）据此取批大小 */
+  readonly maxQuestions?: number;
   /**
    * 对 state 提出一组类型化问题，单次前向返回全量概率结构。
    *
@@ -413,11 +415,13 @@ interface HttpSystemOneOptions {
 
 class HttpSystemOneClient implements SystemOneClient {
   readonly name: string;
+  readonly maxQuestions?: number;
   private readonly opts: HttpSystemOneOptions;
 
   constructor(opts: HttpSystemOneOptions) {
     this.opts = opts;
     this.name = opts.name;
+    this.maxQuestions = opts.maxQuestions;
   }
 
   private buildHeaders(): Record<string, string> {

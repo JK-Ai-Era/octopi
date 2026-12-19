@@ -91,6 +91,21 @@ export {
   type RecallJudgeVerdict,
   type RecallJudgeOptions,
 } from './recall-judge.js';
+export {
+  createSystemOneConflictAdjudicator,
+  effectiveConflictVerdict,
+  CONFLICT_DECISION_QUESTIONS_PER_FORWARD,
+  CONFLICT_DECISION_DEFAULT_TIMEOUT_MS,
+  CONFLICT_DECISION_DEFAULT_MIN_CONFIDENCE,
+  type ConflictAdjudicator,
+} from './conflict-judge.js';
+export {
+  CONFLICT_VERDICT_DEFS,
+  type ConflictVerdict,
+  type ConflictDecision,
+  type PairSide,
+  type PairDossier,
+} from './semantic-conflict.js';
 
 // ── Wisdom 门控 / 策略 / 形成 ──
 export {

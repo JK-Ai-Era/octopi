@@ -591,21 +591,29 @@ async function wireContextStores(
       calibration: input.memoryConfig?.retrieval?.calibration,
     });
     builder.memoryStore(memoryStore);
-    // 召回注入门控（memory.recallJudge）：auto/缺省 = 配置了 models.decision 即对
-    // 记忆召回注入三档把关（显式 memory_search 不过闸）；off = 显式关闭。
-    // 创建期配置错显式降级 null（warn），装配照常（现状注入）。
-    if (input.memoryConfig?.recallJudge !== 'off') {
-      const { tryCreateRecallJudgeFromModels } = await import('../memory/recall-judge.js');
-      const judge = tryCreateRecallJudgeFromModels({
+    // decision 消费面共用一个 systemone 客户端（recall 门控 judge + 子系统 decisionClient，
+    // 试点 A 2026-12-19）：单源创建避免同配置两实例将来状态分叉（评审 N4）。
+    // 创建期配置错显式降级 null（warn），各消费点维持现有路径（可降级）。
+    {
+      const { tryCreateSystemOneClientFromModels } = await import(
+        '../capabilities/model-clients/systemone-from-models.js'
+      );
+      const client = tryCreateSystemOneClientFromModels({
         decision: input.modelsConfig?.decision,
         providers: input.modelsConfig?.providers ?? {},
       });
-      if (judge) {
-        builder.memoryRecallJudge(judge, {
-          ...(input.memoryConfig?.recallJudgeTimeoutMs !== undefined
-            ? { timeoutMs: input.memoryConfig.recallJudgeTimeoutMs }
-            : {}),
-        });
+      if (client) {
+        builder.decisionClient(client);
+        // 召回注入门控（memory.recallJudge）：auto/缺省 = 配置了 models.decision 即对
+        // 记忆召回注入三档把关（显式 memory_search 不过闸）；off = 显式关闭。
+        if (input.memoryConfig?.recallJudge !== 'off') {
+          const { createSystemOneRecallJudge } = await import('../memory/recall-judge.js');
+          builder.memoryRecallJudge(createSystemOneRecallJudge(client), {
+            ...(input.memoryConfig?.recallJudgeTimeoutMs !== undefined
+              ? { timeoutMs: input.memoryConfig.recallJudgeTimeoutMs }
+              : {}),
+          });
+        }
       }
     }
     // 注入遥测 sink（OP-RECALL-3 R6）：AgentDatabase 直接实现 LayerInjectTelemetry；

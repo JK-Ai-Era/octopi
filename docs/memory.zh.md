@@ -93,7 +93,7 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
 
 ## 5. 治理（Steward.govern）
 
-定时（默认每天一次）对记忆库「理架」，**不产生新命题**：
+定时（默认每天一次）对记忆库「理架」，**不产生新命题**（唯一例外：语义巡检的 duplicate 合并会把既有条目收敛成一条 canonical——见下）：
 
 1. **连续衰减** — 按类型 idle 曲线降低 `decayFactor`（method 更易过时，norm 更稳）
 2. **软删除** — 垃圾复检、shadow 过期、长期未用、容量溢出、近重复合并（`winnerId` 可审计）
@@ -101,6 +101,8 @@ Memory **不是**对话备份、不是任务列表、不是外部文档库。这
 4. **挣得** — 仍被检索的条目弱强化；shadow 被多次检索可晋升 active
 
 只软删、可恢复、可 dryRun。治理信号不污染主会话。
+
+**语义巡检（冲突裁决）**：在确定性规则之外，治理轮还会周期性巡检*语义*重复与对立（embedding 漏斗成对，文本相似度只做粗筛、不做判定）。每对裁决 `duplicate` / `contradiction` / `ok`——配置了 `models.decision` 时由**决策模型**承担（每个单前向批至多 10 对；`adjudicateMaxBatch` 调大会拆成多个串行前向，需预留 `maxDurationMs` 余量），决策模型缺失或失败即降级**现行 LLM 裁决**（`adjudicator: 'auto'` 缺省；`'llm'` 强制 LLM 路径）。裁决走保守映射：置信度低于 `adjudicateMinConfidence`（缺省 0.8，36 对真实样本标定——执行精度 ≈93%，被拦下的对只是延迟、下轮重提）的 `duplicate`/`contradiction` 一律按 `ok` 执行（不合并、不 supersede）。**已知残余**：个别高置信误判任何阈值拦不住，且 `duplicate` 类最弱（标定 7/12）——`dryRun` 报告是最后防线，开启实删前须人工抽查。**`dryRun` 缺省 `true`**：巡检报告逐对裁决与置信度，人工抽查过后才开启实合并/实 supersede。duplicate 合并的规范命题回落模板条目原文（decision 裁决不生成合并文本）。成本：每批一次 decision 前向（本机 9B 真实档案 ~30s，超时缺省 45s）。调参在子系统配置 `metadata.config.semanticSweep`（`adjudicator`、`adjudicateMinConfidence`、`adjudicateTimeoutMs`、`adjudicateMaxBatch`、`candidateBand`）。
 
 **触发时机（补录）**：会话硬收敛（结束 / `/new`）立即；空闲漂移（默认 20min）；覆盖差扫描兜底。带覆盖表去重，避免重复烧钱。
 

@@ -119,11 +119,12 @@ describe('govern handler 集成（M10）', () => {
     return store;
   }
 
-  const deps = (store: MemoryStore, llm?: object, sweepCfg?: object) =>
+  const deps = (store: MemoryStore, llm?: object, sweepCfg?: object, extra?: object) =>
     ({
       memoryStore: store,
       __subsystem_config__: { softDelete: { dryRun: false }, semanticSweep: sweepCfg },
       ...(llm ? { llmPort: llm } : {}),
+      ...(extra ?? {}),
     }) as never;
 
   it('dryRun 缺省 true：裁决出计划但库零写入（dryRun 先行约束）', async () => {
@@ -268,5 +269,205 @@ describe('govern handler 集成（M10）', () => {
     const excData = exc.signals[0]?.data as Record<string, unknown>;
     expect(excData.planned).toBeDefined();
     expect((excData.conflictSweep as { error?: string }).error).toBe('sweep_exception');
+  });
+
+  // ── 试点 A（2026-12-19）：decision 三态裁决优先，失败/未配置降级现行 LLM 逻辑 ──
+
+  /** decision stub：按问题 key 回 choice 答案；dropOne=true 故意漏一题（协议违例） */
+  function decisionStub(
+    reply: (pairIds: string[]) => Record<string, { choice: string; confidence: number }>,
+    opts?: { dropOne?: boolean },
+  ) {
+    return {
+      name: 'fake-decision',
+      decide: async (_state: unknown, questions: Record<string, unknown>) => {
+        const all = Object.keys(questions);
+        const answered = opts?.dropOne ? all.slice(1) : all;
+        const picked = reply(answered);
+        return {
+          answers: Object.fromEntries(
+            answered.map((pairId) => [
+              pairId,
+              {
+                type: 'choice',
+                choice: picked[pairId]?.choice ?? 'ok',
+                probabilities: {},
+                confidence: picked[pairId]?.confidence ?? 0.99,
+              },
+            ]),
+          ),
+        };
+      },
+    };
+  }
+
+  it('decision 优先：健康裁决全程不经 LLM（adjudicator=decision）', async () => {
+    const store = await seedStore(2);
+    const llmBomb = {
+      chat: async () => {
+        throw new Error('llm must not be called');
+      },
+    };
+    const out = await handler(
+      {} as never,
+      deps(
+        store,
+        llmBomb,
+        { dryRun: false },
+        {
+          decisionClient: decisionStub((ids) =>
+            Object.fromEntries(ids.map((id) => [id, { choice: 'duplicate', confidence: 0.99 }])),
+          ),
+        },
+      ),
+    );
+    const sweep = (out.signals[0]?.data as { conflictSweep: Record<string, unknown> })
+      .conflictSweep;
+    expect(sweep.adjudicator).toBe('decision');
+    expect(sweep.merged).toBe(1);
+    expect((sweep.decisions as Array<{ confidence?: number }>)[0]?.confidence).toBeCloseTo(0.99);
+    // duplicate 无合并命题（decision 不生成文本）→ 模板原文为规范命题（give-up 口径）
+    const after = await store.listForGovern();
+    expect(after).toHaveLength(1);
+  });
+
+  it('decision 失败 → 降级现行 LLM 逻辑（adjudicator=llm_fallback + decisionError 留痕）', async () => {
+    const store = await seedStore(2);
+    const bomb = {
+      name: 'bomb',
+      decide: async () => {
+        throw new Error('decision exploded');
+      },
+    };
+    const out = await handler(
+      {} as never,
+      deps(
+        store,
+        llmStub((ids) => ({
+          decisions: ids.map((pairId) => ({
+            pairId,
+            verdict: 'duplicate',
+            mergedProposition: '规范命题',
+          })),
+        })),
+        { dryRun: false },
+        { decisionClient: bomb },
+      ),
+    );
+    const sweep = (out.signals[0]?.data as { conflictSweep: Record<string, unknown> })
+      .conflictSweep;
+    expect(sweep.adjudicator).toBe('llm_fallback');
+    expect(String(sweep.decisionError)).toContain('decision exploded');
+    expect(sweep.merged).toBe(1); // LLM 现行逻辑照常生效
+    // N5：降级对信号消费者可见（advisory alert，不算失败）
+    const alerts = (out.signals as Array<{ action: string; reason?: string }>).filter(
+      (s) => s.action === 'alert' && s.reason === 'semantic_sweep_decision_degraded',
+    );
+    expect(alerts).toHaveLength(1);
+  });
+
+  it('decision 协议违例（缺答案）→ 降级 LLM，绝不带坏裁决处置', async () => {
+    const store = await seedStore(2);
+    const out = await handler(
+      {} as never,
+      deps(
+        store,
+        llmStub((ids) => ({ decisions: ids.map((pairId) => ({ pairId, verdict: 'ok' })) })),
+        { dryRun: false },
+        {
+          decisionClient: decisionStub(
+            (ids) =>
+              Object.fromEntries(ids.map((id) => [id, { choice: 'duplicate', confidence: 0.99 }])),
+            { dropOne: true },
+          ),
+        },
+      ),
+    );
+    const sweep = (out.signals[0]?.data as { conflictSweep: Record<string, unknown> })
+      .conflictSweep;
+    expect(sweep.adjudicator).toBe('llm_fallback');
+    expect(String(sweep.decisionError)).toMatch(/answer missing/);
+    expect(sweep.merged).toBe(0); // LLM 判 ok → 零处置（坏裁决没有被执行）
+  });
+
+  it('低置信裁决保守回 ok：零处置 + reason 留痕（宁弱勿杀）', async () => {
+    const store = await seedStore(2);
+    const out = await handler(
+      {} as never,
+      deps(
+        store,
+        undefined,
+        { dryRun: false },
+        {
+          decisionClient: decisionStub((ids) =>
+            Object.fromEntries(ids.map((id) => [id, { choice: 'duplicate', confidence: 0.4 }])),
+          ),
+        },
+      ),
+    );
+    const sweep = (out.signals[0]?.data as {
+      conflictSweep: { merged: number; okPairs: number; decisions: Array<{ reason?: string }> };
+    }).conflictSweep;
+    expect(sweep.merged).toBe(0);
+    expect(sweep.okPairs).toBe(1);
+    expect(sweep.decisions[0]?.reason).toContain('low-confidence');
+    const after = await store.listForGovern();
+    expect(after).toHaveLength(2);
+  });
+
+  it("adjudicator: 'llm' 强制 LLM（decision 不被调用）", async () => {
+    const store = await seedStore(2);
+    const decisionBomb = {
+      name: 'bomb',
+      decide: async () => {
+        throw new Error('decision must not be called');
+      },
+    };
+    const out = await handler(
+      {} as never,
+      deps(
+        store,
+        llmStub((ids) => ({
+          decisions: ids.map((pairId) => ({
+            pairId,
+            verdict: 'duplicate',
+            mergedProposition: '规范命题',
+          })),
+        })),
+        { dryRun: false, adjudicator: 'llm' },
+        { decisionClient: decisionBomb },
+      ),
+    );
+    const sweep = (out.signals[0]?.data as { conflictSweep: Record<string, unknown> })
+      .conflictSweep;
+    expect(sweep.adjudicator).toBe('llm');
+    expect(sweep.merged).toBe(1);
+    expect(sweep.decisionError).toBeUndefined();
+  });
+
+  it('decision 路径 dryRun 缺省零写入（M7：与 LLM 路径同一 dryRun 闸）', async () => {
+    const store = await seedStore(2);
+    const out = await handler(
+      {} as never,
+      deps(
+        store,
+        undefined,
+        {}, // semanticSweep.dryRun 缺省 → true
+        {
+          decisionClient: decisionStub((ids) =>
+            Object.fromEntries(ids.map((id) => [id, { choice: 'duplicate', confidence: 0.99 }])),
+          ),
+        },
+      ),
+    );
+    const sweep = (out.signals[0]?.data as {
+      conflictSweep: { merged: number; dryRun: boolean; adjudicator: string };
+    }).conflictSweep;
+    expect(sweep.adjudicator).toBe('decision');
+    expect(sweep.dryRun).toBe(true);
+    expect(sweep.merged).toBe(1); // 计划出了……
+    const after = await store.listForGovern();
+    expect(after).toHaveLength(2); // ……但库零写入（dryRun 先行约束）
+    expect(after.every((e) => !e.deleted)).toBe(true);
   });
 });

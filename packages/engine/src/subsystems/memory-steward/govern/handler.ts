@@ -5,8 +5,10 @@
  * 避免用旧 decayFactor 做衰减淘汰。幸存条目做弱 boost / shadow 晋升；method/norm
  * 晋升候选只出信号，不写 Wisdom。
  *
- * 语义巡检（OP-2 三态判，2026-12-09 拍板）：embedding 漏斗成对 → LLM 批量裁决
- * duplicate / contradiction / ok → duplicate 合并规范命题（新建 canonical + 整簇 supersede）、
+ * 语义巡检（OP-2 三态判，2026-12-09 拍板；试点 A 2026-12-19 接 decision）：embedding 漏斗
+ * 成对 → decision/LLM 三态裁决 duplicate / contradiction / ok（decision 优先——注入了
+ * decisionClient 即走 systemone 单前向逐对判决，失败/未配置降级现行 LLM 裁决）→
+ * duplicate 合并规范命题（新建 canonical + 整簇 supersede）、
  * contradiction 强通道对立自动 supersede / 弱通道降权共存 + conflictWith 标注。
  * **dryRun 缺省 true**：LLM 裁决质量人工抽查过后再开实删（高风险动作先报告观察）。
  * 巡检失败不吞并确定性治理（decay/softDelete/boost 照跑，失败显式 alert）。
@@ -26,6 +28,10 @@ import {
 // 同文件类型 import 一律相对路径直达 src——包名解析落到 dist 旧声明时会静默丢新字段
 // （本批曾因此让 listEmbeddings/conflictWith "不存在"：同一 MemoryStore 两个解析面）
 import type { MemoryStore } from '../../../harness/memory/types.js';
+import type { SystemOneClient } from '../../../harness/capabilities/model-clients/systemone.js';
+import {
+  createSystemOneConflictAdjudicator,
+} from '../../../harness/memory/conflict-judge.js';
 import {
   applyBoosts,
   applySoftDeletes,
@@ -45,12 +51,14 @@ import {
   planConflictCandidates,
   sweepStaleConflictMarks,
   verifyVerdictCoverage,
+  type ConflictDecision,
   type ConflictPlan,
   type ConflictSweepConfig,
 } from '../../../harness/memory/semantic-conflict.js';
 
 const DEP_MEMORY_STORE = 'memoryStore';
 const DEP_MEMORY_DECAY = 'memoryDecayParams';
+const DEP_DECISION_CLIENT = 'decisionClient';
 const DEP_CONFIG = '__subsystem_config__';
 
 interface GovernConfig {
@@ -69,9 +77,13 @@ interface SweepRun {
   okPairs: number;
   failed: number;
   staleMarksCleared: number;
-  decisions: Array<{ pairId: string; verdict: string; reason?: string }>;
+  decisions: Array<{ pairId: string; verdict: string; reason?: string; confidence?: number }>;
   actions: Array<{ op: string; ids: string[]; winnerId?: string; reason?: string }>;
   dryRun: boolean;
+  /** 裁决器实况：decision / llm / llm_fallback（decision 失败降级现行 LLM 逻辑） */
+  adjudicator?: 'decision' | 'llm' | 'llm_fallback';
+  /** decision 裁决失败原因（降级 LLM 时留痕；报告可见） */
+  decisionError?: string;
   /** 显式跳过（能力缺席/未启用）——区别于"跑过且 0 结果" */
   skipped?: 'disabled' | 'no_embeddings';
   /** 巡检子步失败（缺 llmPort / LLM 错误 / 解析失败 / 越界裁决 / 异常）；确定性治理照常执行 */
@@ -95,7 +107,11 @@ function emptySweep(dryRun: boolean): SweepRun {
 }
 
 /**
- * OP-2 语义巡检子步：漏斗 → LLM 三态裁决 → 处置计划 → 写入（或 dryRun 报告）。
+ * OP-2 语义巡检子步：漏斗 → decision/LLM 三态裁决 → 处置计划 → 写入（或 dryRun 报告）。
+ *
+ * 裁决器（试点 A，2026-12-19 拍板）：注入了 decisionClient 且未显式 'llm' 时走 decision
+ * 单前向逐对判决；decision 失败（调用/超时/协议违例/覆盖违例）降级现行 LLM 裁决并留痕
+ * （decisionError），不吞批次不报错跳过。
  *
  * 失败不抛不吞：任何异常包进 error（确定性治理报告不丢——B1/M3 评审修复）。
  * 无向量能力（listEmbeddings 缺省/空）时显式 skipped='no_embeddings'——不得退化为
@@ -103,7 +119,8 @@ function emptySweep(dryRun: boolean): SweepRun {
  * 显式失败，绝不静默执行未经送审的合并/软删。
  *
  * @param memoryStore - 记忆存储（唯一写入面）
- * @param llmPort - 子系统 LLM 端口
+ * @param llmPort - 子系统 LLM 端口（decision 降级路径）
+ * @param decisionClient - systemone 决策客户端（可选；缺失走 LLM）
  * @param config - 巡检限流与漏斗参数
  * @param governPolicy - 治理保护政策（protectTags/保护窗；处置集合排除受保护条目）
  * @param governDryRun - 治理层 dryRun（与 semanticSweep.dryRun 取或：任一为真即零写入）
@@ -112,6 +129,7 @@ function emptySweep(dryRun: boolean): SweepRun {
 async function runConflictSweep(
   memoryStore: MemoryStore,
   llmPort: SubsystemLLMPort | undefined,
+  decisionClient: SystemOneClient | undefined,
   config: GovernConfig,
   governPolicy: ReturnType<typeof resolvePolicy>,
   governDryRun: boolean,
@@ -158,41 +176,76 @@ async function runConflictSweep(
     run.batch = batch.length;
     if (!batch.length) return run;
 
-    if (!llmPort?.chat) {
-      run.error = { message: 'llmPort missing', reason: 'llm_port_missing' };
-      return run;
-    }
-
     const dossiers = buildConflictDossiers(batch, byId);
-    const outcome = await chatForCompleteOutput(
-      llmPort,
-      {
-        systemPrompt: CONFLICT_SYSTEM_PROMPT,
-        messages: [{ role: 'user', content: JSON.stringify({ pairs: dossiers }) }],
-        maxTokens:
-          typeof sweep.adjudicateMaxTokens === 'number' && sweep.adjudicateMaxTokens >= 1
-            ? sweep.adjudicateMaxTokens
-            : 4096,
-      },
-      (text) => parseConflictVerdicts(text),
-    );
-    if (!outcome.ok) {
-      run.error = { message: outcome.message, reason: outcome.reason };
-      return run;
-    }
 
-    // B1：裁决必须逐对覆盖送审批次、不得越界——否则显式失败（误合并不可逆，宁缺毋滥）
-    const coverage = verifyVerdictCoverage(outcome.parsed, batch);
-    if (!coverage.ok) {
-      run.error = { message: coverage.detail, reason: coverage.reason };
-      return run;
+    // 裁决器选择（试点 A，2026-12-19 拍板）：decision 优先；未注入/显式 'llm'/decision
+    // 失败一律走现行 LLM 裁决——降级而不是报错跳过（拍板口径：decision 失败或没配
+    // decision 的，降级使用现在的逻辑）。
+    let decided: ConflictDecision[] | null = null;
+    let adjudicator: NonNullable<SweepRun['adjudicator']> = 'llm';
+    if (decisionClient && sweep.adjudicator !== 'llm') {
+      try {
+        const judge = createSystemOneConflictAdjudicator(decisionClient, {
+          minConfidence: sweep.adjudicateMinConfidence,
+        });
+        const judged = await judge.adjudicate(dossiers, {
+          timeoutMs: sweep.adjudicateTimeoutMs,
+        });
+        // B1 同口径：decision 裁决也必须逐对覆盖送审批次——坏裁决绝不执行处置。
+        // 纵深防御（评审 M7）：内置适配器逐对齐备（dossiers 与 batch 同源同长），此闸
+        // 只防未来自定义/演化实现——语义由 verifyVerdictCoverage 单测锚定。
+        const judgedCoverage = verifyVerdictCoverage(judged, batch);
+        if (!judgedCoverage.ok) {
+          throw new Error(`${judgedCoverage.reason}: ${judgedCoverage.detail}`);
+        }
+        decided = judged;
+        adjudicator = 'decision';
+      } catch (err) {
+        // decision 失败不吞批次：留痕后落 LLM 现行逻辑
+        adjudicator = 'llm_fallback';
+        run.decisionError = err instanceof Error ? err.message : String(err);
+      }
     }
+    if (!decided) {
+      if (!llmPort?.chat) {
+        run.adjudicator = adjudicator;
+        run.error = { message: 'llmPort missing', reason: 'llm_port_missing' };
+        return run;
+      }
+      const outcome = await chatForCompleteOutput(
+        llmPort,
+        {
+          systemPrompt: CONFLICT_SYSTEM_PROMPT,
+          messages: [{ role: 'user', content: JSON.stringify({ pairs: dossiers }) }],
+          maxTokens:
+            typeof sweep.adjudicateMaxTokens === 'number' && sweep.adjudicateMaxTokens >= 1
+              ? sweep.adjudicateMaxTokens
+              : 4096,
+        },
+        (text) => parseConflictVerdicts(text),
+      );
+      if (!outcome.ok) {
+        run.adjudicator = adjudicator;
+        run.error = { message: outcome.message, reason: outcome.reason };
+        return run;
+      }
+
+      // B1：裁决必须逐对覆盖送审批次、不得越界——否则显式失败（误合并不可逆，宁缺毋滥）
+      const coverage = verifyVerdictCoverage(outcome.parsed, batch);
+      if (!coverage.ok) {
+        run.adjudicator = adjudicator;
+        run.error = { message: coverage.detail, reason: coverage.reason };
+        return run;
+      }
+      decided = outcome.parsed;
+    }
+    run.adjudicator = adjudicator;
 
     // 计划层 byId 限 batch 端点（越界 pairId 在 coverage 已拦，此处纵深防御）
     const batchIds = new Set(batch.flatMap((p) => [p.leftId, p.rightId]));
     const plan: ConflictPlan = buildConflictPlan(
       entries.filter((e) => batchIds.has(e.id)),
-      outcome.parsed,
+      decided,
     );
     const applied = await applyConflictPlan(memoryStore, plan, dryRun);
     run.merged = applied.merged;
@@ -201,10 +254,11 @@ async function runConflictSweep(
     run.failed = applied.failed;
     run.okPairs = plan.okPairs;
     run.actions = applied.actions;
-    run.decisions = outcome.parsed.map((d) => ({
+    run.decisions = decided.map((d) => ({
       pairId: d.pairId,
       verdict: d.verdict,
       reason: d.reason,
+      confidence: d.confidence,
     }));
     return run;
   } catch (err) {
@@ -253,6 +307,7 @@ async function handler(_input: SubsystemInput, deps?: InjectedDependencies): Pro
   const sweep = await runConflictSweep(
     memoryStore,
     deps?.[DEP_LLM_PORT] as SubsystemLLMPort | undefined,
+    deps?.[DEP_DECISION_CLIENT] as SystemOneClient | undefined,
     config,
     policy,
     dryRun,
@@ -262,7 +317,9 @@ async function handler(_input: SubsystemInput, deps?: InjectedDependencies): Pro
     `sweep pairs=${sweep.pairs} batch=${sweep.batch} merged=${sweep.merged} ` +
     `superseded=${sweep.superseded} coexist=${sweep.coexist} ok=${sweep.okPairs} ` +
     `failed=${sweep.failed} staleMarksCleared=${sweep.staleMarksCleared} sweepDryRun=${sweep.dryRun}` +
+    (sweep.adjudicator ? ` adjudicator=${sweep.adjudicator}` : '') +
     (sweep.skipped ? ` sweepSkipped=${sweep.skipped}` : '') +
+    (sweep.decisionError ? ` decision=degraded` : '') +
     (sweep.error ? ` sweep=failed reason=${sweep.error.reason}` : '');
 
   return {
@@ -322,6 +379,8 @@ async function handler(_input: SubsystemInput, deps?: InjectedDependencies): Pro
             okPairs: sweep.okPairs,
             failed: sweep.failed,
             staleMarksCleared: sweep.staleMarksCleared,
+            adjudicator: sweep.adjudicator,
+            decisionError: sweep.decisionError,
             decisions: sweep.decisions,
             actions: sweep.actions,
             dryRun: sweep.dryRun,
@@ -336,6 +395,17 @@ async function handler(_input: SubsystemInput, deps?: InjectedDependencies): Pro
               action: 'alert' as const,
               reason: `semantic_conflict_sweep ${sweep.error.reason}`,
               data: { error: sweep.error.message },
+            },
+          ]
+        : []),
+      // decision 降级观测面（评审 N5）：降级按拍板不算失败（LLM 现行逻辑接管），
+      // 但端点故障/配置错导致的持续 llm_fallback 必须对信号消费者可见（advisory）
+      ...(sweep.decisionError
+        ? [
+            {
+              action: 'alert' as const,
+              reason: 'semantic_sweep_decision_degraded',
+              data: { error: sweep.decisionError, fallback: 'llm' },
             },
           ]
         : []),

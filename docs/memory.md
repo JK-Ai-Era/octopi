@@ -93,7 +93,7 @@ The floor itself is **calibrated per deployment**, not a fixed constant (a cosin
 
 ## 5. Governance (`Steward.govern`)
 
-On a schedule (default daily) it “tidies the shelves” of the memory store and **does not create new propositions**:
+On a schedule (default daily) it “tidies the shelves” of the memory store and **does not create new propositions** (the one exception: the semantic sweep's duplicate merges consolidate existing entries into a canonical one — see below):
 
 1. **Continuous decay** — lower `decayFactor` on per-type idle curves (method goes stale faster; norm is more stable)
 2. **Soft delete** — junk re-check, shadow expiry, long-unused, capacity overflow, near-duplicate merge (`winnerId` auditable)
@@ -101,6 +101,8 @@ On a schedule (default daily) it “tidies the shelves” of the memory store an
 4. **Earning** — entries still retrieved get weak reinforcement; shadow entries retrieved multiple times can promote to active
 
 Soft-delete only, recoverable, dry-runnable. Governance signals do not pollute the main session.
+
+**Semantic sweep (conflict adjudication)**: beyond the deterministic rules, the govern pass periodically sweeps for *semantic* duplicates and contradictions (an embedding funnel pairs candidates; text similarity only screens, never decides). Each pair is adjudicated `duplicate` / `contradiction` / `ok` — by the **decision model** when `models.decision` is configured (up to 10 pair questions per single-forward batch; a larger `adjudicateMaxBatch` splits into several sequential forwards and needs `maxDurationMs` headroom), falling back to the existing **LLM** adjudication when the decision model is absent or fails (`adjudicator: 'auto'` default; `'llm'` forces the LLM path). Verdicts follow a conservative mapping: a `duplicate`/`contradiction` verdict with confidence below `adjudicateMinConfidence` (default 0.8, calibrated on 36 real pairs — executed precision ≈93%, misjudged pairs are only deferred and re-proposed next run) is executed as `ok` (nothing merged or superseded). **Known residual**: occasional high-confidence misjudgments pass any threshold, and the `duplicate` class is the weakest (7/12 in calibration) — the `dryRun` report is the last line of defense; human spot-check before enabling real deletion. **`dryRun` stays `true` by default**: the sweep reports every verdict with its confidence for human spot-check before any real merge/supersede is enabled. Duplicate merges fall back to the template entry's text as the canonical proposition (decision verdicts carry no merged text). Cost: one decision forward per sweep batch (~30s on a local 9B with real dossiers; timeout default 45s). Tuning lives in the subsystem config `metadata.config.semanticSweep` (`adjudicator`, `adjudicateMinConfidence`, `adjudicateTimeoutMs`, `adjudicateMaxBatch`, `candidateBand`).
 
 **Trigger times (backfill)**: immediately on hard session end (close / `/new`); idle drift (default 20min); coverage-gap scan as a backstop. Dedup via a coverage table avoids burning LLM cost twice.
 

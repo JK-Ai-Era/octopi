@@ -42,11 +42,12 @@ session:
 
 lifecycle:
   maxConcurrent: 1
-  # 语义巡检含 LLM 三态裁决（≤ adjudicateMaxBatch 对/轮），30s 不够
-  maxDurationMs: 120000
+  # 语义巡检含 decision/LLM 三态裁决（decision 真实档案 10 问单前向实测 ~30s、
+  # 超时 45s + LLM 兜底 ~60s），240s 兜住最坏路径
+  maxDurationMs: 240000
 
 runtimeInject:
-  requires: ['memoryStore']
+  requires: ['memoryStore', 'decisionClient']
 
 observability:
   eventPrefix: memory.steward.govern
@@ -77,3 +78,8 @@ metadata:
       candidateBand: 0.45
       adjudicateMaxBatch: 10
       adjudicateMaxTokens: 4096
+      # 裁决器（试点 A，2026-12-19）：auto = 注入了 decisionClient 即走 decision 三态
+      # 裁决（失败降级 LLM 现行逻辑）；llm = 强制 LLM
+      adjudicator: 'auto'
+      # decision 保守映射阈值：choice 置信度 < 此值回 ok（宁弱勿杀；初值 0.8 冒烟标定）
+      adjudicateMinConfidence: 0.8

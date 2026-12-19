@@ -524,6 +524,21 @@ export {
   type RecallJudgeVerdict,
   type RecallJudgeOptions,
 } from './memory/recall-judge.js';
+export {
+  createSystemOneConflictAdjudicator,
+  effectiveConflictVerdict,
+  CONFLICT_DECISION_QUESTIONS_PER_FORWARD,
+  CONFLICT_DECISION_DEFAULT_TIMEOUT_MS,
+  CONFLICT_DECISION_DEFAULT_MIN_CONFIDENCE,
+  type ConflictAdjudicator,
+} from './memory/conflict-judge.js';
+export {
+  CONFLICT_VERDICT_DEFS,
+  type ConflictVerdict,
+  type ConflictDecision,
+  type PairSide,
+  type PairDossier,
+} from './memory/semantic-conflict.js';
 
 // ── Memory 领域类型 ──
 export type { MemoryType, MemoryEntry, MemoryQuery, MemoryStats, MemoryStore } from './memory/types.js';

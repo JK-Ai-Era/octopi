@@ -6,6 +6,87 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.157.19 (2026-12-19)
+
+### feat(memory): semantic-sweep conflict adjudication rides the decision model (pilot A)
+
+- **What**: `memory.steward.govern`'s OP-2 semantic sweep now adjudicates each candidate
+  pair `duplicate` / `contradiction` / `ok` via the **decision model** (TypeSafe System One,
+  one single-forward batch, up to 10 pair questions) whenever `models.decision` is
+  configured. The existing **LLM** adjudication is the degrade path: decision missing,
+  `adjudicator: 'llm'` forced, or any decision failure (call error / timeout / protocol
+  violation / coverage violation) falls back to it with `decisionError` recorded
+  (`adjudicator: 'llm_fallback'`) — never a skipped batch. First consumer of the new
+  `decisionClient` subsystem dependency. `dryRun` default remains **`true`** (unchanged).
+- **Protocol adapter** (`harness/memory/conflict-judge.ts`): one `choice` question per pair;
+  criteria come from `CONFLICT_VERDICT_DEFS` — a single source shared with the LLM system
+  prompt, so the two adjudication paths cannot drift on the three-state semantics (the
+  prompt text is byte-identical after the extraction). State = real dossiers. Per-forward
+  chunk = 10 (`CONFLICT_DECISION_QUESTIONS_PER_FORWARD`; default question ceiling 16,
+  hard 32 — the chunk also honors the client's configured `maxQuestions` when smaller). Answers
+  are validated at the consumer entry like RecallJudge's single truth gate: missing answer /
+  non-choice / unknown verdict throws → LLM fallback; a bad verdict never executes a
+  disposal.
+- **Conservative mapping** (`effectiveConflictVerdict`, single source): a
+  `duplicate`/`contradiction` verdict with confidence < `adjudicateMinConfidence` (default
+  0.8) — or non-finite confidence — is executed as `ok` (nothing merged/superseded; the pair
+  is re-proposed next run). **Calibration smoke** (36 real semantic pairs against the local
+  Artemis 9B): overall 83% — contradiction 11/12, ok 12/12, duplicate 7/12 (paraphrase
+  recognition is the weak class: rewrite pairs misjudged as contradiction/ok). Threshold
+  scan: θ=0.8 blocks 5/6 misjudgments at executed precision 14/15 ≈ 93%, the 4 correctly
+  demoted verdicts are merely deferred; θ=0.9 doubles the deferrals, θ≤0.6 lets high-
+  confidence misjudgments through. **Known residual**: occasional high-confidence
+  misjudgments (0.878 observed on a true duplicate) are unblockable by any threshold —
+  `dryRun` human spot-check stays the last line of defense, and real deletion
+  (`dryRun: false`) should not be enabled on duplicate-heavy stores until spot-checks pass.
+- **Declared give-up**: decision verdicts carry no merged proposition (the model does not
+  generate text) — duplicate merges fall back to the template entry's text as the canonical
+  proposition (existing `buildConflictPlan` semantics: no invented text).
+- **Cost model (smoke-measured, fixes the earlier tiny-state benchmark)**: real-dossier
+  state dominates the forward — 10 questions ≈ 29s, 16 ≈ 56s on the local 9B (~3s per
+  question including its dossier; tiny state was 10× optimistic). Production constants
+  derived from this: per-forward chunk 10, `adjudicateTimeoutMs` default 45s calibrated
+  from the smoke, govern `maxDurationMs` 120s → 240s so the
+  worst path (decision timeout + LLM fallback) still fits.
+- **Wiring**: `AgentBuilder.decisionClient()` registers the systemone client as a subsystem
+  dependency (`runtimeInject.requires: ['decisionClient']` — tolerated-missing: absent means
+  the handler keeps the LLM path); `wire-agent-builder` creates it from `models.decision`
+  with provider-key inheritance via `tryCreateSystemOneClientFromModels` (create-time config
+  errors warn-degrade to null). The sweep report/telemetry (`conflictSweep`) gains
+  `adjudicator`, `decisionError`, and per-verdict `confidence`.
+- **Tests**: `tests/memory/conflict-judge.test.ts` (8) — question shape + single-source
+  criteria + injection guard, chunking (20 = 10+10), conservative mapping (low/non-finite
+  confidence), minConfidence override, protocol fail-loud (missing/non-choice/unknown
+  verdict), timeout default + override, mapping unit cases; `tests/memory/govern-sweep-handler.test.ts`
+  +5 — decision-first (LLM never invoked), decision failure → LLM fallback with trace,
+  protocol violation → fallback without executing bad verdicts, low-confidence → zero
+  disposal + reason trace, forced `adjudicator: 'llm'`.
+- **Independent review** (fresh-eyes, del-9c9d8abd — 0 BLOCKER / 0 MAJOR / 7 MINOR + 5 NIT,
+  every claim verified against code and dispositioned): M1 — `effectiveConflictVerdict`
+  guards its own threshold (invalid → default; no fail-open on NaN/negative, single source
+  does not delegate its boundary); M2 — the adapter now enforces the RecallJudge numeric
+  contract (confidence must be a finite number in [0,1] ± 1e-6, else protocol violation →
+  LLM fallback — injected clients are not trusted); M3 — invalid `adjudicateTimeoutMs`
+  (0/negative/NaN) falls back to the 45s default instead of silently killing the decision
+  path; M4 — per-forward consumer-side race guard (+500ms grace) bounds returns even against
+  a timeout-ignoring injected client; M5 — chunk size honors the client's `maxQuestions`
+  (`SystemOneClient.maxQuestions` exposed); M6 — barrels export the full public signature
+  (`PairDossier`/`PairSide`/`ConflictDecision`/`ConflictVerdict`/`CONFLICT_VERDICT_DEFS`)
+  and `conflict-judge.test.ts` now imports via package paths to lock it; M7 — decision-path
+  `dryRun` default zero-write regression anchor added (the coverage-violation branch is
+  unreachable defense-in-depth via the built-in adapter — anchored by
+  `verifyVerdictCoverage` unit tests + a code comment). NITs: chunk/ceiling wording fixed
+  (default 16 / hard 32), unverifiable "was 15s" dropped, docs name the multi-forward case +
+  the unblockable-misjudgment residual + `adjudicateTimeoutMs` (both languages), wire
+  creates one shared systemone client for recall-judge + decisionClient, and decision
+  degradation now emits an advisory `semantic_sweep_decision_degraded` alert signal.
+- Docs: `docs/memory.md` + `docs/memory.zh.md` §5 semantic-sweep paragraph + subsystem
+  config pointer (both languages in one commit; also closes the previously undocumented
+  sweep surface and tightens the "does not create new propositions" claim to name the
+  canonical-merge exception).
+
+Full suite 7582 passed / 9 skipped (711 files); build + lint green.
+
 ## v0.157.18 (2026-12-19)
 
 ### feat(models): harden the three shared model sections — URL-shaped apiKey guard + per-section connection test

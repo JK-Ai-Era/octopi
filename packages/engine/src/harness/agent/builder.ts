@@ -595,6 +595,8 @@ export class AgentBuilder {
   /** 召回门控（decision 三档判决：adopt/demote/drop；注入前把关） */
   private _memoryRecallJudge?: import('../memory/recall-judge.js').RecallJudge;
   private _memoryRecallJudgeTimeoutMs?: number;
+  /** decision 客户端（systemone；注入子系统依赖面 'decisionClient'，消费点可降级） */
+  private _decisionClient?: import('../capabilities/model-clients/systemone.js').SystemOneClient;
   private _backfillCoverage?: import('../memory/backfill-coverage.js').BackfillCoverageStore;
   private _constitutionConfig?: import('../../config.js').ConstitutionConfig | null;
   private _memoryConfig?: import('../../config.js').HarnessConfig['memory'];
@@ -935,6 +937,20 @@ export class AgentBuilder {
   ): this {
     this._memoryRecallJudge = judge ?? undefined;
     this._memoryRecallJudgeTimeoutMs = opts?.timeoutMs;
+    return this;
+  }
+
+  /**
+   * 注入 decision 客户端（TypeSafe System One）到子系统依赖面（'decisionClient'）。
+   * 消费点（memory-steward/govern 语义巡检裁决等）经 runtimeInject.requires 声明取用；
+   * 未注入时消费点维持现有 LLM 路径（可降级）。
+   *
+   * @param client - systemone 决策客户端（null = 不注入）
+   */
+  decisionClient(
+    client: import('../capabilities/model-clients/systemone.js').SystemOneClient | null,
+  ): this {
+    this._decisionClient = client ?? undefined;
     return this;
   }
 
@@ -1810,13 +1826,17 @@ export class AgentBuilder {
         }
       }
 
-      // 依赖注入：modelProvider / memoryStore / wisdomStore / conceptGraphStore / sessionStore / constitution / backfillCoverage
+      // 依赖注入：modelProvider / memoryStore / wisdomStore / conceptGraphStore / sessionStore / constitution / backfillCoverage / decisionClient
       // modelProvider = 主 provider 实例（legacy runtimeInject.requires；新代码用 llmPort）
       if (this._model) {
         subsystemRuntime.registerDependency('modelProvider', this._model);
       }
       if (this._memoryStore) {
         subsystemRuntime.registerDependency('memoryStore', this._memoryStore);
+      }
+      if (this._decisionClient) {
+        // decisionClient = systemone 决策客户端（可选依赖：缺席时消费点走 LLM/启发式现状）
+        subsystemRuntime.registerDependency('decisionClient', this._decisionClient);
       }
       if (this._wisdomStore) {
         subsystemRuntime.registerDependency('wisdomStore', this._wisdomStore);
