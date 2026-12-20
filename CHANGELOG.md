@@ -6,7 +6,25 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.158.1 (2026-12-20)
+## v0.158.2 (2026-12-20)
+
+### fix(webui): dirty-state hint on settings cards; scalar control draft display; apply-level badge wording
+
+- **Status reflects unsaved edits**: section cards no longer keep showing
+  "✓ 已保存（需重启生效）" while the form has unsaved modifications. Dirty state
+  switches the status line to "● 未保存修改（点「保存」后写盘）"; the save receipt
+  only shows when the form matches what is on disk. Saving remains explicit
+  (no live saving).
+- **JSON/list drafts count as edits**: dirty detection compares rendered drafts at
+  text level, so half-typed or invalid JSON immediately flips the status (previously
+  only fully-parsed values counted and mid-edit JSON looked "unchanged"). After a
+  successful save the form remounts clean.
+- **Apply-level badge wording**: the badge next to the card title now states the
+  apply level ("需重启生效" / "新 run 生效" / "保存即生效") instead of reusing the
+  save-receipt wording "✓ 已保存（…）" — a badge describes when changes take effect,
+  never claims a save happened.
+- **Scalar sections**: the control now follows the draft value — previously editing
+  an enum/scalar section snapped the control back to the loaded value until save.
 
 ### feat(webui/engine): settings field labels, descriptions, default hints and control polish
 

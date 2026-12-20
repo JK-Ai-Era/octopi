@@ -131,6 +131,38 @@ export function formatDefaultValue(value: unknown): string {
   return String(value);
 }
 
+/**
+ * 字段基线值 → 显示文本（与各控件的渲染一致；password 恒为空串——密钥永不渲染）。
+ * 脏态的草稿文本比较用它做「基线侧」。
+ */
+export function renderFieldText(f: SchemaFormField, value: unknown): string {
+  if (f.kind === 'password') return '';
+  if (f.kind === 'json') return value === undefined ? '' : JSON.stringify(value, null, 2);
+  if (f.kind === 'stringArray') return listToLines(value);
+  return value === undefined || value === null ? '' : String(value);
+}
+
+/**
+ * 键排序稳定序列化——值比较用：键序不同不算脏；`undefined` 叶子按缺席算
+ * （清空=删除，与提交语义一致）。
+ */
+export function stableSerialize(value: unknown): string {
+  return JSON.stringify(sortDeep(value));
+}
+
+function sortDeep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortDeep);
+  if (value !== null && typeof value === 'object') {
+    const src = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(src).sort()) {
+      if (src[k] !== undefined) out[k] = sortDeep(src[k]);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function listToLines(list: unknown): string {
   return Array.isArray(list) ? list.map((v) => String(v)).join('\n') : '';
 }
@@ -143,9 +175,18 @@ interface SchemaFormProps {
   baseline?: Record<string, unknown>;
   /** JSON 草稿合法性上报：调用方保存前必须拒绝仍有非法草稿的提交（提交侧 fail-loud） */
   onInvalidDraftsChange?: (invalidKeys: string[]) => void;
+  /** 脏态上报：所见（草稿文本 + 值）≠ baseline ——非法 JSON 中间态也算改了没存 */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function SchemaForm({ fields, values, onChange, baseline, onInvalidDraftsChange }: SchemaFormProps): JSX.Element {
+export function SchemaForm({
+  fields,
+  values,
+  onChange,
+  baseline,
+  onInvalidDraftsChange,
+  onDirtyChange,
+}: SchemaFormProps): JSX.Element {
   const t = useT();
   // 多行/JSON 字段的本地草稿（用户原始输入）；缺省 = 从 values 派生显示
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -165,6 +206,19 @@ export function SchemaForm({ fields, values, onChange, baseline, onInvalidDrafts
     onInvalidDraftsChange?.(invalidKeys);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在非法键集合变化时上报
   }, [invalidKeys.join(',')]);
+  // 脏态（大哥 2026-12-20）：所见 ≠ 基线。草稿按**文本**比较——JSON 半截/语法错
+  // 的中间态值没落也要算「改了没存」；无草稿字段按值深比较（undefined 视为缺席）。
+  const dirty = baseline
+    ? fields.some((f) => {
+        const draft = drafts[f.key];
+        if (draft !== undefined) return draft !== renderFieldText(f, baseline[f.key]);
+        return stableSerialize({ v: values[f.key] }) !== stableSerialize({ v: baseline[f.key] });
+      })
+    : false;
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在脏态翻转时上报
+  }, [dirty]);
   return (
     <div className="schema-form">
       {fields.map((f) => {

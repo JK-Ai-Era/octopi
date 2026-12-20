@@ -21,11 +21,21 @@ import { SchemaForm, schemaFormFields, type SchemaFieldCopy, type SchemaFormFiel
 import { useT } from '../i18n/react';
 import { tryT, type MessageKey } from '../i18n/core';
 
-/** 生效级徽标文案键（hot / next-run / restart-required） */
+/** 保存回执文案键（hot / next-run / restart-required）——只在保存动作后显示 */
 const APPLY_LABEL_KEYS: Record<ConfigApplyResultDto['applied'], MessageKey> = {
   hot: 'settingsFace.applyHot',
   'next-run': 'settingsFace.applyNextRun',
   'restart-required': 'settingsFace.applyRestart',
+};
+
+/**
+ * 生效级徽标（卡标题旁）只描述「什么时候生效」，绝不冒充保存回执——
+ * 「✓ 已保存」语义只属于保存动作后的回执（大哥 2026-12-20）。
+ */
+export const APPLY_BADGE_KEYS: Record<ConfigApplyResultDto['applied'], MessageKey> = {
+  hot: 'settingsFace.badgeHot',
+  'next-run': 'settingsFace.badgeNextRun',
+  'restart-required': 'settingsFace.badgeRestart',
 };
 
 export interface SectionCardProps {
@@ -41,6 +51,8 @@ export interface SectionCardProps {
   docUrl?: string;
   /** 保存回执（生效级 + 提示） */
   receipt?: { applied: ConfigApplyResultDto['applied']; note?: string } | null;
+  /** 脏态：有未保存修改——此时回执不显示（状态必须反映「改了没存」） */
+  dirty?: boolean;
   /** 卡内错误 */
   error?: string | null;
   /** 写回告警（未知键等；不静默丢——评审 M3） */
@@ -58,6 +70,7 @@ export function SectionCard({
   danger = false,
   docUrl,
   receipt,
+  dirty = false,
   error,
   warnings,
   footer,
@@ -104,7 +117,10 @@ export function SectionCard({
         </div>
       ) : null}
       {footer ? <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>{footer}</div> : null}
-      {receipt ? (
+      {dirty ? (
+        // 状态随脏态走（大哥 2026-12-20）：改了没存绝不显示「已保存」
+        <div className="small status-warn">● {t('settingsFace.unsavedChanges')}</div>
+      ) : receipt ? (
         <div className="small status-ok">
           {t(APPLY_LABEL_KEYS[receipt.applied])}
           {receipt.note ? ` · ${receipt.note}` : ''}
@@ -168,6 +184,9 @@ export function SchemaSectionCard({ section, title, badge, docUrl }: SchemaSecti
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<{ applied: ConfigApplyResultDto['applied']; note?: string } | null>(null);
+  const [formDirty, setFormDirty] = useState(false);
+  // 保存成功后递增：SchemaForm 整体重挂载，草稿归零（否则保存后旧草稿仍报脏）
+  const [formKey, setFormKey] = useState(0);
 
   const reload = useCallback(async () => {
     try {
@@ -215,6 +234,8 @@ export function SchemaSectionCard({ section, title, badge, docUrl }: SchemaSecti
       // 未知键等告警不静默丢（评审 M3）：显示在卡内
       setWarnings(result.warnings ?? []);
       await reload();
+      // 草稿归零：保存后所见=盘上值，脏态必须回到「已保存」
+      setFormKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -223,10 +244,16 @@ export function SchemaSectionCard({ section, title, badge, docUrl }: SchemaSecti
   };
 
   const fields = sectionFormFields(view?.schema, section);
-  const applyBadge = view ? t(APPLY_LABEL_KEYS[view.spec.apply]) : undefined;
+  const applyBadge = view ? t(APPLY_BADGE_KEYS[view.spec.apply]) : undefined;
   // 标量段（toolIsolation/language 等 enum 或标量值）：直接控件而非对象表单（评审 M1）
   const scalarSchema = view?.schema && view.schema.type !== 'object' ? view.schema : null;
-  const scalarValue = scalarSchema ? view?.value ?? null : null;
+  // 标量段显示值跟草稿走（只读 view.value 会让控件改完即弹回旧值）
+  const scalarValue = scalarSchema ? ('__scalar' in values ? values.__scalar : (view?.value ?? null)) : null;
+  // 脏态：对象段由 SchemaForm 按「所见 ≠ 基线」上报（草稿文本级，含非法 JSON 中间态）；
+  // 标量段按草稿值比较。状态区据此在「未保存修改 / 已保存」间切换
+  const dirty = scalarSchema
+    ? '__scalar' in values && !Object.is(values.__scalar, view?.value ?? null)
+    : formDirty;
 
   return (
     <SectionCard
@@ -236,6 +263,7 @@ export function SchemaSectionCard({ section, title, badge, docUrl }: SchemaSecti
       danger={view?.spec.risk === 'danger'}
       docUrl={docUrl}
       receipt={receipt}
+      dirty={dirty}
       error={error}
       warnings={warnings}
       footer={
@@ -259,10 +287,12 @@ export function SchemaSectionCard({ section, title, badge, docUrl }: SchemaSecti
         />
       ) : view ? (
         <SchemaForm
+          key={formKey}
           fields={fields}
           values={values}
           baseline={baseline}
           onInvalidDraftsChange={setInvalidDrafts}
+          onDirtyChange={setFormDirty}
           onChange={(key, value) => setValues((prev) => ({ ...prev, [key]: value }))}
         />
       ) : null}

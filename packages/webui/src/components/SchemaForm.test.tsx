@@ -282,3 +282,43 @@ describe('SchemaForm 渲染', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 });
+
+describe('onDirtyChange 脏态上报（草稿文本级，含非法 JSON 中间态）', () => {
+  const dirtySchema = { type: 'object', properties: { cfg: { type: 'object' } } };
+
+  it('非法 JSON 中间态即报脏（值未落也算改了没存）；改回规范基线文本归净', () => {
+    const states: boolean[] = [];
+    const { container } = render(
+      <SchemaForm
+        fields={schemaFormFields(dirtySchema, [])}
+        values={{ cfg: { x: 1 } }}
+        baseline={{ cfg: { x: 1 } }}
+        onChange={() => {}}
+        onDirtyChange={(d) => states.push(d)}
+      />,
+    );
+    const textarea = container.querySelector('textarea')!;
+    fireEvent.change(textarea, { target: { value: '{"x": 2' } });
+    expect(states[states.length - 1]).toBe(true);
+    fireEvent.change(textarea, { target: { value: '{"x": 2}' } });
+    expect(states[states.length - 1]).toBe(true);
+    // 基线渲染 = JSON.stringify(v, null, 2)——文本与其一致才算归净
+    fireEvent.change(textarea, { target: { value: JSON.stringify({ x: 1 }, null, 2) } });
+    expect(states[states.length - 1]).toBe(false);
+  });
+
+  it('enum 改值报脏（无草稿字段按值比较；值经父级回流后翻转）', () => {
+    const states: boolean[] = [];
+    const props = {
+      fields: schemaFormFields({ type: 'object', properties: { mode: { type: 'string', enum: ['a', 'b'] } } }, []),
+      baseline: { mode: 'a' },
+      onChange: () => {},
+      onDirtyChange: (d: boolean) => states.push(d),
+    };
+    const { rerender } = render(<SchemaForm {...props} values={{ mode: 'a' }} />);
+    expect(states[states.length - 1]).toBe(false);
+    // 受控语义：父级把新值回流进 values 后脏态翻转（与 SchemaSectionCard 的 onChange 一致）
+    rerender(<SchemaForm {...props} values={{ mode: 'b' }} />);
+    expect(states[states.length - 1]).toBe(true);
+  });
+});
