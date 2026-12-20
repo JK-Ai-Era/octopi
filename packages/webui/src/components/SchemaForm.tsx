@@ -38,6 +38,8 @@ export interface SchemaFormField {
   description?: string;
   enumValues?: unknown[];
   defaultValue?: unknown;
+  /** json 字段空态占位：缺省模板（自身 default 或嵌套叶子默认拼出） */
+  defaultTemplate?: unknown;
 }
 
 interface JsonSchemaLike {
@@ -106,7 +108,8 @@ export function schemaFormFields(
       const items = prop.items as { type?: string } | undefined;
       fields.push({ ...base, kind: items && items.type === 'object' ? 'json' : 'stringArray' });
     } else if (prop.type === 'object') {
-      fields.push({ ...base, kind: 'json' });
+      // 空框占位 = 缺省模板（嵌套叶子默认拼出）——对象字段的缺省形态在页面可见
+      fields.push({ ...base, kind: 'json', defaultTemplate: defaultTemplateOf(prop) });
     } else {
       fields.push({ ...base, kind: 'string' });
     }
@@ -129,6 +132,26 @@ export function linesToList(text: string): string[] {
 export function formatDefaultValue(value: unknown): string {
   if (typeof value === 'object' && value !== null) return JSON.stringify(value);
   return String(value);
+}
+
+/**
+ * 对象字段的缺省模板：自身 default 优先；否则递归拼嵌套叶子的 default（全无 → undefined）。
+ * JSON 编辑框空态占位用——对象字段的缺省形态在页面可见（大哥 2026-12-20「尽量拉出来」）。
+ *
+ * @param prop - JSON Schema 属性节点
+ * @returns 缺省模板，或 undefined（无任何默认值）
+ */
+function defaultTemplateOf(prop: JsonSchemaLike): unknown {
+  if (prop.default !== undefined) return prop.default;
+  if (prop.type === 'object' && prop.properties) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(prop.properties)) {
+      const t = defaultTemplateOf(v);
+      if (t !== undefined) out[k] = t;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -226,7 +249,7 @@ export function SchemaForm({
         const isSet = value !== undefined;
         // 默认值提示（review M2：只提示不填值）；password 永不提示默认值
         const defaultHint =
-          !isSet && f.defaultValue !== undefined && f.kind !== 'password' ? (
+          !isSet && f.defaultValue !== undefined && f.kind !== 'password' && f.kind !== 'json' ? (
             <small className="schema-field-default">
               {t('integrations.instance.form.schemaDefaultHint')}
               {formatDefaultValue(f.defaultValue)}
@@ -292,6 +315,11 @@ export function SchemaForm({
                 <textarea
                   rows={4}
                   value={drafts[f.key] ?? (value === undefined ? '' : JSON.stringify(value, null, 2))}
+                  placeholder={
+                    f.defaultTemplate !== undefined
+                      ? `${t('integrations.instance.form.schemaDefaultHint')}\n${JSON.stringify(f.defaultTemplate, null, 2)}`
+                      : t('integrations.instance.form.schemaJsonPlaceholder')
+                  }
                   onChange={(e) => {
                     const text = e.target.value;
                     setDrafts((prev) => ({ ...prev, [f.key]: text }));

@@ -122,7 +122,8 @@ export const engineConfigSchema = z.object({
         .describe(
           'Runaway guard: max un-closed delegations a parent session may hold at once. ' +
             'Default 8. Not a concurrency gate — hard concurrency stays in SessionGate only.',
-        ),
+        )
+        .meta({ default: 8 }),
     })
     .optional(),
 });

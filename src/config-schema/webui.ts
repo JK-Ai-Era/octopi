@@ -37,14 +37,14 @@ export const WebConfigSchema = z.object({
   /** Web UI 目录（预构建 dist 或含 package.json 的 Vite 项目） */
   dir: z.string().optional(),
   /** 监听 host：local（默认仅本机）| lan（局域网）| 具体 IP/主机名 */
-  host: NetworkHostSchema.optional(),
+  host: NetworkHostSchema.optional().meta({ default: 'localhost' }),
   /** 监听端口（默认 8180；`octopi webui start --port` 优先） */
-  port: z.number().int().min(1).max(65535).optional(),
+  port: z.number().int().min(1).max(65535).optional().meta({ default: 8180 }),
   /**
    * WebUI Git 页签轮询间隔（秒）；0 = 不自动轮询（选中/切换目录与手动刷新仍即时拉取）。
    * 每次轮询 spawn git 子进程，低值（1–2s）在大仓上开销可观。改后需 `octopi webui restart`。
    */
-  gitStatusPollSeconds: z.number().int().min(0).max(GIT_STATUS_POLL_SECONDS_MAX).optional(),
+  gitStatusPollSeconds: z.number().int().min(0).max(GIT_STATUS_POLL_SECONDS_MAX).optional().meta({ default: 5 }),
   /** 显式网关地址（§7b：跨域/反代形态用；缺省 = 同 hostname + 下发端口） */
   gatewayUrl: z.string().url().optional(),
 });

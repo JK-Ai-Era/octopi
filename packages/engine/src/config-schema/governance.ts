@@ -8,9 +8,9 @@ import { ConfigPathSchema, SessionRightsSchema } from './shared.js';
 import { validateDenyPattern } from '../harness/shared/paths/glob.js';
 
 export const SecurityConfigSchema = z.object({
-  enforce: z.enum(['block', 'audit']).optional(),
-  injectionSensitivity: z.enum(['low', 'medium', 'high']).optional(),
-  allowedPaths: z.array(z.string()).optional(),
+  enforce: z.enum(['block', 'audit']).optional().meta({ default: "block" }),
+  injectionSensitivity: z.enum(['low', 'medium', 'high']).optional().meta({ default: "medium" }),
+  allowedPaths: z.array(z.string()).optional().meta({ default: [] }),
   /**
    * Tool/engine egress network guard (http_request, Knowledge default).
    * Default rejects private/loopback/link-local/metadata (SSRF).
@@ -18,7 +18,7 @@ export const SecurityConfigSchema = z.object({
   network: z
     .object({
       /** Explicitly allow private/loopback targets (lab / intranet). */
-      allowPrivateNetwork: z.boolean().optional(),
+      allowPrivateNetwork: z.boolean().optional().meta({ default: false }),
     })
     .optional(),
 });
@@ -30,7 +30,7 @@ export const SecurityConfigSchema = z.object({
  * `requireBindings: true` (or untrusted effect mode) rejects unbound credentials.
  */
 export const CredentialsConfigSchema = z.object({
-  requireBindings: z.boolean().optional(),
+  requireBindings: z.boolean().optional().meta({ default: false }),
 });
 
 /**
@@ -52,7 +52,7 @@ export const SessionConfigSchema = z.object({
  */
 export const TenancyConfigSchema = z.object({
   /** `fallback`（默认，存量首 agent 兜底）| `reject`（拒收，日志明示不静默） */
-  unboundChannelPolicy: z.enum(['fallback', 'reject']).optional(),
+  unboundChannelPolicy: z.enum(['fallback', 'reject']).optional().meta({ default: "fallback" }),
 });
 
 /**
@@ -71,14 +71,14 @@ export const TenancyConfigSchema = z.object({
  * 评估/本机全能力请在配置里显式 `"mode": "host"`（example 即如此；init 缺省 project）。
  */
 export const EffectPolicyConfigSchema = z.object({
-  mode: z.enum(['workspace', 'project', 'host', 'untrusted']).optional(),
+  mode: z.enum(['workspace', 'project', 'host', 'untrusted']).optional().meta({ default: "workspace" }),
   /**
    * untrusted 无 L4 process jail 时：refuse（缺省）拒绝运行；
    * degrade 降 effectiveMode + toolSurface=reduced + securityDegraded。
    */
-  untrustedAdmission: z.enum(['refuse', 'degrade']).optional(),
+  untrustedAdmission: z.enum(['refuse', 'degrade']).optional().meta({ default: "refuse" }),
   /** 额外事务 root（绝对路径或 ~ 形态）；并入 allowRoots */
-  transactionRoots: z.array(ConfigPathSchema).optional(),
+  transactionRoots: z.array(ConfigPathSchema).optional().meta({ default: [] }),
   pathContainment: z.enum(['strict', 'soft', 'none']).optional(),
   /**
    * 拒绝最终组件为符号链接的文件读写（读写都拒，非跟随）。
@@ -95,6 +95,7 @@ export const EffectPolicyConfigSchema = z.object({
   pathDenylist: z
     .array(z.string())
     .optional()
+    .meta({ default: [] })
     .superRefine((patterns, ctx) => {
       patterns?.forEach((pattern, index) => {
         try {
@@ -109,11 +110,11 @@ export const EffectPolicyConfigSchema = z.object({
       });
     }),
   shellEscape: z.enum(['deny', 'confirm', 'allow']).optional(),
-  processLimits: z.boolean().optional(),
-  commit: z.enum(['auto', 'manual']).optional(),
+  processLimits: z.boolean().optional().meta({ default: true }),
+  commit: z.enum(['auto', 'manual']).optional().meta({ default: "auto" }),
   /** commit=manual 时，会话关闭/删除：commit=保留效应，discard=逆放 */
   onClose: z.enum(['commit', 'discard']).optional(),
-  effects: z.enum(['engine', 'host-gate']).optional(),
+  effects: z.enum(['engine', 'host-gate']).optional().meta({ default: "engine" }),
   toolIsolation: z.enum(['none', 'session-subdir', 'session-lock']).optional(),
   /** undo 配额；缺省不限 */
   undoLimit: z
@@ -125,7 +126,7 @@ export const EffectPolicyConfigSchema = z.object({
     })
     .optional(),
   /** shell 记账深度 */
-  shellJournal: z.enum(['snapshot', 'off']).optional(),
+  shellJournal: z.enum(['snapshot', 'off']).optional().meta({ default: "snapshot" }),
   shellJournalLimit: z
     .object({
       /** 0 = 不限 */
@@ -140,16 +141,16 @@ export const EffectPolicyConfigSchema = z.object({
    * 进程牢笼意图（ops P0）：auto（缺省，按模式派生，缺笼如实降级 + 告警）|
    * require（拿不到即拒）| none（显式无笼，需 privilegedAck）。
    */
-  jail: z.enum(['auto', 'require', 'none']).optional(),
+  jail: z.enum(['auto', 'require', 'none']).optional().meta({ default: "auto" }),
   /** jail 意图落空时：refuse 拒绝执行 | degrade（缺省）记 securityDegraded + 告警 */
-  onJailUnavailable: z.enum(['refuse', 'degrade']).optional(),
+  onJailUnavailable: z.enum(['refuse', 'degrade']).optional().meta({ default: "degrade" }),
   /** `jail: "none"` 时必填的显式表态（授权 ≠ 降级；§8.1） */
   privilegedAck: z.string().min(1).optional(),
   /** 提权策略（ops P3/P4）：`allowlist` 按 cmd+args 全等放行；`full` 全量档（§4.1 严格前提） */
   escalation: z
     .object({
-      policy: z.enum(['none', 'allowlist', 'full']).optional(),
-      via: z.enum(['sudo', 'direct']).optional(),
+      policy: z.enum(['none', 'allowlist', 'full']).optional().meta({ default: 'none' }),
+      via: z.enum(['sudo', 'direct']).optional().meta({ default: 'sudo' }),
       allow: z
         .array(
           // strict：未知子键拒绝启动（`confrim` 拼错 = 确认闸静默消失，§6.1 教训）
@@ -163,7 +164,8 @@ export const EffectPolicyConfigSchema = z.object({
             })
             .strict(),
         )
-        .optional(),
+        .optional()
+        .meta({ default: [] }),
     })
     .strict()
     .optional(),
@@ -174,13 +176,13 @@ export const EffectPolicyConfigSchema = z.object({
    */
   dangerousCommands: z
     .object({
-      policy: z.enum(['confirm', 'deny', 'off']).optional(),
-      timeoutMs: z.number().int().positive().optional(),
+      policy: z.enum(['confirm', 'deny', 'off']).optional().meta({ default: 'confirm' }),
+      timeoutMs: z.number().int().positive().optional().meta({ default: 120000 }),
     })
     .strict()
     .optional(),
   /** ops 审计账本开关（安全字段：重启生效 + 宿主署名）；缺省 `on` */
-  opsAudit: z.enum(['on', 'off']).optional(),
+  opsAudit: z.enum(['on', 'off']).optional().meta({ default: "on" }),
   /** ops 审计账本路径（缺省 `<OCTOPI_HOME>/audit/ops.<agentId>.jsonl`） */
   opsAuditPath: z.string().min(1).optional(),
   /**
@@ -308,8 +310,8 @@ export const ToolIsolationConfigSchema = z.enum(['none', 'session-subdir', 'sess
  * - `maxReleasesPerSession`：每会话 release 次数上限；缺省 / `0` = **不限**
  */
 export const FileSendConfigSchema = z.object({
-  maxBytes: z.number().int().positive().optional(),
-  maxReleasesPerSession: z.number().int().nonnegative().optional(),
+  maxBytes: z.number().int().positive().optional().meta({ default: 2147483648 }),
+  maxReleasesPerSession: z.number().int().nonnegative().optional().meta({ default: 0 }),
 });
 
 const ToolRightsShape = z.object({
@@ -354,12 +356,12 @@ export const SessionAclConfigSchema = z.object({
     .optional(),
   switchDefaults: z
     .object({
-      preferredOnly: z.boolean().optional(),
-      consultGrantRole: z.string().min(1).optional(),
-      requireExplicitHandoff: z.boolean().optional(),
+      preferredOnly: z.boolean().optional().meta({ default: true }),
+      consultGrantRole: z.string().min(1).optional().meta({ default: 'specialist' }),
+      requireExplicitHandoff: z.boolean().optional().meta({ default: true }),
     })
     .optional(),
-  allowAgentInitiatedHandoff: z.boolean().optional(),
+  allowAgentInitiatedHandoff: z.boolean().optional().meta({ default: false }),
 });
 
 export { SessionRightsSchema };

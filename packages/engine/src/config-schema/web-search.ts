@@ -22,9 +22,9 @@ const WebSearchProviderSlotSchema = z.object({
 
 export const WebSearchConfigSchema = z.object({
   provider: z.string().min(1).optional(),
-  fallbacks: z.array(z.string().min(1)).optional(),
+  fallbacks: z.array(z.string().min(1)).optional().meta({ default: [] }),
   defaultLimit: z.number().int().min(1).max(20).optional().meta({ default: 5 }),
-  timeoutMs: z.number().positive().optional(),
+  timeoutMs: z.number().positive().optional().meta({ default: 15_000 }),
   providers: z.record(z.string().min(1), WebSearchProviderSlotSchema).optional(),
 }).refine(
   (data) => {

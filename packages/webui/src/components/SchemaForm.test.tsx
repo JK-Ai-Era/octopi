@@ -58,7 +58,7 @@ describe('humanizeFieldKey / 文案解析链', () => {
     expect(container.textContent).toContain('SMTP 服务器');
   });
 
-  it('enum/json 未设且有 schema default → 显示默认值提示（不填值）；对象默认渲染 JSON 而非 [object Object]', () => {
+  it('enum 未设显示默认小字提示；json 对象默认走占位模板（绝不 [object Object]）', () => {
     const { container } = render(
       <SchemaForm
         fields={schemaFormFields(
@@ -78,8 +78,9 @@ describe('humanizeFieldKey / 文案解析链', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('integrations.instance.form.schemaDefaultHint');
     expect(text).toContain('a');
-    // 对象默认值走紧凑 JSON 提示（String(obj) 会渲染 [object Object] 误导用户）
-    expect(text).toContain('{"allowPublic":false}');
+    // 对象默认值 → JSON 编辑框占位模板（String(obj) 会渲染 [object Object] 误导用户）
+    const ta = container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(ta.placeholder).toContain('"allowPublic": false');
     expect(text).not.toContain('[object Object]');
     // 提示≠填值：select 仍停在「未设」项
     const select = container.querySelector('select') as HTMLSelectElement;
@@ -320,5 +321,37 @@ describe('onDirtyChange 脏态上报（草稿文本级，含非法 JSON 中间�
     // 受控语义：父级把新值回流进 values 后脏态翻转（与 SchemaSectionCard 的 onChange 一致）
     rerender(<SchemaForm {...props} values={{ mode: 'b' }} />);
     expect(states[states.length - 1]).toBe(true);
+  });
+});
+
+describe('json 缺省模板占位', () => {
+  it('空框占位 = 嵌套叶子默认拼出的模板；无默认叶子不进模板', () => {
+    const { container } = render(
+      <SchemaForm
+        fields={schemaFormFields(
+          {
+            type: 'object',
+            properties: {
+              svc: {
+                type: 'object',
+                properties: {
+                  manageLocal: { type: 'boolean', default: true },
+                  port: { type: 'integer', default: 18280 },
+                  baseUrl: { type: 'string' },
+                },
+              },
+            },
+          },
+          [],
+        )}
+        values={{}}
+        onChange={() => {}}
+      />,
+    );
+    const ta = container.querySelector('textarea')!;
+    expect(ta.placeholder).toContain('schemaDefaultHint');
+    expect(ta.placeholder).toContain('"port": 18280');
+    expect(ta.placeholder).toContain('"manageLocal": true');
+    expect(ta.placeholder).not.toContain('baseUrl');
   });
 });

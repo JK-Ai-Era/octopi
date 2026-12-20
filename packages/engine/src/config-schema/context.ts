@@ -7,37 +7,37 @@ import { z } from 'zod';
 
 /** 历史工具结果批量冻结老化（F1-B2）：视图级降级、批量冻结、write-once */
 export const HistoryAgingConfigSchema = z.object({
-  enabled: z.boolean().optional(),
+  enabled: z.boolean().optional().meta({ default: true }),
   /** 跨轮原文保留条数（默认 20） */
-  rawWindow: z.number().int().nonnegative().optional(),
+  rawWindow: z.number().int().nonnegative().optional().meta({ default: 20 }),
   /**
    * 批量冻结步长（默认 60；最小 1）。⚠️ 1 = 逐候选即降级（等同渐进老化、
    * 每轮烧前缀缓存，仅调试用）；生产取值应 ≥ 每轮工具结果数——老化定位为
    * 污染控制后，优化目标是减少冻结事件次数，而不是尽早缩小视图。
    */
-  freezeBatch: z.number().int().min(1).optional(),
+  freezeBatch: z.number().int().min(1).optional().meta({ default: 60 }),
   /** 指针目标字符数（默认 400） */
-  maxPointerChars: z.number().int().positive().optional(),
+  maxPointerChars: z.number().int().positive().optional().meta({ default: 400 }),
   /**
    * 是否随结果老化同步降级该次调用的参数（默认 true）
    *
    * 参数是上下文中唯一无界增长的成分；只作用于「结果已被老化」的调用。
    */
-  ageToolArgs: z.boolean().optional(),
+  ageToolArgs: z.boolean().optional().meta({ default: true }),
   /** 参数摘要目标字符数（默认 320；过小会退化为整体轮廓、丢掉键名） */
-  maxAgedArgChars: z.number().int().positive().optional(),
+  maxAgedArgChars: z.number().int().positive().optional().meta({ default: 320 }),
 });
 
 export const ContextEngineConfigSchema = z.object({
-  type: z.enum(['default', 'custom']).optional(),
+  type: z.enum(['default', 'custom']).optional().meta({ default: "default" }),
   protectFirstN: z.number().min(0).optional().meta({ default: 5 }),
   protectLastN: z.number().min(0).optional().meta({ default: 20 }),
   /** 摘要软目标预算（P1c 缺省 clamp(2%, 2k, 8k)） */
   summaryBudget: z
     .object({
-      ratioPct: z.number().positive().optional(),
-      minTokens: z.number().positive().optional(),
-      maxTokens: z.number().positive().optional(),
+      ratioPct: z.number().positive().optional().meta({ default: 2 }),
+      minTokens: z.number().positive().optional().meta({ default: 2000 }),
+      maxTokens: z.number().positive().optional().meta({ default: 8000 }),
     })
     .optional(),
   /** 0 = 禁新的路径 A 压缩（不只禁 LLM；不丢粘滞视图）；见 ContextEngineConfig JSDoc */
@@ -47,11 +47,11 @@ export const ContextEngineConfigSchema = z.object({
   summarizeTimeoutMs: z.number().min(0).optional().meta({ default: 300_000 }),
   historyAging: HistoryAgingConfigSchema.optional(),
   /** 工作目标 token（与窗口解耦，F1-B3）；0 = 只挂窗口比例线（proactiveCompactRatio） */
-  targetTokens: z.number().int().nonnegative().optional(),
+  targetTokens: z.number().int().nonnegative().optional().meta({ default: 200000 }),
   /** 目标线倍数（默认 3；目标线 = targetTokens × 倍数，须 > B2 老化稳态） */
-  compactFallbackRatio: z.number().positive().optional(),
+  compactFallbackRatio: z.number().positive().optional().meta({ default: 3 }),
   /** turn 内主动压缩的保护尾条数（默认 50，最小 1；活跃窗口——进行中工作记录不进压缩选段。0 不是「关闭」语义） */
-  midTurnProtectLastN: z.number().int().min(1).optional(),
+  midTurnProtectLastN: z.number().int().min(1).optional().meta({ default: 50 }),
   outputRatio: z.number().min(0).max(1).optional().meta({ default: 0.2 }),
   minOutputReserve: z.number().positive().optional().meta({ default: 2000 }),
   maxOutputReserve: z.number().positive().optional().meta({ default: 8000 }),
@@ -105,31 +105,31 @@ const ToolSummaryBindingConfigSchema = z.object({
 });
 
 export const SummaryConfigSchema = z.object({
-  modelLevel: z.string().optional(),
+  modelLevel: z.string().optional().meta({ default: "mini" }),
   model: z.string().optional(),
-  defaultInputBudgetTokens: z.number().int().positive().optional(),
-  safetyMarginTokens: z.number().int().nonnegative().optional(),
+  defaultInputBudgetTokens: z.number().int().positive().optional().meta({ default: 24000 }),
+  safetyMarginTokens: z.number().int().nonnegative().optional().meta({ default: 2000 }),
   oversizedStrategy: z.enum(['map_reduce', 'window', 'truncate_fallback', 'fail']).optional(),
   gate: z
     .object({
-      minTokens: z.number().int().nonnegative().optional(),
-      minBytes: z.number().int().nonnegative().optional(),
-      respectPolicyBudget: z.boolean().optional(),
+      minTokens: z.number().int().nonnegative().optional().meta({ default: 6000 }),
+      minBytes: z.number().int().nonnegative().optional().meta({ default: 24000 }),
+      respectPolicyBudget: z.boolean().optional().meta({ default: true }),
     })
     .optional(),
   /** 按 policy id 整策略替换（不深合并） */
   policies: z.record(z.string(), z.any()).optional(),
   tools: z
     .object({
-      maxReturnChars: z.number().int().positive().optional(),
+      maxReturnChars: z.number().int().positive().optional().meta({ default: 8000 }),
     })
     .catchall(ToolSummaryBindingConfigSchema.optional())
     .optional(),
   cache: z
     .object({
-      enabled: z.boolean().optional(),
-      ttlMs: z.number().int().positive().optional(),
-      maxEntries: z.number().int().positive().optional(),
+      enabled: z.boolean().optional().meta({ default: false }),
+      ttlMs: z.number().int().positive().optional().meta({ default: 600000 }),
+      maxEntries: z.number().int().positive().optional().meta({ default: 256 }),
     })
     .optional(),
 });
@@ -140,34 +140,34 @@ export const SummaryConfigSchema = z.object({
  */
 export const ImageViewConfigSchema = z.object({
   /** 降采样目标长边（px；缺省 1024） */
-  maxEdge: z.number().int().positive().optional(),
+  maxEdge: z.number().int().positive().optional().meta({ default: 1024 }),
   /** 编码后字节上限（超限 fail-loud 拒绝；缺省 512KB） */
-  maxBytes: z.number().int().positive().optional(),
+  maxBytes: z.number().int().positive().optional().meta({ default: 524288 }),
   /** 输入像素上限（解码前拒绝，防解压炸弹；缺省 40MP） */
-  maxPixels: z.number().int().positive().optional(),
+  maxPixels: z.number().int().positive().optional().meta({ default: 40_000_000 }),
   /** JPEG/WebP 有损编码质量（缺省 82） */
-  quality: z.number().int().min(1).max(100).optional(),
+  quality: z.number().int().min(1).max(100).optional().meta({ default: 82 }),
 });
 
 /** 公用能力：documents（DocumentPort 读抽取） */
 export const DocumentsConfigSchema = z.object({
   extract: z
     .object({
-      enabled: z.boolean().optional(),
-      backend: z.enum(['auto', 't0-only']).optional(),
-      timeoutMs: z.number().int().positive().optional(),
-      maxFileBytes: z.number().int().positive().optional(),
+      enabled: z.boolean().optional().meta({ default: true }),
+      backend: z.enum(['auto', 't0-only']).optional().meta({ default: 'auto' }),
+      timeoutMs: z.number().int().positive().optional().meta({ default: 30000 }),
+      maxFileBytes: z.number().int().positive().optional().meta({ default: 52428800 }),
       allowedRoots: z.array(z.string()).optional(),
     })
     .optional(),
   legacy: z
     .object({
-      converter: z.enum(['none', 'soffice', 'remote']).optional(),
-      sofficePath: z.string().nullable().optional(),
+      converter: z.enum(['none', 'soffice', 'remote']).optional().meta({ default: 'none' }),
+      sofficePath: z.string().nullable().optional().meta({ default: 'soffice' }),
       cacheDir: z.string().nullable().optional(),
-      cacheMaxBytes: z.number().int().positive().optional(),
-      timeoutMs: z.number().int().positive().optional(),
-      maxInputBytes: z.number().int().positive().optional(),
+      cacheMaxBytes: z.number().int().positive().optional().meta({ default: 268435456 }),
+      timeoutMs: z.number().int().positive().optional().meta({ default: 60000 }),
+      maxInputBytes: z.number().int().positive().optional().meta({ default: 52428800 }),
     })
     .optional(),
 });

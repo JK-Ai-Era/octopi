@@ -6,7 +6,27 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.158.2 (2026-12-20)
+## v0.158.3 (2026-12-20)
+
+### feat(engine/webui): full default-value sweep — 225 schema defaults traced to consumption sites
+
+- **Complete default inventory** ("把代码中有缺省默认的都拉出来"): every registered
+  config field was swept against its runtime consumption fallback (`?? literal`,
+  `DEFAULT_*` constants, destructuring/guard-style defaults). 225 verified defaults
+  are now `.meta({ default })` on the Zod schemas — 60 top-level fields + 165 nested
+  leaves — each traced to a file:line evidence entry (catalog kept in the workspace
+  as `scratch/default-sweep/findings.md` + `annotated.json`).
+- **Machine-reconciled**: generated `octopi.schema.json` defaults were compared
+  entry-by-entry against the annotation catalog (165/165 nested match + top-level
+  spot checks). The metadata also enriches editor autocomplete.
+- **Nothing fabricated**: mode-derived effectPolicy fields, opt-in objects, "no
+  default" fields (runGuard.hardLimit/hardWallClockMs, budgetPolicy units/pricing,
+  …) and dynamic paths (`<OCTOPI_HOME>/…`) carry no made-up values; quirks documented
+  in field descriptions instead (e.g. fallbackDegradeTtlMs defaults to the fallback
+  attempt TTFT; webSearch.fallbacks auto-appends a duckduckgo fallback).
+- **JSON editor default template**: object fields now render a placeholder built from
+  nested leaf defaults ("默认：" + pretty JSON), making whole-object/leaf defaults
+  visible on the settings page — the largest previously-dark surface.
 
 ### fix(webui): dirty-state hint on settings cards; scalar control draft display; apply-level badge wording
 

@@ -57,6 +57,7 @@
             "type": "object",
             "properties": {
               "mode": {
+                "default": "workspace",
                 "type": "string",
                 "enum": [
                   "workspace",
@@ -66,6 +67,7 @@
                 ]
               },
               "untrustedAdmission": {
+                "default": "refuse",
                 "type": "string",
                 "enum": [
                   "refuse",
@@ -73,6 +75,7 @@
                 ]
               },
               "transactionRoots": {
+                "default": [],
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -92,6 +95,7 @@
                 "type": "boolean"
               },
               "pathDenylist": {
+                "default": [],
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -106,9 +110,11 @@
                 ]
               },
               "processLimits": {
+                "default": true,
                 "type": "boolean"
               },
               "commit": {
+                "default": "auto",
                 "type": "string",
                 "enum": [
                   "auto",
@@ -123,6 +129,7 @@
                 ]
               },
               "effects": {
+                "default": "engine",
                 "type": "string",
                 "enum": [
                   "engine",
@@ -153,6 +160,7 @@
                 }
               },
               "shellJournal": {
+                "default": "snapshot",
                 "type": "string",
                 "enum": [
                   "snapshot",
@@ -180,6 +188,7 @@
                 }
               },
               "jail": {
+                "default": "auto",
                 "type": "string",
                 "enum": [
                   "auto",
@@ -188,6 +197,7 @@
                 ]
               },
               "onJailUnavailable": {
+                "default": "degrade",
                 "type": "string",
                 "enum": [
                   "refuse",
@@ -202,6 +212,7 @@
                 "type": "object",
                 "properties": {
                   "policy": {
+                    "default": "none",
                     "type": "string",
                     "enum": [
                       "none",
@@ -210,6 +221,7 @@
                     ]
                   },
                   "via": {
+                    "default": "sudo",
                     "type": "string",
                     "enum": [
                       "sudo",
@@ -217,6 +229,7 @@
                     ]
                   },
                   "allow": {
+                    "default": [],
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -256,6 +269,7 @@
                 "type": "object",
                 "properties": {
                   "policy": {
+                    "default": "confirm",
                     "type": "string",
                     "enum": [
                       "confirm",
@@ -264,6 +278,7 @@
                     ]
                   },
                   "timeoutMs": {
+                    "default": 120000,
                     "type": "integer",
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991
@@ -272,6 +287,7 @@
                 "additionalProperties": false
               },
               "opsAudit": {
+                "default": "on",
                 "type": "string",
                 "enum": [
                   "on",
@@ -1140,6 +1156,7 @@
       "type": "object",
       "properties": {
         "maxWallClockMs": {
+          "default": 21600000,
           "type": "number",
           "exclusiveMinimum": 0
         },
@@ -1152,6 +1169,7 @@
           "exclusiveMinimum": 0
         },
         "onPolicyHit": {
+          "default": "wrap_up_then_stop",
           "type": "string",
           "enum": [
             "stop",
@@ -1159,10 +1177,12 @@
           ]
         },
         "wrapUpSteps": {
+          "default": 3,
           "type": "number",
           "exclusiveMinimum": 0
         },
         "contextWrapUpRatio": {
+          "default": 0.85,
           "type": "number",
           "minimum": 0,
           "maximum": 1
@@ -1244,24 +1264,30 @@
       "type": "object",
       "properties": {
         "enabled": {
+          "default": true,
           "type": "boolean"
         },
         "checkpointInterval": {
+          "default": 15,
           "type": "number",
           "exclusiveMinimum": 0
         },
         "minCheckpointInterval": {
+          "default": 5,
           "type": "number",
           "exclusiveMinimum": 0
         },
         "maxCheckpointInterval": {
+          "default": 50,
           "type": "number",
           "exclusiveMinimum": 0
         },
         "enableLLMReview": {
+          "default": true,
           "type": "boolean"
         },
         "llmReviewInterval": {
+          "default": 3,
           "type": "number",
           "exclusiveMinimum": 0
         },
@@ -1282,11 +1308,13 @@
       "type": "object",
       "properties": {
         "replicasPerVersion": {
+          "default": 1,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 64
         },
         "leaseTtlMs": {
+          "default": 43200000,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1307,6 +1335,7 @@
           "exclusiveMinimum": 0
         },
         "fallbackAttemptTtftMs": {
+          "default": 90000,
           "type": "number",
           "exclusiveMinimum": 0
         },
@@ -1315,6 +1344,7 @@
           "exclusiveMinimum": 0
         },
         "fallbackChatAttemptMs": {
+          "default": 240000,
           "type": "number",
           "exclusiveMinimum": 0
         }
@@ -1324,6 +1354,7 @@
       "type": "object",
       "properties": {
         "coalesceWindowMs": {
+          "default": 400,
           "type": "number",
           "minimum": 0
         },
@@ -1332,6 +1363,7 @@
           "exclusiveMinimum": 0
         },
         "coalesceBufferLimit": {
+          "default": 256,
           "type": "number",
           "exclusiveMinimum": 0
         },
@@ -1342,6 +1374,10 @@
               "type": "string"
             },
             "eventType": {
+              "default": [
+                "subsystem.signal.escalate",
+                "subsystem.escalate"
+              ],
               "anyOf": [
                 {
                   "type": "string"
@@ -1422,6 +1458,7 @@
       "type": "object",
       "properties": {
         "type": {
+          "default": "default",
           "type": "string",
           "enum": [
             "default",
@@ -1442,14 +1479,17 @@
           "type": "object",
           "properties": {
             "ratioPct": {
+              "default": 2,
               "type": "number",
               "exclusiveMinimum": 0
             },
             "minTokens": {
+              "default": 2000,
               "type": "number",
               "exclusiveMinimum": 0
             },
             "maxTokens": {
+              "default": 8000,
               "type": "number",
               "exclusiveMinimum": 0
             }
@@ -1475,27 +1515,33 @@
           "type": "object",
           "properties": {
             "enabled": {
+              "default": true,
               "type": "boolean"
             },
             "rawWindow": {
+              "default": 20,
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
             },
             "freezeBatch": {
+              "default": 60,
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991
             },
             "maxPointerChars": {
+              "default": 400,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "ageToolArgs": {
+              "default": true,
               "type": "boolean"
             },
             "maxAgedArgChars": {
+              "default": 320,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -1503,15 +1549,18 @@
           }
         },
         "targetTokens": {
+          "default": 200000,
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "compactFallbackRatio": {
+          "default": 3,
           "type": "number",
           "exclusiveMinimum": 0
         },
         "midTurnProtectLastN": {
+          "default": 50,
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
@@ -1538,17 +1587,20 @@
       "type": "object",
       "properties": {
         "modelLevel": {
+          "default": "mini",
           "type": "string"
         },
         "model": {
           "type": "string"
         },
         "defaultInputBudgetTokens": {
+          "default": 24000,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "safetyMarginTokens": {
+          "default": 2000,
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
@@ -1566,16 +1618,19 @@
           "type": "object",
           "properties": {
             "minTokens": {
+              "default": 6000,
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
             },
             "minBytes": {
+              "default": 24000,
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
             },
             "respectPolicyBudget": {
+              "default": true,
               "type": "boolean"
             }
           }
@@ -1591,6 +1646,7 @@
           "type": "object",
           "properties": {
             "maxReturnChars": {
+              "default": 8000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -1677,14 +1733,17 @@
           "type": "object",
           "properties": {
             "enabled": {
+              "default": false,
               "type": "boolean"
             },
             "ttlMs": {
+              "default": 600000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "maxEntries": {
+              "default": 256,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -1700,9 +1759,11 @@
           "type": "object",
           "properties": {
             "enabled": {
+              "default": true,
               "type": "boolean"
             },
             "backend": {
+              "default": "auto",
               "type": "string",
               "enum": [
                 "auto",
@@ -1710,11 +1771,13 @@
               ]
             },
             "timeoutMs": {
+              "default": 30000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "maxFileBytes": {
+              "default": 52428800,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -1731,6 +1794,7 @@
           "type": "object",
           "properties": {
             "converter": {
+              "default": "none",
               "type": "string",
               "enum": [
                 "none",
@@ -1739,6 +1803,7 @@
               ]
             },
             "sofficePath": {
+              "default": "soffice",
               "anyOf": [
                 {
                   "type": "string"
@@ -1759,16 +1824,19 @@
               ]
             },
             "cacheMaxBytes": {
+              "default": 268435456,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "timeoutMs": {
+              "default": 60000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "maxInputBytes": {
+              "default": 52428800,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -1781,21 +1849,25 @@
       "type": "object",
       "properties": {
         "maxEdge": {
+          "default": 1024,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "maxBytes": {
+          "default": 524288,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "maxPixels": {
+          "default": 40000000,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "quality": {
+          "default": 82,
           "type": "integer",
           "minimum": 1,
           "maximum": 100
@@ -1827,19 +1899,23 @@
               "type": "string"
             },
             "manageLocal": {
+              "default": true,
               "type": "boolean"
             },
             "port": {
+              "default": 18280,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 65535
             },
             "timeoutMs": {
+              "default": 30000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "connectTimeoutMs": {
+              "default": 30000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -1847,9 +1923,11 @@
           }
         },
         "required": {
+          "default": false,
           "type": "boolean"
         },
         "recall": {
+          "default": "hybrid",
           "type": "string",
           "enum": [
             "off",
@@ -1859,6 +1937,7 @@
           ]
         },
         "ragJudge": {
+          "default": "auto",
           "type": "string",
           "enum": [
             "auto",
@@ -1869,16 +1948,19 @@
           "type": "object",
           "properties": {
             "minScore": {
+              "default": 0.72,
               "type": "number",
               "minimum": 0,
               "maximum": 1
             },
             "maxChunks": {
+              "default": 4,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 20
             },
             "budgetTokens": {
+              "default": 1200,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -1889,11 +1971,13 @@
               "maximum": 1
             },
             "maxBudgetTokens": {
+              "default": 2400,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "minCoverage": {
+              "default": 0.5,
               "type": "number",
               "minimum": 0,
               "maximum": 1
@@ -1904,6 +1988,7 @@
           "type": "object",
           "properties": {
             "minScore": {
+              "default": 0.5,
               "type": "number",
               "minimum": 0,
               "maximum": 1
@@ -1911,6 +1996,7 @@
           }
         },
         "keywordWeight": {
+          "default": 0.45,
           "type": "number",
           "minimum": 0,
           "maximum": 1
@@ -1919,11 +2005,13 @@
           "type": "object",
           "properties": {
             "maxEntries": {
+              "default": 10,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 100
             },
             "showProgress": {
+              "default": "bucket",
               "type": "string",
               "enum": [
                 "off",
@@ -1932,9 +2020,11 @@
               ]
             },
             "autoDescribe": {
+              "default": true,
               "type": "boolean"
             },
             "groupByScope": {
+              "default": false,
               "type": "boolean"
             }
           }
@@ -1943,11 +2033,13 @@
           "type": "object",
           "properties": {
             "includePriorUserTurns": {
+              "default": 1,
               "type": "integer",
               "minimum": 0,
               "maximum": 5
             },
             "skipIfUserTokensBelow": {
+              "default": 8,
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
@@ -1958,24 +2050,29 @@
           "type": "object",
           "properties": {
             "enabled": {
+              "default": true,
               "type": "boolean"
             },
             "embedBatch": {
+              "default": 32,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "embedMinIntervalMs": {
+              "default": 0,
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
             },
             "embedConcurrency": {
+              "default": 4,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "embedSecretPolicy": {
+              "default": "redact",
               "type": "string",
               "enum": [
                 "allow",
@@ -1989,12 +2086,14 @@
           "type": "object",
           "properties": {
             "hybridKeyword": {
+              "default": true,
               "type": "boolean"
             },
             "queue": {
               "type": "object",
               "properties": {
                 "maxDepth": {
+                  "default": 10000,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
@@ -2005,6 +2104,7 @@
               "type": "object",
               "properties": {
                 "oversize": {
+                  "default": "partial",
                   "type": "string",
                   "enum": [
                     "partial",
@@ -2012,11 +2112,13 @@
                   ]
                 },
                 "maxFileBytes": {
+                  "default": 50000000,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
                 },
                 "hardMaxFileBytes": {
+                  "default": 268435456,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
@@ -2025,21 +2127,25 @@
                   "type": "object",
                   "properties": {
                     "text": {
+                      "default": 20000000,
                       "type": "integer",
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
                     },
                     "pdf": {
+                      "default": 50000000,
                       "type": "integer",
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
                     },
                     "officeDoc": {
+                      "default": 200000000,
                       "type": "integer",
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
                     },
                     "sheet": {
+                      "default": 50000000,
                       "type": "integer",
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
@@ -2050,21 +2156,25 @@
                   "type": "object",
                   "properties": {
                     "maxSheets": {
+                      "default": 20,
                       "type": "integer",
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
                     },
                     "maxRowsPerSheet": {
+                      "default": 5000,
                       "type": "integer",
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
                     },
                     "maxPdfPages": {
+                      "default": 200,
                       "type": "integer",
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
                     },
                     "maxTextChars": {
+                      "default": 2000000,
                       "type": "integer",
                       "exclusiveMinimum": 0,
                       "maximum": 9007199254740991
@@ -2072,16 +2182,19 @@
                   }
                 },
                 "parseTimeoutMs": {
+                  "default": 45000,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
                 },
                 "parseTimeoutPerMBMs": {
+                  "default": 5000,
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
                 "maxParseTimeoutMs": {
+                  "default": 300000,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
@@ -2094,16 +2207,19 @@
           "type": "object",
           "properties": {
             "parseConcurrency": {
+              "default": 8,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "debounceMs": {
+              "default": 800,
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
             },
             "diskWatermarkAlert": {
+              "default": false,
               "type": "boolean"
             }
           }
@@ -2115,11 +2231,13 @@
               "type": "object",
               "properties": {
                 "minSessions": {
+                  "default": 3,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
                 },
                 "minHits": {
+                  "default": 10,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
@@ -2127,6 +2245,7 @@
               }
             },
             "stewardOnConverge": {
+              "default": true,
               "type": "boolean"
             }
           }
@@ -2135,21 +2254,64 @@
           "type": "object",
           "properties": {
             "maxFiles": {
+              "default": 32,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 64
             },
             "maxFileBytes": {
+              "default": 104857600,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "maxTotalBytes": {
+              "default": 524288000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "allowedExtensions": {
+              "default": [
+                ".txt",
+                ".md",
+                ".markdown",
+                ".json",
+                ".csv",
+                ".tsv",
+                ".yaml",
+                ".yml",
+                ".pdf",
+                ".docx",
+                ".xlsx",
+                ".pptx",
+                ".png",
+                ".jpg",
+                ".jpeg",
+                ".gif",
+                ".webp",
+                ".ts",
+                ".tsx",
+                ".js",
+                ".jsx",
+                ".mjs",
+                ".cjs",
+                ".py",
+                ".go",
+                ".rs",
+                ".java",
+                ".c",
+                ".cc",
+                ".cpp",
+                ".h",
+                ".hpp",
+                ".html",
+                ".css",
+                ".sql",
+                ".sh",
+                ".bash",
+                ".ps1"
+              ],
               "type": "array",
               "items": {
                 "type": "string"
@@ -2159,16 +2321,19 @@
               "type": "object",
               "properties": {
                 "fullTextMaxChars": {
+                  "default": 12000,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
                 },
                 "recallTopK": {
+                  "default": 6,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 50
                 },
                 "intent": {
+                  "default": "llm",
                   "type": "string",
                   "enum": [
                     "llm",
@@ -2176,6 +2341,7 @@
                   ]
                 },
                 "intentTimeoutMs": {
+                  "default": 800,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
@@ -2286,6 +2452,7 @@
       "type": "object",
       "properties": {
         "profile": {
+          "default": "embedded_interactive",
           "type": "string",
           "enum": [
             "personal_assistant",
@@ -2294,6 +2461,7 @@
           ]
         },
         "recallJudge": {
+          "default": "auto",
           "type": "string",
           "enum": [
             "auto",
@@ -2301,6 +2469,7 @@
           ]
         },
         "recallJudgeTimeoutMs": {
+          "default": 8000,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -2309,24 +2478,29 @@
           "type": "object",
           "properties": {
             "enabled": {
+              "default": true,
               "type": "boolean"
             },
             "idleDelayMs": {
+              "default": 1200000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "gapScanMs": {
+              "default": 21600000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "minUserTurns": {
+              "default": 2,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "minTotalChars": {
+              "default": 200,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -2343,15 +2517,18 @@
                   "type": "object",
                   "properties": {
                     "idleDays": {
+                      "default": 30,
                       "type": "number",
                       "exclusiveMinimum": 0
                     },
                     "factor": {
+                      "default": 0.95,
                       "type": "number",
                       "exclusiveMinimum": 0,
                       "exclusiveMaximum": 1
                     },
                     "min": {
+                      "default": 0.1,
                       "type": "number",
                       "minimum": 0,
                       "maximum": 1
@@ -2362,15 +2539,18 @@
                   "type": "object",
                   "properties": {
                     "idleDays": {
+                      "default": 21,
                       "type": "number",
                       "exclusiveMinimum": 0
                     },
                     "factor": {
+                      "default": 0.93,
                       "type": "number",
                       "exclusiveMinimum": 0,
                       "exclusiveMaximum": 1
                     },
                     "min": {
+                      "default": 0.1,
                       "type": "number",
                       "minimum": 0,
                       "maximum": 1
@@ -2381,15 +2561,18 @@
                   "type": "object",
                   "properties": {
                     "idleDays": {
+                      "default": 45,
                       "type": "number",
                       "exclusiveMinimum": 0
                     },
                     "factor": {
+                      "default": 0.97,
                       "type": "number",
                       "exclusiveMinimum": 0,
                       "exclusiveMaximum": 1
                     },
                     "min": {
+                      "default": 0.15,
                       "type": "number",
                       "minimum": 0,
                       "maximum": 1
@@ -2404,11 +2587,13 @@
           "type": "object",
           "properties": {
             "intervalMs": {
+              "default": 3600000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "shadowBacklogLimit": {
+              "default": 50,
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
@@ -2417,16 +2602,19 @@
               "type": "object",
               "properties": {
                 "fact": {
+                  "default": 200,
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
                 "method": {
+                  "default": 100,
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
                 "norm": {
+                  "default": 150,
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
@@ -2439,6 +2627,7 @@
           "type": "object",
           "properties": {
             "injectMinScore": {
+              "default": 0.55,
               "type": "number",
               "minimum": 0,
               "maximum": 1
@@ -2447,26 +2636,31 @@
               "type": "object",
               "properties": {
                 "user_directive": {
+                  "default": 0.9,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1
                 },
                 "decision": {
+                  "default": 0.75,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1
                 },
                 "fail_fix": {
+                  "default": 0.75,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1
                 },
                 "model_inference": {
+                  "default": 0.4,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1
                 },
                 "admin": {
+                  "default": 0.85,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1
@@ -2479,16 +2673,19 @@
           "type": "object",
           "properties": {
             "minSimilarity": {
+              "default": 0.35,
               "type": "number",
               "minimum": 0,
               "maximum": 1
             },
             "similarityWeight": {
+              "default": 0.65,
               "type": "number",
               "minimum": 0,
               "maximum": 1
             },
             "minKeywordScore": {
+              "default": 3,
               "type": "number",
               "minimum": 0
             },
@@ -2496,14 +2693,17 @@
               "type": "object",
               "properties": {
                 "enabled": {
+                  "default": true,
                   "type": "boolean"
                 },
                 "limit": {
+                  "default": 2,
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
                 "rankBoost": {
+                  "default": 0.05,
                   "type": "number",
                   "minimum": 0,
                   "maximum": 1
@@ -2511,6 +2711,7 @@
               }
             },
             "nearMissDelta": {
+              "default": 0.05,
               "type": "number",
               "minimum": 0,
               "maximum": 1
@@ -2519,27 +2720,33 @@
               "type": "object",
               "properties": {
                 "enabled": {
+                  "default": true,
                   "type": "boolean"
                 },
                 "quantile": {
+                  "default": 0.95,
                   "type": "number",
                   "minimum": 0.5,
                   "maximum": 0.999
                 },
                 "minCorpusSize": {
+                  "default": 20,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
                 },
                 "maxAgeDays": {
+                  "default": 14,
                   "type": "number",
                   "exclusiveMinimum": 0
                 },
                 "sizeChangeRatio": {
+                  "default": 1.5,
                   "type": "number",
                   "exclusiveMinimum": 1
                 },
                 "querySet": {
+                  "default": "bundled",
                   "anyOf": [
                     {
                       "type": "string",
@@ -2565,16 +2772,19 @@
               "type": "object",
               "properties": {
                 "fact": {
+                  "default": 400,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
                 },
                 "method": {
+                  "default": 500,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
                 },
                 "norm": {
+                  "default": 300,
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
@@ -2589,12 +2799,14 @@
       "type": "object",
       "properties": {
         "enabled": {
+          "default": true,
           "type": "boolean"
         },
         "relations": {
           "type": "object",
           "properties": {
             "causesMinIndependentMemories": {
+              "default": 2,
               "type": "integer",
               "minimum": 1,
               "maximum": 10
@@ -2605,21 +2817,25 @@
           "type": "object",
           "properties": {
             "mergeThreshold": {
+              "default": 0.2,
               "type": "number",
               "minimum": 0,
               "maximum": 1
             },
             "candidateBandHi": {
+              "default": 0.35,
               "type": "number",
               "minimum": 0,
               "maximum": 1
             },
             "semanticSeedMaxDistance": {
+              "default": 0.65,
               "type": "number",
               "minimum": 0,
               "maximum": 1
             },
             "semanticSeedEmbedTimeoutMs": {
+              "default": 5000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -2630,21 +2846,25 @@
           "type": "object",
           "properties": {
             "stopNodes": {
+              "default": 10000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "stopEdges": {
+              "default": 40000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "warnNodes": {
+              "default": 5000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "warnEdges": {
+              "default": 20000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -2657,12 +2877,14 @@
       "type": "object",
       "properties": {
         "enabled": {
+          "default": true,
           "type": "boolean"
         },
         "capacity": {
           "type": "object",
           "properties": {
             "hardCap": {
+              "default": 80,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -2673,31 +2895,37 @@
           "type": "object",
           "properties": {
             "coreMaxItems": {
+              "default": 8,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 32
             },
             "scenarioMaxItems": {
+              "default": 8,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 32
             },
             "semanticMatchThreshold": {
+              "default": 0.4,
               "type": "number",
               "minimum": 0,
               "maximum": 1
             },
             "semanticFullHitThreshold": {
+              "default": 0.6,
               "type": "number",
               "minimum": 0,
               "maximum": 1
             },
             "trialMaxItems": {
+              "default": 1,
               "type": "integer",
               "minimum": 0,
               "maximum": 32
             },
             "trialVisible": {
+              "default": true,
               "type": "boolean"
             }
           }
@@ -2708,6 +2936,7 @@
       "type": "object",
       "properties": {
         "enforce": {
+          "default": "block",
           "type": "string",
           "enum": [
             "block",
@@ -2715,6 +2944,7 @@
           ]
         },
         "injectionSensitivity": {
+          "default": "medium",
           "type": "string",
           "enum": [
             "low",
@@ -2723,6 +2953,7 @@
           ]
         },
         "allowedPaths": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string"
@@ -2732,6 +2963,7 @@
           "type": "object",
           "properties": {
             "allowPrivateNetwork": {
+              "default": false,
               "type": "boolean"
             }
           }
@@ -2742,6 +2974,7 @@
       "type": "object",
       "properties": {
         "requireBindings": {
+          "default": false,
           "type": "boolean"
         }
       }
@@ -2770,6 +3003,7 @@
       "type": "object",
       "properties": {
         "unboundChannelPolicy": {
+          "default": "fallback",
           "type": "string",
           "enum": [
             "fallback",
@@ -2790,6 +3024,7 @@
       "type": "object",
       "properties": {
         "mode": {
+          "default": "workspace",
           "type": "string",
           "enum": [
             "workspace",
@@ -2799,6 +3034,7 @@
           ]
         },
         "untrustedAdmission": {
+          "default": "refuse",
           "type": "string",
           "enum": [
             "refuse",
@@ -2806,6 +3042,7 @@
           ]
         },
         "transactionRoots": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string",
@@ -2825,6 +3062,7 @@
           "type": "boolean"
         },
         "pathDenylist": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string"
@@ -2839,9 +3077,11 @@
           ]
         },
         "processLimits": {
+          "default": true,
           "type": "boolean"
         },
         "commit": {
+          "default": "auto",
           "type": "string",
           "enum": [
             "auto",
@@ -2856,6 +3096,7 @@
           ]
         },
         "effects": {
+          "default": "engine",
           "type": "string",
           "enum": [
             "engine",
@@ -2886,6 +3127,7 @@
           }
         },
         "shellJournal": {
+          "default": "snapshot",
           "type": "string",
           "enum": [
             "snapshot",
@@ -2913,6 +3155,7 @@
           }
         },
         "jail": {
+          "default": "auto",
           "type": "string",
           "enum": [
             "auto",
@@ -2921,6 +3164,7 @@
           ]
         },
         "onJailUnavailable": {
+          "default": "degrade",
           "type": "string",
           "enum": [
             "refuse",
@@ -2935,6 +3179,7 @@
           "type": "object",
           "properties": {
             "policy": {
+              "default": "none",
               "type": "string",
               "enum": [
                 "none",
@@ -2943,6 +3188,7 @@
               ]
             },
             "via": {
+              "default": "sudo",
               "type": "string",
               "enum": [
                 "sudo",
@@ -2950,6 +3196,7 @@
               ]
             },
             "allow": {
+              "default": [],
               "type": "array",
               "items": {
                 "type": "object",
@@ -2989,6 +3236,7 @@
           "type": "object",
           "properties": {
             "policy": {
+              "default": "confirm",
               "type": "string",
               "enum": [
                 "confirm",
@@ -2997,6 +3245,7 @@
               ]
             },
             "timeoutMs": {
+              "default": 120000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -3005,6 +3254,7 @@
           "additionalProperties": false
         },
         "opsAudit": {
+          "default": "on",
           "type": "string",
           "enum": [
             "on",
@@ -3173,18 +3423,22 @@
           "type": "object",
           "properties": {
             "preferredOnly": {
+              "default": true,
               "type": "boolean"
             },
             "consultGrantRole": {
+              "default": "specialist",
               "type": "string",
               "minLength": 1
             },
             "requireExplicitHandoff": {
+              "default": true,
               "type": "boolean"
             }
           }
         },
         "allowAgentInitiatedHandoff": {
+          "default": false,
           "type": "boolean"
         }
       }
@@ -3193,11 +3447,13 @@
       "type": "object",
       "properties": {
         "maxBytes": {
+          "default": 2147483648,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "maxReleasesPerSession": {
+          "default": 0,
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
@@ -3208,11 +3464,13 @@
       "type": "object",
       "properties": {
         "level": {
+          "default": 3,
           "type": "integer",
           "minimum": 0,
           "maximum": 5
         },
         "consoleLevel": {
+          "default": null,
           "anyOf": [
             {
               "type": "integer",
@@ -3225,6 +3483,7 @@
           ]
         },
         "traceDir": {
+          "default": null,
           "anyOf": [
             {
               "type": "string"
@@ -3235,31 +3494,37 @@
           ]
         },
         "captureStreamDeltas": {
+          "default": false,
           "type": "boolean"
         },
         "captureModelRequest": {
+          "default": false,
           "type": "boolean"
         },
         "llmRequestDump": {
           "type": "object",
           "properties": {
             "enabled": {
+              "default": false,
               "type": "boolean"
             },
             "dir": {
               "type": "string"
             },
             "maxCallsPerSession": {
+              "default": 200,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 5000
             },
             "maxBodyBytes": {
+              "default": 8000000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "maxResponseChars": {
+              "default": 2000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -3270,14 +3535,17 @@
           "type": "object",
           "properties": {
             "enabled": {
+              "default": true,
               "type": "boolean"
             },
             "intervalMs": {
+              "default": 5000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
             "stallThresholdMs": {
+              "default": 30000,
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
@@ -3286,9 +3554,11 @@
               "type": "string"
             },
             "captureSample": {
+              "default": true,
               "type": "boolean"
             },
             "footprintThresholdMb": {
+              "default": 4096,
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
@@ -3301,6 +3571,7 @@
       "type": "object",
       "properties": {
         "level": {
+          "default": "off",
           "type": "string",
           "enum": [
             "off",
@@ -3364,6 +3635,11 @@
           }
         },
         "retention": {
+          "default": {
+            "runsPerSession": 3,
+            "timelineEvents": 200,
+            "messagesPerRun": "summary-only"
+          },
           "type": "object",
           "properties": {
             "runsPerSession": {
@@ -3389,6 +3665,7 @@
           "type": "boolean"
         },
         "failOpen": {
+          "default": true,
           "type": "boolean"
         }
       }
@@ -3410,6 +3687,7 @@
                     "minLength": 1
                   },
                   "weight": {
+                    "default": 1,
                     "type": "number",
                     "exclusiveMinimum": 0
                   },
@@ -3425,6 +3703,7 @@
                         "exclusiveMinimum": 0
                       },
                       "maxWaitMs": {
+                        "default": 30000,
                         "type": "number",
                         "exclusiveMinimum": 0
                       }
@@ -3443,6 +3722,7 @@
               "type": "object",
               "properties": {
                 "strategy": {
+                  "default": "sticky",
                   "type": "string",
                   "enum": [
                     "sticky",
@@ -3451,6 +3731,7 @@
                   ]
                 },
                 "stickyTtlMs": {
+                  "default": 1800000,
                   "type": "number",
                   "exclusiveMinimum": 0
                 },
@@ -3475,6 +3756,7 @@
                   "exclusiveMinimum": 0
                 },
                 "maxWaitMs": {
+                  "default": 30000,
                   "type": "number",
                   "exclusiveMinimum": 0
                 }
@@ -3492,10 +3774,12 @@
           "type": "object",
           "properties": {
             "maxConcurrent": {
+              "default": 10,
               "type": "number",
               "exclusiveMinimum": 0
             },
             "waitTimeoutMs": {
+              "default": 30000,
               "type": "number",
               "exclusiveMinimum": 0
             }
@@ -3511,6 +3795,7 @@
           "minLength": 1
         },
         "fallbacks": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string",
@@ -3524,6 +3809,7 @@
           "maximum": 20
         },
         "timeoutMs": {
+          "default": 15000,
           "type": "number",
           "exclusiveMinimum": 0
         },
@@ -3594,9 +3880,11 @@
       "type": "object",
       "properties": {
         "enabled": {
+          "default": true,
           "type": "boolean"
         },
         "engine": {
+          "default": "auto",
           "type": "string",
           "enum": [
             "auto",
@@ -3612,6 +3900,7 @@
           "type": "object",
           "properties": {
             "endpoint": {
+              "default": "http://127.0.0.1:9222",
               "type": "string",
               "minLength": 1
             }
@@ -3621,6 +3910,7 @@
           "type": "object",
           "properties": {
             "persist": {
+              "default": false,
               "type": "boolean"
             },
             "defaultProfile": {
@@ -3637,9 +3927,11 @@
           ]
         },
         "headless": {
+          "default": true,
           "type": "boolean"
         },
         "timeoutMs": {
+          "default": 30000,
           "type": "number",
           "exclusiveMinimum": 0
         },
@@ -3649,6 +3941,7 @@
           "maximum": 9007199254740991
         },
         "sessionIdleTimeoutMs": {
+          "default": 1800000,
           "type": "integer",
           "minimum": -9007199254740991,
           "maximum": 9007199254740991
@@ -3699,6 +3992,7 @@
               }
             },
             "allowPrivateNetwork": {
+              "default": false,
               "type": "boolean"
             }
           }
@@ -3707,6 +4001,7 @@
           "type": "object",
           "properties": {
             "fallback": {
+              "default": "rebrowser->camoufox",
               "type": "string",
               "minLength": 1
             },
@@ -3714,6 +4009,10 @@
               "type": "object",
               "properties": {
                 "typingDelayMs": {
+                  "default": [
+                    20,
+                    80
+                  ],
                   "type": "array",
                   "prefixItems": [
                     {
@@ -3727,6 +4026,10 @@
                   ]
                 },
                 "actionJitterMs": {
+                  "default": [
+                    100,
+                    600
+                  ],
                   "type": "array",
                   "prefixItems": [
                     {
@@ -3740,6 +4043,7 @@
                   ]
                 },
                 "maxRetries": {
+                  "default": 2,
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
@@ -3749,6 +4053,7 @@
           }
         },
         "confirm": {
+          "default": "standard",
           "type": "string",
           "enum": [
             "strict",
@@ -3763,6 +4068,7 @@
       "properties": {
         "maxActiveDelegationsPerSession": {
           "description": "Runaway guard: max un-closed delegations a parent session may hold at once. Default 8. Not a concurrency gate — hard concurrency stays in SessionGate only.",
+          "default": 8,
           "type": "number",
           "exclusiveMinimum": 0
         }
@@ -3833,6 +4139,7 @@
           "type": "string"
         },
         "host": {
+          "default": "localhost",
           "anyOf": [
             {
               "type": "string",
@@ -3848,11 +4155,13 @@
           ]
         },
         "port": {
+          "default": 8180,
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
         },
         "gitStatusPollSeconds": {
+          "default": 5,
           "type": "integer",
           "minimum": 0,
           "maximum": 3600
