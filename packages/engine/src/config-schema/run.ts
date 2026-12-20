@@ -67,9 +67,9 @@ export const RunGuardJsonConfigSchema = z.object({
 
 export const ModelCallConfigSchema = z.object({
   /** 流式 chunk 间最大静默（含首 token 等待），毫秒 */
-  idleTimeoutMs: z.number().positive().optional(),
+  idleTimeoutMs: z.number().positive().optional().meta({ default: 300_000 }),
   /** 单次模型调用总时长上限，毫秒 */
-  absoluteTimeoutMs: z.number().positive().optional(),
+  absoluteTimeoutMs: z.number().positive().optional().meta({ default: 900_000 }),
   /**
    * 回退链单节点等待首个内容 chunk 的上限（毫秒）。
    * 仅在存在下一个候选时生效：超时即切下一个模型，不再让慢节点独占整个 watchdog 窗口。
@@ -108,9 +108,9 @@ export const AgentRuntimeJsonConfigSchema = z.object({
 
 /** SessionSchedule 预算与兜底（arch/session-schedules.md P1） */
 export const SchedulesJsonConfigSchema = z.object({
-  maxOpenPerSession: z.number().min(0).optional(),
-  maxWakesPerHour: z.number().min(0).optional(),
-  tickIntervalMs: z.number().min(0).optional(),
+  maxOpenPerSession: z.number().min(0).optional().meta({ default: 50 }),
+  maxWakesPerHour: z.number().min(0).optional().meta({ default: 120 }),
+  tickIntervalMs: z.number().min(0).optional().meta({ default: 60_000 }),
 });
 
 // ── Concurrency ──

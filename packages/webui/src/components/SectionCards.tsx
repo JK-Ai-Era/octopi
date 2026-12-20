@@ -17,9 +17,9 @@ import {
 import { isSecretConfigKey } from '@octopi-agent/engine/config-admin/secret-keys.js';
 import { resolveDefaultBase } from '../gateway-base';
 import { getConsoleKey, getRegistryToken } from '../console-key';
-import { SchemaForm, schemaFormFields, type SchemaFormField } from './SchemaForm';
+import { SchemaForm, schemaFormFields, type SchemaFieldCopy, type SchemaFormField } from './SchemaForm';
 import { useT } from '../i18n/react';
-import type { MessageKey } from '../i18n/core';
+import { tryT, type MessageKey } from '../i18n/core';
 
 /** 生效级徽标文案键（hot / next-run / restart-required） */
 const APPLY_LABEL_KEYS: Record<ConfigApplyResultDto['applied'], MessageKey> = {
@@ -114,11 +114,22 @@ export function SectionCard({
   );
 }
 
-/** 按段级 JSON Schema 抽表单字段（敏感键单源判据 → 密码框） */
-export function sectionFormFields(schema: Record<string, unknown> | undefined): SchemaFormField[] {
+/** 按段级 JSON Schema 抽表单字段（敏感键单源判据 → 密码框；i18n 文案注入标签/说明） */
+export function sectionFormFields(
+  schema: Record<string, unknown> | undefined,
+  section?: string,
+): SchemaFormField[] {
   const s = schema as { properties?: Record<string, unknown> } | undefined;
   const secretKeys = Object.keys(s?.properties ?? {}).filter(isSecretConfigKey);
-  return schemaFormFields(schema, secretKeys);
+  if (!section) return schemaFormFields(schema, secretKeys);
+  // 标签/说明解析链：settingsFace.fields.<段>.<键>.label/.desc → humanize/schema 兜底
+  const fieldCopy: Record<string, SchemaFieldCopy> = {};
+  for (const key of Object.keys(s?.properties ?? {})) {
+    const label = tryT(`settingsFace.fields.${section}.${key}.label`);
+    const description = tryT(`settingsFace.fields.${section}.${key}.desc`);
+    if (label !== undefined || description !== undefined) fieldCopy[key] = { label, description };
+  }
+  return schemaFormFields(schema, secretKeys, fieldCopy);
 }
 
 export interface SchemaSectionCardProps {
@@ -211,7 +222,7 @@ export function SchemaSectionCard({ section, title, badge, docUrl }: SchemaSecti
     }
   };
 
-  const fields = sectionFormFields(view?.schema);
+  const fields = sectionFormFields(view?.schema, section);
   const applyBadge = view ? t(APPLY_LABEL_KEYS[view.spec.apply]) : undefined;
   // 标量段（toolIsolation/language 等 enum 或标量值）：直接控件而非对象表单（评审 M1）
   const scalarSchema = view?.schema && view.schema.type !== 'object' ? view.schema : null;

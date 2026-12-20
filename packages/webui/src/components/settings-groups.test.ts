@@ -4,7 +4,8 @@
  * 能力目录不允许悄悄缺角。
  */
 import { describe, it, expect } from 'vitest';
-import { CONFIG_SECTIONS } from '@octopi-agent/engine/config-admin/section-registry.js';
+import { CONFIG_SECTIONS, getSectionJsonSchema } from '@octopi-agent/engine/config-admin/section-registry.js';
+import { zh } from '../i18n/messages';
 import { GROUP_SECTIONS, type SettingsTab } from './SettingsWorkspace';
 
 describe('settings GROUP_SECTIONS 对账', () => {
@@ -43,5 +44,23 @@ describe('settings GROUP_SECTIONS 对账', () => {
     expect(Object.keys(GROUP_SECTIONS).sort()).toEqual(
       (['models', 'agents', 'capabilities', 'knowledge', 'context', 'runtime', 'system'] as SettingsTab[]).sort(),
     );
+  });
+});
+
+describe('通用段字段 label 文案对账', () => {
+  it('generic/readonly 段的每个 schema 字段都有 settingsFace.fields.<段>.<键>.label', () => {
+    // 新增 schema 字段而漏写 label 时这里红灯——字段不允许在设置页裸奔键名
+    const missing: string[] = [];
+    for (const spec of CONFIG_SECTIONS) {
+      if (spec.ui !== 'generic' && spec.ui !== 'readonly') continue;
+      const schema = getSectionJsonSchema(spec.section) as
+        | { properties?: Record<string, unknown> }
+        | undefined;
+      for (const key of Object.keys(schema?.properties ?? {})) {
+        const labelKey = `settingsFace.fields.${spec.section}.${key}.label`;
+        if (!(labelKey in zh)) missing.push(labelKey);
+      }
+    }
+    expect(missing, `缺少字段 label 文案: ${missing.join(', ')}`).toEqual([]);
   });
 });

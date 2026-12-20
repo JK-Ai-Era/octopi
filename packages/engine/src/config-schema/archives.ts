@@ -11,7 +11,7 @@ export const ArchivesConfigSchema = z.object({
    * 回收站存期（天）：移入回收站的会话封存包在 purgeAt=删除+该天数后由每日任务销毁。
    * 缺省 30。
    */
-  trashRetentionDays: z.number().int().positive().optional(),
+  trashRetentionDays: z.number().int().positive().optional().meta({ default: 30 }),
   /**
    * LLM wire dump（observability.llmRequestDump 落盘）是否随包封存。
    * 缺省 false = 封存时直接清除（诊断衍生品，不入回收站）；true 时入包

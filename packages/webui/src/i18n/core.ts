@@ -125,3 +125,14 @@ export function translate(lang: Lang, key: MessageKey, params?: MessageParams): 
 export function t(key: MessageKey, params?: MessageParams): string {
   return translate(current, key, params);
 }
+
+/**
+ * 查键存在与否（缺译回退 zh，两者皆缺 = undefined）——供「i18n 文案 → 兜底」
+ * 解析链使用（如 SchemaForm 字段标签/说明）。
+ *
+ * @param key - 文案键（动态键场景传 string）
+ * @returns 文案，或 undefined（无任何语言的文案）
+ */
+export function tryT(key: string): string | undefined {
+  return CATALOGS[current][key] ?? (zh as Record<string, string>)[key];
+}

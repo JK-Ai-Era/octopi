@@ -30,8 +30,8 @@ export const HistoryAgingConfigSchema = z.object({
 
 export const ContextEngineConfigSchema = z.object({
   type: z.enum(['default', 'custom']).optional(),
-  protectFirstN: z.number().min(0).optional(),
-  protectLastN: z.number().min(0).optional(),
+  protectFirstN: z.number().min(0).optional().meta({ default: 5 }),
+  protectLastN: z.number().min(0).optional().meta({ default: 20 }),
   /** 摘要软目标预算（P1c 缺省 clamp(2%, 2k, 8k)） */
   summaryBudget: z
     .object({
@@ -41,10 +41,10 @@ export const ContextEngineConfigSchema = z.object({
     })
     .optional(),
   /** 0 = 禁新的路径 A 压缩（不只禁 LLM；不丢粘滞视图）；见 ContextEngineConfig JSDoc */
-  proactiveCompactRatio: z.number().min(0).max(1).optional(),
-  proactiveCooldownMs: z.number().min(0).optional(),
+  proactiveCompactRatio: z.number().min(0).max(1).optional().meta({ default: 0.6 }),
+  proactiveCooldownMs: z.number().min(0).optional().meta({ default: 30_000 }),
   /** 单次摘要 LLM 调用预算（ms）；0 = 不设预算（只受 provider 超时约束），缺省 300000 */
-  summarizeTimeoutMs: z.number().min(0).optional(),
+  summarizeTimeoutMs: z.number().min(0).optional().meta({ default: 300_000 }),
   historyAging: HistoryAgingConfigSchema.optional(),
   /** 工作目标 token（与窗口解耦，F1-B3）；0 = 只挂窗口比例线（proactiveCompactRatio） */
   targetTokens: z.number().int().nonnegative().optional(),
@@ -52,9 +52,9 @@ export const ContextEngineConfigSchema = z.object({
   compactFallbackRatio: z.number().positive().optional(),
   /** turn 内主动压缩的保护尾条数（默认 50，最小 1；活跃窗口——进行中工作记录不进压缩选段。0 不是「关闭」语义） */
   midTurnProtectLastN: z.number().int().min(1).optional(),
-  outputRatio: z.number().min(0).max(1).optional(),
-  minOutputReserve: z.number().positive().optional(),
-  maxOutputReserve: z.number().positive().optional(),
+  outputRatio: z.number().min(0).max(1).optional().meta({ default: 0.2 }),
+  minOutputReserve: z.number().positive().optional().meta({ default: 2000 }),
+  maxOutputReserve: z.number().positive().optional().meta({ default: 8000 }),
 }).refine(
   (data) => {
     if (data.minOutputReserve !== undefined && data.maxOutputReserve !== undefined) {

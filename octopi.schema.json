@@ -1297,10 +1297,12 @@
       "type": "object",
       "properties": {
         "idleTimeoutMs": {
+          "default": 300000,
           "type": "number",
           "exclusiveMinimum": 0
         },
         "absoluteTimeoutMs": {
+          "default": 900000,
           "type": "number",
           "exclusiveMinimum": 0
         },
@@ -1363,14 +1365,17 @@
       "type": "object",
       "properties": {
         "maxOpenPerSession": {
+          "default": 50,
           "type": "number",
           "minimum": 0
         },
         "maxWakesPerHour": {
+          "default": 120,
           "type": "number",
           "minimum": 0
         },
         "tickIntervalMs": {
+          "default": 60000,
           "type": "number",
           "minimum": 0
         }
@@ -1380,6 +1385,7 @@
       "type": "object",
       "properties": {
         "trashRetentionDays": {
+          "default": 30,
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -1423,10 +1429,12 @@
           ]
         },
         "protectFirstN": {
+          "default": 5,
           "type": "number",
           "minimum": 0
         },
         "protectLastN": {
+          "default": 20,
           "type": "number",
           "minimum": 0
         },
@@ -1448,15 +1456,18 @@
           }
         },
         "proactiveCompactRatio": {
+          "default": 0.6,
           "type": "number",
           "minimum": 0,
           "maximum": 1
         },
         "proactiveCooldownMs": {
+          "default": 30000,
           "type": "number",
           "minimum": 0
         },
         "summarizeTimeoutMs": {
+          "default": 300000,
           "type": "number",
           "minimum": 0
         },
@@ -1506,15 +1517,18 @@
           "maximum": 9007199254740991
         },
         "outputRatio": {
+          "default": 0.2,
           "type": "number",
           "minimum": 0,
           "maximum": 1
         },
         "minOutputReserve": {
+          "default": 2000,
           "type": "number",
           "exclusiveMinimum": 0
         },
         "maxOutputReserve": {
+          "default": 8000,
           "type": "number",
           "exclusiveMinimum": 0
         }
@@ -2736,6 +2750,7 @@
       "type": "object",
       "properties": {
         "dmScope": {
+          "default": "main",
           "type": "string",
           "enum": [
             "main",
@@ -3503,6 +3518,7 @@
           }
         },
         "defaultLimit": {
+          "default": 5,
           "type": "integer",
           "minimum": 1,
           "maximum": 20

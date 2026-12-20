@@ -154,6 +154,56 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 /* 文本类输入默认撑满容器；checkbox/radio 不是文本框，撑满会把同一 flex 行里的 label 挤到最右 */
 input:not([type='checkbox']):not([type='radio']), textarea { border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); padding: 8px 10px; color: var(--color-text); background: var(--color-surface); width: 100%; }
 input[type='checkbox'], input[type='radio'] { width: auto; flex: 0 0 auto; padding: 0; }
+
+/* ── SchemaForm 控件质感（设置页通用段卡 / 插件配置表单共用）── */
+.schema-form { display: grid; gap: 10px; }
+.schema-field { display: grid; gap: 5px; }
+.schema-field-label { font-size: 13px; font-weight: 600; color: var(--color-text); }
+.schema-field-desc { font-size: 12px; color: var(--color-muted); line-height: 1.5; }
+.schema-field-default { font-size: 11px; color: var(--color-muted); }
+.schema-field-control { display: flex; align-items: center; gap: 8px; }
+.schema-form select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 8px 30px 8px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%236b7280' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  color: var(--color-text);
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.schema-form select:hover { border-color: var(--color-muted); }
+.schema-form select:focus-visible { outline: 2px solid var(--color-accent-border); outline-offset: 1px; }
+.schema-form input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.5px solid var(--color-border-strong);
+  border-radius: 4px;
+  background: var(--color-surface);
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+.schema-form input[type='checkbox']:hover { border-color: var(--color-muted); }
+.schema-form input[type='checkbox']:focus-visible { outline: 2px solid var(--color-accent-border); outline-offset: 1px; }
+.schema-form input[type='checkbox']:checked { background: var(--color-primary); border-color: var(--color-primary); }
+.schema-form input[type='checkbox']:checked::after {
+  content: '';
+  width: 10px;
+  height: 6px;
+  border-left: 2px solid var(--color-text-invert);
+  border-bottom: 2px solid var(--color-text-invert);
+  transform: rotate(-45deg) translate(1px, -1px);
+}
 textarea { resize: vertical; }
 pre { font-family: var(--font-mono); font-size: 13px; }
 

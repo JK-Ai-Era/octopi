@@ -6,7 +6,27 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.158.0 (2026-12-20)
+## v0.158.1 (2026-12-20)
+
+### feat(webui/engine): settings field labels, descriptions, default hints and control polish
+
+- **Field labels & descriptions** (capability-face polish on the new settings page):
+  generic-section fields no longer render raw key names. Resolution chain: i18n copy
+  (`settingsFace.fields.<section>.<key>.label/.desc`, zh + en) → humanized key →
+  schema description. Bilingual labels cover every field of all generic/readonly
+  sections; conservative one-line descriptions cover everything except the
+  effectPolicy security cluster (labels only — copy is added gradually where
+  semantics are verified). A reconciliation test reddens when a new schema field
+  ships without a label.
+- **Default hints on every control kind**: enum / JSON / list fields now show the
+  schema default ("默认：X") when unset, matching the text/number/boolean hints
+  (hint only — never pre-filled; the "未设置就是未设置" semantics are kept).
+- **Verified defaults as schema metadata**: 16 fields (contextEngine ×8, modelCall ×2,
+  schedules ×3, archives, session, webSearch) carry `.meta({ default })` traced to
+  their consumption-site fallbacks; unverified fields carry no default — nothing is
+  guessed. The metadata flows into `octopi.schema.json` editor autocomplete as well.
+- **Control polish**: styled `<select>` (custom chevron) and checkbox (checked state,
+  hover/focus) under `.schema-form`, token-based; shared by plugin config forms.
 
 ### feat(webui/gateway/engine): settings face P1 — 7-group config surface with generic section API
 

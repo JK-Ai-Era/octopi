@@ -8,11 +8,84 @@
  */
 import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { SchemaForm, schemaFormFields, linesToList, listToLines } from './SchemaForm';
+import { SchemaForm, schemaFormFields, humanizeFieldKey, linesToList, listToLines } from './SchemaForm';
 
 vi.mock('../i18n/react', () => ({
   useT: () => (key: string) => key,
 }));
+
+describe('humanizeFieldKey / 文案解析链', () => {
+  it('camelCase/snake_case/kebab-case 拆词首字母大写', () => {
+    expect(humanizeFieldKey('maxEdge')).toBe('Max Edge');
+    expect(humanizeFieldKey('dm_scope')).toBe('Dm scope');
+    expect(humanizeFieldKey('hitl-webhook')).toBe('Hitl webhook');
+    expect(humanizeFieldKey('port')).toBe('Port');
+    expect(humanizeFieldKey('llmModel')).toBe('Llm Model');
+  });
+
+  it('fieldCopy 覆写 label/description；无覆写走 humanize + schema description 兜底', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        host: { type: 'string', description: 'SMTP host' },
+        maxEdge: { type: 'integer' },
+      },
+    };
+    const fields = schemaFormFields(schema, [], {
+      host: { label: '服务器地址', description: 'SMTP 服务器' },
+    });
+    const byKey = Object.fromEntries(fields.map((f) => [f.key, f]));
+    expect(byKey.host.label).toBe('服务器地址');
+    expect(byKey.host.description).toBe('SMTP 服务器');
+    expect(byKey.maxEdge.label).toBe('Max Edge');
+    expect(byKey.maxEdge.description).toBeUndefined();
+  });
+
+  it('渲染标签用 label 而非键名；说明显示为副文案', () => {
+    const { container } = render(
+      <SchemaForm
+        fields={schemaFormFields(
+          { type: 'object', properties: { host: { type: 'string', description: 'SMTP host' } } },
+          [],
+          { host: { label: '服务器地址', description: 'SMTP 服务器' } },
+        )}
+        values={{}}
+        onChange={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain('服务器地址');
+    expect(container.textContent).not.toContain('host');
+    expect(container.textContent).toContain('SMTP 服务器');
+  });
+
+  it('enum/json 未设且有 schema default → 显示默认值提示（不填值）；对象默认渲染 JSON 而非 [object Object]', () => {
+    const { container } = render(
+      <SchemaForm
+        fields={schemaFormFields(
+          {
+            type: 'object',
+            properties: {
+              mode: { type: 'string', enum: ['a', 'b'], default: 'a' },
+              nested: { type: 'object', default: { allowPublic: false } },
+            },
+          },
+          [],
+        )}
+        values={{}}
+        onChange={() => {}}
+      />,
+    );
+    const text = container.textContent ?? '';
+    expect(text).toContain('integrations.instance.form.schemaDefaultHint');
+    expect(text).toContain('a');
+    // 对象默认值走紧凑 JSON 提示（String(obj) 会渲染 [object Object] 误导用户）
+    expect(text).toContain('{"allowPublic":false}');
+    expect(text).not.toContain('[object Object]');
+    // 提示≠填值：select 仍停在「未设」项
+    const select = container.querySelector('select') as HTMLSelectElement;
+    expect(select.value).toBe('');
+  });
+});
 
 describe('schemaFormFields', () => {
   it('平铺标量→控件映射；enum 优先；secretOptions→password', () => {
