@@ -284,7 +284,7 @@ export class OnboardingService {
       // 个人 + 远程绑定（或②③）必须保留用户刚输入的密码。
       const nextMode = stepData.deploymentMode ?? s.choices.deploymentMode;
       s.choices = mergeOnboardingChoices(s.choices, stepData, {
-        adminPasswordRequired: requiresAdminPassword(nextMode, this.deps.configPath),
+        adminPasswordRequired: requiresAdminPassword(nextMode, this.deps.octopiHome, this.deps.configPath),
       });
     }
     s.notice = undefined;
@@ -393,7 +393,7 @@ export class OnboardingService {
         modelId: s.choices.modelId,
         hasApiKey: Boolean(s.choices.apiKey),
         hasAdminPassword: Boolean(s.choices.adminPassword),
-        adminPasswordRequired: requiresAdminPassword(s.choices.deploymentMode, this.deps.configPath),
+        adminPasswordRequired: requiresAdminPassword(s.choices.deploymentMode, this.deps.octopiHome, this.deps.configPath),
       },
       notice: s.notice,
       probeError: s.probeError,
@@ -403,7 +403,7 @@ export class OnboardingService {
       // 保存并退出。此时配置已/即将落盘（probe 步 commit=after-probe），密钥是最终值；
       // 其余步骤不返回，缩小密钥在浏览器里的暴露窗口。
       ...((s.state.current === 'first-chat' || s.state.completed || s.state.exitSave)
-        ? { consoleAccessKey: readConsoleAccessKey(this.deps.configPath) }
+        ? { consoleAccessKey: readConsoleAccessKey(this.deps.octopiHome) }
         : {}),
       options,
       stepIndex,

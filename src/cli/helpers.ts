@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { getOctopiHome } from '@octopi-agent/engine/paths.js';
 import { readPidFile } from './daemon.js';
+import { readHttpChannelEntry } from '@octopi-agent/engine/config-admin/channel-http.js';
 import {
   isProcessAlive,
   killProcess,
@@ -300,19 +301,18 @@ export function removeWebUiPidFile(): void {
 }
 
 /**
- * 解析 Gateway 控制台钥匙（channels[type=http].apiKey）
+ * 解析 Gateway 控制台接入钥（channels/ http 记录的 apiKeyRef 展开值）
  *
  * WS 认证契约：apiKey 配置后，客户端连接须首条消息送 auth（GatewayChatClient 已支持）。
- * TUI 与 Gateway 同机读同一份配置，无需像 WebUI 那样手工录入。
+ * TUI 与 Gateway 同机，接入钥读 channels/ 真源（octopi.json channels[] 已退役不读——
+ * 读退役键会拿一把不再被强制的死钥，或在 fresh init 下干脆拿不到钥）。
  *
- * @param config - 已加载的配置对象
  * @returns apiKey 字符串；未配置或为空串时返回 undefined（无鉴权模式）
  */
-export function resolveGatewayApiKey(config: Record<string, unknown>): string | undefined {
-  const channels = (config.channels ?? []) as Array<Record<string, unknown>>;
-  const httpChannel = channels.find((c) => c.type === 'http') as Record<string, unknown> | undefined;
-  const apiKey = httpChannel?.apiKey;
-  return typeof apiKey === 'string' && apiKey ? apiKey : undefined;
+export function resolveGatewayApiKey(): string | undefined {
+  const { entry } = readHttpChannelEntry(getOctopiHome());
+  const apiKey = entry?.apiKey;
+  return typeof apiKey === 'string' && apiKey && !apiKey.includes('${') ? apiKey : undefined;
 }
 
 /**
@@ -336,10 +336,17 @@ export function resolveGatewayUrl(config: Record<string, unknown>): string {
   if (pidFile && isProcessAlive(pidFile.pid) && pidFile.port) {
     return `http://localhost:${pidFile.port}`;
   }
-  const channels = (config.channels ?? []) as Array<Record<string, unknown>>;
-  const httpChannel = channels.find((c) => c.type === 'http') as Record<string, unknown> | undefined;
-  if (httpChannel?.port) {
-    return `http://localhost:${httpChannel.port as number}`;
+  // 端口来源与 listen-config 同优先级（缺 CLI --port）：gateway.port > channels/ http > 18180
+  const gatewayPort =
+    config.gateway && typeof config.gateway === 'object'
+      ? (config.gateway as { port?: unknown }).port
+      : undefined;
+  if (typeof gatewayPort === 'number') {
+    return `http://localhost:${gatewayPort}`;
+  }
+  const { entry } = readHttpChannelEntry(getOctopiHome());
+  if (typeof entry?.port === 'number') {
+    return `http://localhost:${entry.port}`;
   }
   return 'http://localhost:18180';
 }

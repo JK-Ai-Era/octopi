@@ -65,6 +65,9 @@ import {
   agentWorkspaceDir,
   sharedSkillsDir,
 } from '@octopi-agent/engine/paths.js';
+import { ChannelStore } from '@octopi-agent/engine/harness/activation/channels/store.js';
+import { isSecretReference } from '@octopi-agent/engine/harness/activation/channels/types.js';
+import { writeEnvLine } from '@octopi-agent/engine/config-admin/onboarding-apply.js';
 
 export { DEFAULT_OCTOPI_HOME, OCTOPI_HOME_ENV, getOctopiHome };
 
@@ -149,18 +152,8 @@ export function generateDefaultConfig(
     effectPolicy: {
       mode: 'project',
     },
-    channels: [
-      {
-        type: 'http',
-        port: 18180,
-        // local=仅本机；lan=局域网访问
-        host: 'local',
-        path: '/messages',
-        // B-1（2026-11-18 拍板）：init 默认生成随机 apiKey（secure-by-default）；
-        // 局域网/远程访问凭此钥准入，审批归因 = 持钥方
-        apiKey: randomBytes(32).toString('base64url'),
-      },
-    ],
+    // channels 已迁出 octopi.json（arch/channels-store.md）：http 渠道落 ~/.octopi/channels/，
+    // B-1 随机 apiKey 由 ensureHttpChannel 写进 ~/.octopi/.env（${VAR} 引用形态），文件只存引用
     session: {
       dmScope: 'per-peer',
     },
@@ -168,7 +161,7 @@ export function generateDefaultConfig(
       auditDir: join(homeDir, 'audit'),
     },
     web: {
-      // local=仅本机；lan=局域网访问（需与 channels[].host 一致）
+      // local=仅本机；lan=局域网访问（需与 channels/ 的 http 记录 host 一致）
       host: 'local',
     },
     // 默认启用免费 DuckDuckGo；可改为 tavily/brave/serper 并配置 apiKey
@@ -413,18 +406,128 @@ export async function ensureAgentDirs(
 /**
  * 读取已有配置的产品语言（init 重入时保持 persona 产物语言一致）
  *
- * @param home - OCTOPI_HOME
+ * @param configPath - 配置文件路径（`-c` 下不一定是 `<home>/octopi.json`）
  * @returns 'zh' | 'en'；配置不存在或不可读/值非法时返回 undefined（走缺省）
  */
-function readConfigLanguage(home: string): ProductLang | undefined {
+function readConfigLanguage(configPath: string): ProductLang | undefined {
   try {
-    const raw = JSON.parse(readFileSync(join(home, 'octopi.json'), 'utf-8')) as {
+    const raw = JSON.parse(readFileSync(configPath, 'utf-8')) as {
       language?: unknown;
     };
     return raw.language === 'zh' || raw.language === 'en' ? raw.language : undefined;
   } catch {
     // 配置不存在/不可读/非 JSON：不阻塞初始化，按缺省语言走（随后会生成新配置）
     return undefined;
+  }
+}
+
+/**
+ * 确保 http 渠道记录存在（B-1 secure-by-default 的迁移后落点 + 旧安装桥）。
+ *
+ * channels 已迁出 octopi.json（arch/channels-store.md）：http 渠道声明落
+ * `<home>/channels/http.json`，文件只存引用形态（密钥红线：明文永不落渠道文件）。
+ *
+ * - 全新安装：B-1 随机准入钥走 `${VAR}` 红线形态、值落 `<home>/.env`（0600，与
+ *   provider key 同一部署面）——**不走凭证库**：vault 主密钥是用户部署前置
+ *   （docs/plugin-system.md，无自动生成器），fresh install 尚无，走 vault 会把
+ *   secure-by-default 变成 init 即炸。`.env` 装载链：loadConfig 起手 loadOctopiEnvFile。
+ * - 旧安装桥（octopi.json 尚有退役 channels[] 的存量）：按 legacy http 条目导入
+ *   （port/host/path/corsOrigins 原样；密钥引用形态原样、明文值原样落 .env），
+ *   不硬编码默认值覆盖用户既有设置、不与 `octopi migrate channels` 抢跑。
+ *
+ * 幂等：已有记录即不动；`.env` 已有同名键则沿用用户既有值（先保留再暴露）。
+ * 写序按 v0.147.2 口径：值先行、渠道文件写失败即回滚**本函数写入**的 .env 行
+ * （用户既有值不动；回滚尽力而为，失败由上层报错暴露）。
+ *
+ * @param home - OCTOPI_HOME（channels/ 与 .env 所在）
+ * @param configPath - 配置文件路径（读取退役 channels[] 的 legacy 条目）
+ * @returns 渠道文件路径与是否新建
+ */
+function ensureHttpChannel(home: string, configPath: string): { path: string; created: boolean } {
+  const recordPath = join(home, 'channels', 'http.json');
+  const store = new ChannelStore(join(home, 'channels'));
+  if (store.read('http') !== null) return { path: recordPath, created: false };
+
+  const legacy = readLegacyHttpEntry(configPath);
+  const legacyKey = typeof legacy?.apiKey === 'string' && legacy.apiKey !== '' ? legacy.apiKey : undefined;
+  const envKey = 'OCTOPI_HTTP_ACCESS_KEY';
+
+  let apiKeyRef: string;
+  let wroteEnv = false;
+  if (legacyKey !== undefined && isSecretReference(legacyKey)) {
+    apiKeyRef = legacyKey; // 引用形态原样（${cred:…} / ${VAR}）
+  } else {
+    if (!envHasKey(home, envKey)) {
+      // legacy 明文值原样保留（旧安装桥）；无 legacy 则生成随机钥（B-1）
+      writeEnvLine(home, `${envKey}=${legacyKey ?? randomBytes(32).toString('base64url')}`);
+      wroteEnv = true;
+    }
+    apiKeyRef = `\${${envKey}}`;
+  }
+  try {
+    store.create({
+      name: 'http',
+      type: 'http',
+      // local=仅本机；lan=局域网访问（缺省沿 legacy，无 legacy 用标准缺省）
+      port: typeof legacy?.port === 'number' ? legacy.port : 18180,
+      host: typeof legacy?.host === 'string' && legacy.host ? legacy.host : 'local',
+      path: typeof legacy?.path === 'string' && legacy.path ? legacy.path : '/messages',
+      ...(Array.isArray(legacy?.corsOrigins) ? { corsOrigins: legacy.corsOrigins as string[] } : {}),
+      // B-1（2026-11-18 拍板）：init 默认生成随机 apiKey（secure-by-default）；
+      // 局域网/远程访问凭此钥准入，审批归因 = 持钥方
+      apiKeyRef,
+    });
+  } catch (err) {
+    if (wroteEnv) removeEnvKey(home, envKey); // 零残留：渠道文件没落成，本函数写的钥行也不留
+    throw err;
+  }
+  return { path: recordPath, created: true };
+}
+
+/** 退役键 octopi.json channels[] 里的 legacy http 条目（旧安装桥输入；无则 undefined） */
+function readLegacyHttpEntry(configPath: string): {
+  apiKey?: unknown;
+  port?: unknown;
+  host?: unknown;
+  path?: unknown;
+  corsOrigins?: unknown;
+} | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(configPath, 'utf-8')) as { channels?: unknown };
+    if (!Array.isArray(raw.channels)) return undefined;
+    return raw.channels.find(
+      (c): c is Record<string, unknown> => !!c && typeof c === 'object' && (c as { type?: unknown }).type === 'http',
+    ) as ReturnType<typeof readLegacyHttpEntry>;
+  } catch {
+    return undefined; // 配置缺失/不可读 = 无 legacy（随后走全新安装缺省）
+  }
+}
+
+/** `.env` 里是否已有同名键（不覆盖用户既有部署；与 writeEnvLine 同一匹配口径） */
+function envHasKey(octopiHome: string, key: string): boolean {
+  try {
+    return readFileSync(join(octopiHome, '.env'), 'utf8')
+      .split('\n')
+      .some((l) => l.trim().replace(/^export\s+/, '').startsWith(`${key}=`));
+  } catch {
+    return false; // 无 .env = 没有既有键
+  }
+}
+
+/**
+ * 移除 `.env` 同名键并撤销其进程内生效值（回滚专用；尽力而为，失败不二次抛错掩盖根因）。
+ * 只应移除本函数刚写入的行——用户既有值由调用方的 wroteEnv 门禁保护（先保留再暴露）。
+ */
+function removeEnvKey(octopiHome: string, key: string): void {
+  delete process.env[key]; // writeEnvLine 同步进进程环境，回滚须一并撤销
+  try {
+    const envPath = join(octopiHome, '.env');
+    const kept = readFileSync(envPath, 'utf8')
+      .split('\n')
+      .filter((l) => !l.trim().replace(/^export\s+/, '').startsWith(`${key}=`));
+    writeFileSync(envPath, kept.join('\n'), { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    /* 回滚尽力而为：残留一行未被引用的密钥由上层报错暴露 */
   }
 }
 
@@ -447,6 +550,8 @@ export async function initOctopi(
     defaultAgentId?: string;
     /** persona 产物语言（缺省：已有配置 language，再缺省 zh） */
     lang?: ProductLang;
+    /** 配置文件落点（缺省 `<home>/octopi.json`；`-c` 只挪配置文件——其余产物恒落 home，M6） */
+    configPath?: string;
   } = {},
 ): Promise<{
   homeDir: string;
@@ -457,13 +562,14 @@ export async function initOctopi(
 }> {
   const home = homeDir ? resolve(homeDir) : getOctopiHome();
   const { generateConfig = true, defaultAgentId = 'default' } = options;
+  const configPath = options.configPath ? resolve(options.configPath) : join(home, 'octopi.json');
   // 产物语言：显式 options > 已有配置 language > zh（产品缺省）
-  const lang = options.lang ?? readConfigLanguage(home) ?? 'zh';
+  const lang = options.lang ?? readConfigLanguage(configPath) ?? 'zh';
 
   const created: string[] = [];
   const existed: string[] = [];
   // isFresh = 初始化前配置文件不存在（说明是全新安装）
-  const isFresh = !existsSync(join(home, 'octopi.json'));
+  const isFresh = !existsSync(configPath);
 
   // 1. 系统根目录
   ensureDirTracked(home, created, existed);
@@ -485,13 +591,20 @@ export async function initOctopi(
   existed.push(...agentResult.existed);
 
   // 4. 配置文件
-  const configPath = join(home, 'octopi.json');
   if (generateConfig && !existsSync(configPath)) {
     const config = generateDefaultConfig(home, defaultAgentId, lang);
     writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', 'utf-8');
     created.push(configPath);
   } else if (existsSync(configPath)) {
     existed.push(configPath);
+  }
+
+  // 5. http 渠道记录（channels/ 真源；B-1 随机 apiKey → .env，文件只存引用）
+  // 幂等 + 旧安装桥：已有记录即不动；存量 channels[] 按其值导入（不硬编码默认值
+  // 覆盖用户既有设置、不与 `octopi migrate channels` 抢跑）
+  if (generateConfig) {
+    const channel = ensureHttpChannel(home, configPath);
+    (channel.created ? created : existed).push(channel.path);
   }
 
   return { homeDir: home, created, existed, configPath, isFresh };

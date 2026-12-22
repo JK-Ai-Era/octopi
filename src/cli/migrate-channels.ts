@@ -83,6 +83,7 @@ async function migrateChannels(args: {
   const vault = await CredentialStore.openDefault(home);
   let failed = 0;
   let migrated = 0;
+  let skipped = 0;
   for (const [i, entryUnknown] of entries.entries()) {
     const label = `channels[${i}]`;
     if (typeof entryUnknown !== 'object' || entryUnknown === null || Array.isArray(entryUnknown)) {
@@ -99,6 +100,7 @@ async function migrateChannels(args: {
     }
     if (store.read(name) !== null) {
       console.log(`  ${label} → ${name}: SKIPPED (channels/${name}.json already exists; re-run is idempotent)`);
+      skipped += 1;
       continue;
     }
     // 密钥处置：引用形态原样；明文 → 凭证库 channel-<name>（vault 先行+失败回滚）
@@ -146,7 +148,7 @@ async function migrateChannels(args: {
 
   if (failed > 0) {
     console.log(
-      `\nmigrate channels: ${migrated} migrated, ${failed} failed — channels[] kept in octopi.json ` +
+      `\nmigrate channels: ${migrated} migrated, ${skipped} skipped, ${failed} failed — channels[] kept in octopi.json ` +
         '(retired and ignored at boot). Fix the failed entries and re-run.',
     );
     process.exitCode = 1;
@@ -165,6 +167,13 @@ async function migrateChannels(args: {
     `\nmigrate channels: ${migrated} entr${migrated === 1 ? 'y' : 'ies'} migrated; ` +
       `channels[] removed from ${configPath} (backup: ${backupPath}). Restart the gateway to load the new home.`,
   );
+  if (skipped > 0) {
+    // SKIPPED 条目的 legacy 值随 channels[] 删除而离开配置——明说去向，不静默丢
+    console.log(
+      `  note: ${skipped} skipped entr${skipped === 1 ? 'y' : 'ies'} (record already existed) — their legacy values ` +
+        `were dropped from octopi.json and live only in the backup (${backupPath}); the existing channels/<name>.json wins.`,
+    );
+  }
 }
 
 /**

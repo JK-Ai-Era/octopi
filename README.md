@@ -89,8 +89,9 @@ language → deployment mode → model provider → API key → model
   config through the console) — the CLI wizard does not hot-apply.
 
 When the wizard finishes it offers to start services and to chat right away,
-and prints the console access key (the random `channels[type=http].apiKey`
-scaffolded for you). Local access needs nothing; for LAN or remote access paste
+and prints the console access key (a random key scaffolded for you — its
+reference lives in the channel record under `~/.octopi/channels/`, the value in
+`~/.octopi/.env`). Local access needs nothing; for LAN or remote access paste
 that key into the WebUI login page's "Access key" field.
 
 ```bash

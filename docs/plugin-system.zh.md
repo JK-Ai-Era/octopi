@@ -274,16 +274,14 @@ api.registerChannel('feishu', async (context) => {
 ```
 
 ```jsonc
-// octopi.json —— 通过 `plugin` 引用贡献（与 `type` 二选一）
+// ~/.octopi/channels/<name>.json —— 一渠道实例一文件（octopi.json 的 `channels[]`
+// 已退役——存量用 `octopi migrate channels` 迁移；密钥只存 apiKeyRef：
+// ${cred:NAME} / ${VAR}，明文永不落文件）
 {
-  "channels": [
-    {
-      "plugin": "feishu",
-      "apiKey": "${FEISHU_APP_SECRET}",
-      "options": { "appId": "cli_xxx", "policy": { "dmMode": "allowlist", "dmAllowlist": ["ou_…"] } }
-    }
-  ],
-  "session": { "dmScope": "per-conversation" }
+  "name": "feishu-work",
+  "plugin": "feishu",
+  "apiKeyRef": "${FEISHU_APP_SECRET}",
+  "options": { "appId": "cli_xxx", "policy": { "dmMode": "allowlist", "dmAllowlist": ["ou_…"] } }
 }
 ```
 

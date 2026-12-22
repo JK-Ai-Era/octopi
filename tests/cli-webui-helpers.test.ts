@@ -2,7 +2,7 @@
  * CLI Web UI 目录探测 / PID 文件测试
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -291,20 +291,46 @@ describe('gatewayConfigScript（/octopi-config.js 运行时下发）', () => {
   });
 });
 
-describe('readGatewayPort', () => {
-  test('reads channels[type=http].port from config', () => {
+describe('readGatewayPort（channels/ 真源 + gateway.port 覆盖）', () => {
+  function seedHttp(home: string, record: Record<string, unknown>): void {
+    mkdirSync(join(home, 'channels'), { recursive: true });
+    writeFileSync(
+      join(home, 'channels', 'http.json'),
+      JSON.stringify({ name: 'http', type: 'http', ...record }),
+      'utf8',
+    );
+  }
+
+  test('reads the http record port from the channels/ store', () => {
+    const home = join(tempDir, 'home-port');
+    seedHttp(home, { port: 3000, path: '/messages' });
+    vi.stubEnv('OCTOPI_HOME', home);
     const p = join(tempDir, 'gw.json');
-    writeFileSync(p, JSON.stringify({ channels: [{ type: 'http', port: 3000, path: '/messages' }] }));
+    writeFileSync(p, JSON.stringify({}));
     expect(readGatewayPort(p)).toBe(3000);
+    vi.unstubAllEnvs();
   });
 
-  test('returns undefined when channel/port missing or invalid', () => {
+  test('gateway.port（进程面覆盖）优先于渠道记录', () => {
+    const home = join(tempDir, 'home-override');
+    seedHttp(home, { port: 3000 });
+    vi.stubEnv('OCTOPI_HOME', home);
+    const p = join(tempDir, 'gw-override.json');
+    writeFileSync(p, JSON.stringify({ gateway: { port: 4000 } }));
+    expect(readGatewayPort(p)).toBe(4000);
+    vi.unstubAllEnvs();
+  });
+
+  test('returns undefined when record/port missing or invalid（退役 octopi.json channels[] 不读）', () => {
+    const home = join(tempDir, 'home-none');
+    mkdirSync(join(home, 'channels'), { recursive: true });
+    vi.stubEnv('OCTOPI_HOME', home);
     const p = join(tempDir, 'gw-none.json');
-    writeFileSync(p, JSON.stringify({ web: { port: 8180 } }));
-    expect(readGatewayPort(p)).toBeUndefined();
-    writeFileSync(p, JSON.stringify({ channels: [{ type: 'http', port: 70000 }] }));
+    // 退役键里的端口不得再被读取；web.port 也不是 gateway 端口
+    writeFileSync(p, JSON.stringify({ web: { port: 8180 }, channels: [{ type: 'http', port: 3000 }] }));
     expect(readGatewayPort(p)).toBeUndefined();
     expect(readGatewayPort(join(tempDir, 'not-exists.json'))).toBeUndefined();
+    vi.unstubAllEnvs();
   });
 });
 
@@ -414,18 +440,41 @@ describe('webUiServeArgs（serve-webui argv 拼装）', () => {
   });
 });
 
-describe('resolveGatewayApiKey（channels[type=http].apiKey 解析）', () => {
-  test('http 通道配置了 apiKey 时原样返回', () => {
-    expect(
-      resolveGatewayApiKey({ channels: [{ type: 'http', port: 18180, apiKey: 'k-1' }] }),
-    ).toBe('k-1');
+describe('resolveGatewayApiKey（channels/ 真源 apiKeyRef 展开值）', () => {
+  test('http 记录引用可解析时返回生效值', () => {
+    const home = join(tempDir, 'home-key');
+    mkdirSync(join(home, 'channels'), { recursive: true });
+    writeFileSync(
+      join(home, 'channels', 'http.json'),
+      JSON.stringify({ name: 'http', type: 'http', apiKeyRef: '${OCTOPI_TEST_GW_KEY}' }),
+      'utf8',
+    );
+    vi.stubEnv('OCTOPI_HOME', home);
+    vi.stubEnv('OCTOPI_TEST_GW_KEY', 'k-1');
+    expect(resolveGatewayApiKey()).toBe('k-1');
+    vi.unstubAllEnvs();
   });
 
-  test('未配置 / 空串 / 非 http 通道 / 无 channels 均返回 undefined', () => {
-    expect(resolveGatewayApiKey({ channels: [{ type: 'http', port: 18180 }] })).toBeUndefined();
-    expect(resolveGatewayApiKey({ channels: [{ type: 'http', apiKey: '' }] })).toBeUndefined();
-    expect(resolveGatewayApiKey({ channels: [{ type: 'ws', apiKey: 'k-1' }] })).toBeUndefined();
-    expect(resolveGatewayApiKey({})).toBeUndefined();
+  test('未配置 / 未解析引用 / 非 http 记录 / 退役 octopi.json channels[] 均返回 undefined', () => {
+    const home = join(tempDir, 'home-nokey');
+    mkdirSync(join(home, 'channels'), { recursive: true });
+    vi.stubEnv('OCTOPI_HOME', home);
+    // 退役键里的死钥不得当接入钥（gateway 已不强制它）
+    writeFileSync(join(home, 'octopi.json'), JSON.stringify({ channels: [{ type: 'http', apiKey: 'dead-key' }] }));
+    expect(resolveGatewayApiKey()).toBeUndefined();
+    // 非 http 记录的钥不是控制台接入钥
+    writeFileSync(
+      join(home, 'channels', 'weixin.json'),
+      JSON.stringify({ name: 'weixin', plugin: 'weixin', apiKeyRef: '${OCTOPI_TEST_GW_KEY}' }),
+    );
+    expect(resolveGatewayApiKey()).toBeUndefined();
+    // 未解析引用不冒充钥
+    writeFileSync(
+      join(home, 'channels', 'http.json'),
+      JSON.stringify({ name: 'http', type: 'http', apiKeyRef: '${OCTOPI_TEST_GW_MISSING}' }),
+    );
+    expect(resolveGatewayApiKey()).toBeUndefined();
+    vi.unstubAllEnvs();
   });
 });
 

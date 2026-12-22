@@ -22,6 +22,7 @@ import { setupWizardUrl, readSetupToken } from './helpers.js';
 import { loadConfig, toGatewayConfig, resolveConfigFilePath } from '../config.js';
 import { resolveListenConfig } from './listen-config.js';
 import { ChannelStore } from '@octopi-agent/engine/harness/activation/channels/store.js';
+import { readHttpChannelEntry } from '@octopi-agent/engine/config-admin/channel-http.js';
 import { assembleGlobalTools } from '@octopi-agent/engine/integration/tools/assemble.js';
 import { createArchiveHistorySource } from '@octopi-agent/engine/integration/storage/archives/history-source.js';
 import {
@@ -98,15 +99,9 @@ export function resolveListenPort(
 ): number {
   if (args.port) return args.port;
   const path = configPath ?? args.config;
-  // http 渠道端口来源 = ~/.octopi/channels/ 的 type:'http' 条目（octopi.json channels[] 已退役不读）
+  // http 渠道端口来源 = channels/ 真源（读取单源 readHttpChannelEntry；octopi.json channels[] 已退役不读）
   // 独立于 config 文件存在性：config 不可读时仍按 store 的 http 段解析
-  let httpChannel: { host?: string; port?: number } | undefined;
-  try {
-    const rec = new ChannelStore(join(getOctopiHome(), 'channels'))
-      .load()
-      .records.find((r) => r.channel.type === 'http');
-    if (rec) httpChannel = { host: rec.channel.host, port: rec.channel.port };
-  } catch { /* store 不可读时回落缺省端口 */ }
+  const httpChannel = readHttpChannelEntry(getOctopiHome()).entry;
   try {
     const config = loadConfig(path);
     const gatewayOverride = (config as { gateway?: { port?: number } }).gateway;
@@ -833,7 +828,7 @@ export async function serveStartCommand(
     console.error("   1. Stop the occupying process, then run 'octopi serve start' again");
     console.error(`   2. Start on another port:       octopi serve start --port ${port + 1}`);
     console.error(
-      `   3. Change the port permanently: set gateway.port or channels[type=http].port in ${configPath ?? 'your config'}`,
+      `   3. Change the port permanently: set gateway.port in ${configPath ?? 'your config'} or edit the http channel record under ${join(getOctopiHome(), 'channels')}`,
     );
     process.exit(1);
   }
@@ -1649,9 +1644,8 @@ async function startGatewayBlocking(
   const { mergeChannelEntries, legacyChannelsNotice } = await import(
     '@octopi-agent/engine/harness/activation/channels/sources.js'
   );
-  const { expandEnvPlaceholders } = await import('@octopi-agent/engine/config-admin/env.js');
-  const { resolveCredentialRefSync } = await import(
-    '@octopi-agent/engine/harness/governance/credentials/vault-ref.js'
+  const { expandChannelEntryApiKey } = await import(
+    '@octopi-agent/engine/config-admin/channel-http.js'
   );
   const channelStore = new ChannelStore(join(getOctopiHome(), 'channels'));
   const storeLoad = channelStore.load();
@@ -1668,9 +1662,7 @@ async function startGatewayBlocking(
   const channelEntries = mergeChannelEntries(storeLoad.records).entries.map((sourced) => {
     const entry = { ...sourced.entry } as { apiKey?: string };
     if (typeof entry.apiKey === 'string' && entry.apiKey !== '') {
-      entry.apiKey = expandEnvPlaceholders(entry.apiKey, {
-        resolveCredentialRef: (name) => resolveCredentialRefSync(getOctopiHome(), name),
-      });
+      entry.apiKey = expandChannelEntryApiKey(entry.apiKey, getOctopiHome());
     }
     return { ...sourced, entry: entry as Record<string, unknown> };
   });
@@ -1694,7 +1686,7 @@ async function startGatewayBlocking(
     webHost: config.web?.host,
   });
   const listenPort = listenCfg.port;
-  // web.host 可作 Gateway HTTP 的缺省（局域网访问两者都要放开）；channels[].host 优先
+  // web.host 可作 Gateway HTTP 的缺省（局域网访问两者都要放开）；channels/ http 记录 host 优先
   const listenHostConfig = listenCfg.host;
   if (listenCfg.enabled) {
     const { HttpChannelAdapter } = await import('@octopi-agent/gateway/protocols/http.js');
@@ -1795,11 +1787,11 @@ async function startGatewayBlocking(
       // 非回环 = console 对网络敞开且审批匿名，必须大字告警。
       if (isLoopbackListenHost(listenHost)) {
         console.warn(
-          '⚠️  Gateway HTTP listener has NO apiKey (channels[type=http].apiKey): console/config API is unauthenticated — local use only, configure an apiKey otherwise.',
+          '⚠️  Gateway HTTP listener has NO apiKey (channels/ http 记录的 apiKeyRef): console/config API is unauthenticated — local use only, configure an apiKeyRef otherwise.',
         );
       } else {
         console.warn(
-          '🚨 Gateway HTTP listener is NETWORK-FACING WITHOUT apiKey (channels[type=http].apiKey): the console is OPEN to anyone who can reach this port and approvals are anonymous (confirmedBy=unauthenticated). Set an apiKey — anyone on the network can drive agents and approve high-risk actions.',
+          '🚨 Gateway HTTP listener is NETWORK-FACING WITHOUT apiKey (channels/ http 记录的 apiKeyRef): the console is OPEN to anyone who can reach this port and approvals are anonymous (confirmedBy=unauthenticated). Set an apiKeyRef — anyone on the network can drive agents and approve high-risk actions.',
         );
       }
     }

@@ -6,6 +6,64 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.160.5 (2026-12-23)
+
+### fix(cli): sync all init-path surfaces with the channels migration (B-1 key, TUI/WebUI auth, M12 bind check, -c home)
+
+The channels migration (arch/channels-store.md) moved channel records out of
+octopi.json into `~/.octopi/channels/`, but several init-path readers/writers
+never followed. Users saw `未知配置键：channels` on every fresh install — and the
+damage went deeper than the warning:
+
+- **B-1 console access key was silently dead.** `octopi init` scaffolded the
+  random key into the retired `channels[]` key where nothing enforces it — the
+  console ran unauthenticated while the wizard displayed a key that did nothing.
+  The scaffold now writes `channels/http.json` (`apiKeyRef` in `${VAR}` form)
+  with the value in `~/.octopi/.env` (0600). Rationale: the credential-vault
+  master key is a user-deployed precondition with no auto-bootstrap
+  (docs/plugin-system.md) — vault storage would make fresh init throw; the
+  `${VAR}` form is sanctioned by the apiKeyRef red line and matches the
+  provider-key deployment surface.
+- **`octopi chat` (TUI) regression fixed**: `resolveGatewayApiKey` read the
+  retired key, so on fresh installs the TUI connected without auth and was
+  rejected. `resolveGatewayUrl` port fallback likewise (now `gateway.port` >
+  channels/ record > 18180, matching listen-config priority).
+- **WebUI local-key injection + gateway port** (`readConfigWebSettings` /
+  `readGatewayPort`) read the retired key: fresh installs hit the login wall
+  despite README's "local needs nothing"; un-migrated installs had the dead key
+  injected into the browser. Both now read the channels/ store.
+- **M12 remote-bind check was bypassable** (`isRemoteBind`): it compared literal
+  `lan`/`0.0.0.0` only and ignored `gateway.host` (the highest-priority listener
+  host). Now any of gateway.host / http record host / web.host being non-loopback
+  (`isLanHost` — concrete IPs included) triggers the personal-mode password
+  requirement. First test coverage for this security check.
+- **`-c` home split fixed** (M6 invariant): `octopi init -c /path/octopi.json`
+  wrote channels/ and .env beside the config while the runtime reads
+  OCTOPI_HOME. `initOctopi` now takes a `configPath` option — only the config
+  file moves with `-c`; all artifacts land in OCTOPI_HOME.
+- **Legacy bridge**: re-running `octopi init` on an install whose octopi.json
+  still carries `channels[]` imports the legacy http entry (port/host/path/
+  corsOrigins and key value preserved; ref forms kept as-is) instead of
+  hardcoding defaults over user settings. `octopi migrate channels` now reports
+  skipped entries and where their legacy values went (the `.bak`) instead of
+  dropping them silently.
+- Single-source reader `config-admin/channel-http.ts` now backs every http
+  channel lookup (console key, remote bind, port resolution, TUI, WebUI,
+  daemon). Read side never throws (broken channel file ⇒ `unreadable`, not
+  `none`); assembly side (daemon) stays fail-loud. Unresolved refs normalize to
+  the literal form so the "contains ${" contract is sound. Retired
+  `octopi.json channels[]` is never read as live config anywhere (pinned).
+- Stale copy swept (EN+ZH where applicable): daemon unauthenticated warnings,
+  wizard key-reveal guidance (vault/.env/env-var; cred-vs-env remediation),
+  README, docs/plugin-system channel examples. Follow-up: plugin READMEs
+  (feishu/weixin) still show pre-migration `channels[]` examples.
+- Tests: console-access-key (9), onboarding-access-key (7),
+  init-default-config (8: B-1 randomness/idempotency/.env preservation/legacy
+  bridge ×2/rollback), onboarding-remote-bind (7: M12 bypass pins),
+  cli-webui-helpers (5 reworked to the store), onboarding-web (scaffold shape).
+
+---
+
 ## v0.160.4 (2026-12-23)
 
 ### feat(cli): init wizard asks for provider access mode (subscription gateways / protocol variants)

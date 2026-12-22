@@ -13,6 +13,7 @@ import {
 } from '@octopi-agent/engine/config.js';
 import { ensureDaemonConfig } from './daemon.js';
 import { getOctopiHome } from '@octopi-agent/engine/paths.js';
+import { readHttpChannelEntry } from '@octopi-agent/engine/config-admin/channel-http.js';
 import {
   findWebDist,
   startWebUi,
@@ -82,19 +83,16 @@ function readConfigWebSettings(configPath?: string): {
         `⚠️  web.gitStatusPollSeconds 非法（${JSON.stringify(poll)}），忽略并使用默认 ${DEFAULT_GIT_STATUS_POLL_SECONDS}s`,
       );
     }
-    const httpChannel = Array.isArray(raw.channels)
-      ? (raw.channels.find(
-          (c): c is Record<string, unknown> =>
-            !!c && typeof c === 'object' && (c as { type?: unknown }).type === 'http',
-        ) ?? null)
-      : null;
-    // 与 daemon 监听同序：gateway.port（进程面覆盖）> channels[type=http].port（listen-config.ts）
+    // http 渠道来源 = channels/ 真源（octopi.json channels[] 已退役不读——退役键里的
+    // apiKey 已不被强制，注入浏览器只会造成认证失败并把死钥回显进页面）
+    const httpEntry = readHttpChannelEntry(getOctopiHome()).entry;
+    // 与 daemon 监听同序：gateway.port（进程面覆盖）> channels/ http 记录 port（listen-config.ts）
     const gatewayOverridePort =
       raw.gateway && typeof raw.gateway === 'object' && typeof (raw.gateway as { port?: unknown }).port === 'number'
         ? (raw.gateway as { port: number }).port
         : undefined;
     const gatewayPort =
-      gatewayOverridePort ?? (typeof httpChannel?.port === 'number' ? httpChannel.port : undefined);
+      gatewayOverridePort ?? (typeof httpEntry?.port === 'number' ? httpEntry.port : undefined);
     const gatewayUrl =
       typeof raw.web?.gatewayUrl === 'string' && raw.web.gatewayUrl.trim()
         ? raw.web.gatewayUrl.trim().replace(/\/$/, '')
@@ -102,8 +100,8 @@ function readConfigWebSettings(configPath?: string): {
     // §7b 三层①：仅本机部署下发控制台钥匙（web.host localhost）；lan/0.0.0.0 不注入防公网泄漏
     const webHostIsLocal = host === undefined || host === 'localhost' || host === 'local';
     const gatewayApiKey =
-      webHostIsLocal && typeof httpChannel?.apiKey === 'string' && httpChannel.apiKey
-        ? httpChannel.apiKey
+      webHostIsLocal && typeof httpEntry?.apiKey === 'string' && httpEntry.apiKey && !httpEntry.apiKey.includes('${')
+        ? httpEntry.apiKey
         : undefined;
     return {
       dir,

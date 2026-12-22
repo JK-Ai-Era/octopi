@@ -13,6 +13,8 @@ import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { restrictToOwner } from '../file-mode.js';
 import { join } from 'node:path';
 import { apiKeyEnvVar, assembleOnboarding } from './onboarding.js';
+import { readHttpChannelEntry } from './channel-http.js';
+import { isLanHost } from '../config.js';
 import { MIN_ADMIN_PASSWORD_LENGTH, checkAdminPassword } from './password-policy.js';
 import type { OnboardingChoices, OnboardingOutput } from './onboarding.js';
 import { expandEnvValues } from './env.js';
@@ -213,23 +215,34 @@ export async function probeProvider(choices: OnboardingChoices): Promise<'ok' | 
 }
 
 /**
- * 配置里是否绑定非本机地址（M12：personal 远程绑定强制设密码的判定）
+ * 是否绑定非本机地址（M12：personal 远程绑定强制设密码的判定）
  *
- * @param configPath - 配置文件路径
- * @returns web/channels 任一 host 为 lan/0.0.0.0 时 true
+ * 三面取或（任一面远程暴露即算）：gateway.host（listen-config 最高优先）、
+ * http 渠道 host（channels/ 真源）、web.host（webui 监听 + gateway 缺省）。
+ * host 判定复用 isLanHost：具体 IP/主机名也算远程，不止 lan/0.0.0.0 字面量
+ * （此前字面量比较可被 `web.host: 192.168.x.x` 绕过）。
+ *
+ * @param octopiHome - OCTOPI_HOME（channels/ 真源：http 渠道 host）
+ * @param configPath - 配置文件路径（gateway.host / web.host）
+ * @returns 任一绑定面对局域网/远程开放时 true
  */
-export function isRemoteBind(configPath: string): boolean {
+export function isRemoteBind(octopiHome: string, configPath: string): boolean {
+  let gatewayHost: string | undefined;
+  let webHost: string | undefined;
   try {
     const raw = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      gateway?: { host?: string };
       web?: { host?: string };
-      channels?: Array<{ type?: string; host?: string }>;
     };
-    const hosts = [raw.web?.host, ...(raw.channels ?? []).map((c) => c.host)];
-    return hosts.some((h) => h === 'lan' || h === '0.0.0.0');
+    gatewayHost = raw.gateway?.host;
+    webHost = raw.web?.host;
   } catch {
-    // 配置缺失/不可读 = 无从判定远程绑定；按「本机」处理（不是错误路径：首启时配置可能刚脚手架）
-    return false;
+    // 配置缺失/不可读 = 无从判定配置面；渠道面照常判定（不是错误路径：首启时配置可能刚脚手架）
   }
+  // 渠道 host 来自 channels/ 真源（octopi.json channels[] 已退役不读）
+  const { entry } = readHttpChannelEntry(octopiHome);
+  const hosts = [gatewayHost, entry?.host, webHost];
+  return hosts.some((h) => isLanHost(h));
 }
 
 /**
@@ -240,12 +253,13 @@ export function isRemoteBind(configPath: string): boolean {
  * 导致个人+远程绑定时界面没有密码框、提交才被拒——用户无从修正。
  *
  * @param deploymentMode - 所选部署模式
+ * @param octopiHome - OCTOPI_HOME（判定远程绑定）
  * @param configPath - 配置文件路径（判定远程绑定）
  * @returns 是否需要密码
  */
-export function requiresAdminPassword(deploymentMode: string, configPath: string): boolean {
+export function requiresAdminPassword(deploymentMode: string, octopiHome: string, configPath: string): boolean {
   if (deploymentMode !== 'personal') return true;
-  return isRemoteBind(configPath);
+  return isRemoteBind(octopiHome, configPath);
 }
 
 /** applyOnboarding 依赖（渲染器/宿主注入；测试可替换） */
@@ -269,7 +283,7 @@ export async function applyOnboarding(choices: OnboardingChoices, deps: ApplyOnb
   // M-4：个人模式 + 远程绑定 = 裸奔，强制设密码（M12 服务端 enforce——CLI/Web 同受，此前只在 CLI 渲染层）
   if (
     choices.deploymentMode === 'personal' &&
-    isRemoteBind(deps.configPath) &&
+    isRemoteBind(deps.octopiHome, deps.configPath) &&
     !String(choices.adminPassword ?? '').trim()
   ) {
     throw new Error('onboarding_password_required: 远程可访问的个人部署必须设置密码（否则任何人可直接使用）');

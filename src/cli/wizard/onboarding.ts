@@ -36,6 +36,7 @@ import type { ApplyOnboardingDeps } from '@octopi-agent/engine/config-admin/onbo
 import type { ProductLang } from '@octopi-agent/engine/config-admin/i18n.js';
 import { OctopiConfigSchema } from '../../config-schema/index.js';
 import { readConsoleAccessKey } from '@octopi-agent/engine/config-admin/console-access-key.js';
+import { join } from 'node:path';
 import { listProviderAccessModes, resolvePresetMode } from '@octopi-agent/engine/config-admin/model-presets.js';
 import { probeWebUiIdentity, resolveWebUiPort, resolveWebUiProbeHost } from '../webui.js';
 import { askText, choose, closePrompts, confirm, stdinExhausted } from './prompt.js';
@@ -98,23 +99,23 @@ function spawnCli(args: string[]): Promise<number> {
 }
 
 /**
- * 初始化收尾：把随机生成的控制台访问密钥（channels[type=http].apiKey）亮出来。
- * 新用户未必知道配置文件在哪——密钥直接展示 + 指路 WebUI 登录页「访问密钥」栏。
+ * 初始化收尾：把随机生成的控制台访问密钥（channels/ http 记录 apiKeyRef 的生效值）亮出来。
+ * 新用户未必知道密钥存在哪——密钥直接展示 + 指路 WebUI 登录页「访问密钥」栏。
  *
  * 幂等：同一配置路径只打印一次（first-chat 与向导早退出口都可能走到）。
  * 生效值与 daemon 同源展开 `${VAR}` 占位符（loadConfig 口径）；取不到钥时
  * 明说「无鉴权/环境变量未解析」，不指路一个不存在的密钥。
  *
- * @param configPath - 配置文件路径
+ * @param octopiHome - OCTOPI_HOME（channels/ 与凭证库所在）
  * @param zh - 是否中文文案
  */
 const accessInfoPrinted = new Set<string>();
 
-export function printConsoleAccessInfo(configPath: string, zh: boolean): void {
-  if (accessInfoPrinted.has(configPath)) return;
-  accessInfoPrinted.add(configPath);
+export function printConsoleAccessInfo(octopiHome: string, zh: boolean): void {
+  if (accessInfoPrinted.has(octopiHome)) return;
+  accessInfoPrinted.add(octopiHome);
   // 判定单源在 engine `readConsoleAccessKey`（Web 向导完成页共用同一口径）
-  const accessKey = readConsoleAccessKey(configPath);
+  const accessKey = readConsoleAccessKey(octopiHome);
   switch (accessKey.kind) {
     case 'key': {
       console.log('');
@@ -123,8 +124,8 @@ export function printConsoleAccessInfo(configPath: string, zh: boolean): void {
       if (accessKey.value !== accessKey.source) {
         console.log(
           zh
-            ? `   （已从环境变量解析：${accessKey.source}）`
-            : `   (resolved from environment: ${accessKey.source})`,
+            ? `   （已从引用解析：${accessKey.source}）`
+            : `   (resolved from reference: ${accessKey.source})`,
         );
       }
       console.log(
@@ -134,18 +135,23 @@ export function printConsoleAccessInfo(configPath: string, zh: boolean): void {
       );
       console.log(
         zh
-          ? `   密钥在配置文件里：${configPath}（channels[type=http].apiKey）`
-          : `   The key lives in the config file: ${configPath} (channels[type=http].apiKey)`,
+          ? `   密钥以引用形态存于渠道文件 ${join(octopiHome, 'channels', 'http.json')}；明文值在凭证库 / .env / 环境变量（视引用而定）。`
+          : `   The channel file ${join(octopiHome, 'channels', 'http.json')} stores only a reference; the secret lives in the credential vault, .env, or an environment variable (depending on the reference).`,
       );
       return;
     }
     case 'env-ref': {
-      // env 引用但当前环境解析不出值：指名来源，不打印假钥
+      // 引用解析不出值（${VAR} 未设 / 凭证库缺名或主密钥未部署）：指名来源与处置，不打印假钥
+      const isCred = accessKey.ref.startsWith('${cred:');
       console.log('');
       console.log(
         zh
-          ? `   ℹ️ 访问密钥由环境变量提供（${accessKey.ref}），当前环境未解析出值——登录页请填该变量的实际值。`
-          : `   ℹ️ The access key comes from an environment variable (${accessKey.ref}), unresolved in this environment — enter its actual value on the login page.`,
+          ? isCred
+            ? `   ℹ️ 访问密钥在凭证库（${accessKey.ref}），当前解析不出——请确认凭证库主密钥已部署（OCTOPI_CREDENTIALS_KEY[_FILE]）且该凭证名存在；登录页填该凭证的实际值。`
+            : `   ℹ️ 访问密钥由环境变量提供（${accessKey.ref}），当前环境未解析出值——登录页请填该变量的实际值。`
+          : isCred
+            ? `   ℹ️ The access key lives in the credential vault (${accessKey.ref}) but cannot be resolved — check the vault master key (OCTOPI_CREDENTIALS_KEY[_FILE]) and the credential name; enter the credential's actual value on the login page.`
+            : `   ℹ️ The access key comes from an environment variable (${accessKey.ref}), unresolved in this environment — enter its actual value on the login page.`,
       );
       return;
     }
@@ -153,16 +159,16 @@ export function printConsoleAccessInfo(configPath: string, zh: boolean): void {
       console.log('');
       console.log(
         zh
-          ? '   ℹ️ 配置未设访问密钥（channels[type=http].apiKey）——无鉴权模式，登录页无需填写；如需准入控制请配置 apiKey 后重启服务。'
-          : '   ℹ️ No access key configured (channels[type=http].apiKey) — unauthenticated mode, nothing to enter on the login page; configure an apiKey and restart for access control.',
+          ? '   ℹ️ 未设访问密钥（channels/http.json 的 apiKeyRef）——无鉴权模式，登录页无需填写；如需准入控制请给 http 渠道配置 apiKeyRef 后重启服务。'
+          : '   ℹ️ No access key configured (apiKeyRef in channels/http.json) — unauthenticated mode, nothing to enter on the login page; configure an apiKeyRef and restart for access control.',
       );
       return;
     }
     case 'unreadable': {
       console.log(
         zh
-          ? `   密钥在配置文件里：${configPath}（channels[type=http].apiKey）`
-          : `   The key lives in the config file: ${configPath} (channels[type=http].apiKey)`,
+          ? `   ⚠️ 读不到访问密钥：${join(octopiHome, 'channels')} 下有渠道文件损坏/不可读——修复或删除后重试（不谎报「无密钥」）。`
+          : `   ⚠️ Cannot read the access key: a channel file under ${join(octopiHome, 'channels')} is broken/unreadable — fix or remove it and retry (we will not pretend there is no key).`,
       );
       return;
     }
@@ -225,7 +231,7 @@ async function runInteractive(opts: RunOnboardingOptions): Promise<OnboardingRes
   // 早退出口（probe 失败「保存并退出」/EOF/回退耗尽）同样亮钥——向导之前的脚手架
   // 已生成随机 apiKey，锁在配置文件里不亮出来正是本次要消灭的锁定场景。
   // first-chat 步已打印过时幂等跳过。
-  printConsoleAccessInfo(opts.configPath, choices.lang === 'zh');
+  printConsoleAccessInfo(opts.octopiHome, choices.lang === 'zh');
   return { configPath: opts.configPath, launchChat, completed: state.completed, saved };
 }
 
@@ -295,7 +301,7 @@ export async function runStep(
         }
       } else {
         // M12：personal 远程绑定不裸奔——检测 channels/web 的 host，非 local 强制设密码
-        const remote = isRemoteBind(opts.configPath);
+        const remote = isRemoteBind(opts.octopiHome, opts.configPath);
         if (remote) {
           console.log(zh ? '⚠️ 检测到服务绑定非本机地址——个人模式远程暴露必须设密码。' : '⚠️ Remote bind detected — personal mode requires a password when exposed.');
           for (;;) {
@@ -533,7 +539,7 @@ export async function runStep(
             : '\n🎉 Configuration is ready! The Web UI is not running yet — run octopi webui start to open it, or run octopi chat.',
       );
       // 收尾亮钥：新用户未必找得到配置文件——直接展示 + 指路登录页
-      printConsoleAccessInfo(opts.configPath, zh);
+      printConsoleAccessInfo(opts.octopiHome, zh);
       const launch = await confirm(zh ? '现在就在终端里聊几句？' : 'Chat in the terminal now?', { defaultYes: true });
       return { event: { kind: 'next' }, launchChat: launch };
     }
@@ -584,7 +590,7 @@ async function runNonInteractive(opts: RunOnboardingOptions): Promise<Onboarding
     );
   }
   // --yes 也亮钥：非交互流程同样以「用户拿到访问密钥」收尾
-  printConsoleAccessInfo(opts.configPath, choices.lang !== 'en');
+  printConsoleAccessInfo(opts.octopiHome, choices.lang !== 'en');
   return { configPath: opts.configPath, launchChat: false, completed: true, saved: true };
 }
 

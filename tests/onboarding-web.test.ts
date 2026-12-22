@@ -5,7 +5,7 @@
  * - commit 时机：走完才落盘（半截状态不组装）；render 脱敏（apiKey/adminPassword 不回显）
  */
 
-import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -255,12 +255,15 @@ describe('控制台准入密钥的暴露窗口', () => {
   it('first-chat 步给出可直接粘贴的密钥（与 LLM provider key 严格不同源）', async () => {
     probeMock.mockResolvedValueOnce({ ok: true });
     const svc = makeService();
-    // 模拟 initOctopi 脚手架：先落一份带随机 apiKey 的配置（真实首启的形状）
+    // 模拟 initOctopi 脚手架（channels 迁移后的真实首启形状）：渠道文件只存 ${VAR} 引用，明文落 .env
+    delete process.env.OCTOPI_HTTP_ACCESS_KEY; // loadOctopiEnvFile 不覆盖既有环境变量
+    mkdirSync(join(svc.__home, 'channels'), { recursive: true });
     writeFileSync(
-      svc.__config,
-      JSON.stringify({ channels: [{ type: 'http', port: 18180, apiKey: 'scaffold-console-key' }] }),
+      join(svc.__home, 'channels', 'http.json'),
+      JSON.stringify({ name: 'http', type: 'http', port: 18180, apiKeyRef: '${OCTOPI_HTTP_ACCESS_KEY}' }),
       'utf8',
     );
+    writeFileSync(join(svc.__home, '.env'), 'OCTOPI_HTTP_ACCESS_KEY=scaffold-console-key\n', 'utf8');
     svc.start();
     const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'api-key', 'model', 'probe', 'services'] as const;
     for (const step of steps) {
@@ -271,7 +274,7 @@ describe('控制台准入密钥的暴露窗口', () => {
     expect(r.consoleAccessKey).toEqual({
       kind: 'key',
       value: 'scaffold-console-key',
-      source: 'scaffold-console-key',
+      source: '${OCTOPI_HTTP_ACCESS_KEY}',
     });
     // baseChoices.apiKey 是 LLM 密钥 'sk-real-secret'——绝不能出现在控制台密钥字段里
     expect(JSON.stringify(r.consoleAccessKey)).not.toContain('sk-real-secret');

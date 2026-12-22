@@ -8,6 +8,7 @@ import type { CliArgs } from './args.js';
 import { loadConfig } from '../config.js';
 import { initOctopi, getOctopiHome, isInitialized, formatInitReport, seedBuiltinSkills } from '../init.js';
 import { sharedSkillsDir } from '@octopi-agent/engine/paths.js';
+import { readHttpChannelEntry } from '@octopi-agent/engine/config-admin/channel-http.js';
 import { readPidFile, writePidFile, removePidFile, isProcessAlive } from './daemon.js';
 import { resolveListenConfig } from './listen-config.js';
 import { createProviderFromConfig } from '@octopi-agent/engine/config.js';
@@ -118,8 +119,8 @@ Exit codes for run: 0=completed 1=setup/config error 2=model-layer failure (erro
 }
 
 export async function initCommand(args: CliArgs): Promise<string | undefined> {
-  const homeDir = args.config ? resolve(args.config, '..') : undefined;
-  const result = await initOctopi(homeDir);
+  // M6：产物（含 channels/ 与 .env）恒落 OCTOPI_HOME，`-c` 只挪配置文件
+  const result = await initOctopi(undefined, args.config ? { configPath: resolve(args.config) } : {});
 
   // init = 首启体验器（product-onboarding.md §0）：脚手架后直接走向导。
   // M6：.env/registry.db 恒落 OCTOPI_HOME（与 loadConfig/gateway 读取同源；-c 只挪配置文件）。
@@ -259,8 +260,9 @@ export async function chatCommand(args: CliArgs): Promise<void> {
       console.error('❌ Failed to start Gateway');
       process.exit(1);
     }
-    const channels = config.channels ?? [];
-    const httpChannel = channels.find((c) => c.type === "http");
+    // http 渠道端口来源 = ~/.octopi/channels/ 真源（octopi.json channels[] 已退役不读）；
+    // 与 daemon 监听同序（listen-config.ts / daemon resolveListenPort 同口径）
+    const httpChannel = readHttpChannelEntry(getOctopiHome()).entry;
     // 与 daemon 监听同序（listen-config.ts）：fork 的 serve fg 子进程按配置自解析，此处必须同值
     const port = resolveListenConfig({
       gateway: (config as { gateway?: { port?: number } }).gateway,
@@ -314,7 +316,7 @@ export async function chatCommand(args: CliArgs): Promise<void> {
   const app = new TuiApp({
     agentId: agent.id,
     gatewayUrl,
-    apiKey: resolveGatewayApiKey(config as unknown as Record<string, unknown>),
+    apiKey: resolveGatewayApiKey(),
     resumeSessionId: args.resume,
   });
   await app.start();

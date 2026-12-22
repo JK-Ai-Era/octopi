@@ -320,16 +320,14 @@ api.registerChannel('feishu', async (context) => {
 ```
 
 ```jsonc
-// octopi.json — reference the contribution via `plugin` (mutually exclusive with `type`)
+// ~/.octopi/channels/<name>.json — one channel instance per file (octopi.json's
+// `channels[]` is retired — run `octopi migrate channels` for old configs; secrets
+// only as apiKeyRef: ${cred:NAME} / ${VAR}, never plaintext)
 {
-  "channels": [
-    {
-      "plugin": "feishu",
-      "apiKey": "${FEISHU_APP_SECRET}",
-      "options": { "appId": "cli_xxx", "policy": { "dmMode": "allowlist", "dmAllowlist": ["ou_…"] } }
-    }
-  ],
-  "session": { "dmScope": "per-conversation" }
+  "name": "feishu-work",
+  "plugin": "feishu",
+  "apiKeyRef": "${FEISHU_APP_SECRET}",
+  "options": { "appId": "cli_xxx", "policy": { "dmMode": "allowlist", "dmAllowlist": ["ou_…"] } }
 }
 ```
 
