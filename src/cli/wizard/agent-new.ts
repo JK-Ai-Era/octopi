@@ -69,14 +69,27 @@ export async function runCreateAgentWizard(opts: CreateAgentOptions): Promise<Cr
     const tenantId = owner.tenantId;
 
     // ── ① 选类型 ──
-    const presetId = await choose(
-      zh ? '给它选个类型（预设了对应的能力组合）' : 'Pick a type (each comes with a curated skill set)',
-      BUILTIN_AGENT_ROLE_PRESETS.map((p) => ({
-        id: p.id,
-        label: p.labels?.[lang] ?? p.label,
-        hint: p.descriptions?.[lang] ?? p.description,
-      })),
-    );
+    // ① 是流程第一步、无「上一步」可退：不渲染返回键位；行模式误输 b 时重问，
+    // 不得落成 unknown agent role preset: __back__ 的崩溃
+    let presetId = '';
+    for (;;) {
+      const picked = await choose(
+        zh ? '给它选个类型（预设了对应的能力组合）' : 'Pick a type (each comes with a curated skill set)',
+        BUILTIN_AGENT_ROLE_PRESETS.map((p) => ({
+          id: p.id,
+          label: p.labels?.[lang] ?? p.label,
+          hint: p.descriptions?.[lang] ?? p.description,
+        })),
+        {
+          ttyHint: zh ? '↑/↓ 移动，1-9 直选，回车确认' : '↑/↓ move, press a number, Enter to confirm',
+        },
+      );
+      if (picked !== '__back__') {
+        presetId = picked;
+        break;
+      }
+      console.log(zh ? '这已经是第一步，无上一步可退。' : 'This is the first step — nothing to go back to.');
+    }
 
     // ── ② 取名 + 称呼 ──
     let agentName = '';

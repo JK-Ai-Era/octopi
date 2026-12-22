@@ -190,12 +190,14 @@ async function runInteractive(opts: RunOnboardingOptions): Promise<OnboardingRes
     providerId: opts.provider ?? 'deepseek',
     modelId: opts.model ?? '',
   };
-  // M14：language 真消费者——已有配置的语言预选为默认
-  try {
-    const raw = JSON.parse(readFileSync(opts.configPath, 'utf8')) as { language?: ProductLang };
-    if (raw.language === 'zh' || raw.language === 'en') choices.lang = raw.language;
-  } catch {
-    /* 配置缺失/损坏由后续步骤报错 */
+  // 决策 A（2026-12-23）：交互向导默认项恒为列表第一项、列表顺序固定——--provider/--model
+  // 不再作预选（M14 已有配置语言预选随同废止；仅 --yes 非交互路径仍吃 flags/env）。旗标在
+  // 交互模式退化为 no-op 是有意行为，明示一声，不让人对着无效旗标猜。
+  if (opts.provider !== undefined || opts.model !== undefined) {
+    console.log(
+      'ℹ️ 交互向导默认项恒为列表第一项：--provider/--model 不再预选（--yes 非交互路径仍生效）。' +
+        ' / Interactive wizard: the default is always the first option — --provider/--model no longer preselect (still honored with --yes).',
+    );
   }
 
   let state: OnboardingMachineState = initialOnboardingState();
@@ -236,7 +238,6 @@ async function runStep(
   switch (step) {
     case 'welcome': {
       // 第一步定界面语言（后续全部文案随它切双语）；此时语言未定，问题与 chrome 都给双语
-      const defIndex = choices.lang === 'en' ? 1 : 2;
       const picked = await choose(
         '三分钟让你的 agent 跑起来。先选界面语言 / Get your agent running in 3 minutes. Pick your language.',
         [
@@ -244,8 +245,8 @@ async function runStep(
           { id: 'zh', label: '中文' },
         ],
         {
-          defaultId: choices.lang,
-          hint: `选择 / pick (1-2，回车=${defIndex}，b=回上一步 / back)`,
+          hint: '选择 / pick (1-2，回车=1，b=回上一步 / back)',
+          ttyHint: '↑/↓ 移动 / move，数字直选 / press a number，回车确认 / Enter，b=返回 / back',
           invalidHint: '请输入 1-2 之间的数字 / enter a number 1-2',
         },
       );
@@ -262,7 +263,6 @@ async function runStep(
       const picked = await choose(
         zh ? '怎么用这套部署？' : 'How will this deployment be used?',
         DEPLOYMENT_MODES.map((m) => ({ id: m.id, label: m.labels[choices.lang] ?? m.id, hint: m.descriptions[choices.lang] })),
-        { defaultId: choices.deploymentMode },
       );
       if (picked === '__back__') return { event: { kind: 'back' } };
       choices.deploymentMode = picked as DeploymentMode;
@@ -308,7 +308,6 @@ async function runStep(
       const picked = await choose(
         zh ? '用哪个模型服务？' : 'Which model provider?',
         providerChoices().map((p) => ({ id: p.id, label: p.labels?.[choices.lang] ?? p.label, hint: p.keyHints?.[choices.lang] })),
-        { defaultId: choices.providerId },
       );
       if (picked === '__back__') return { event: { kind: 'back' } };
       choices.providerId = picked;
@@ -347,12 +346,11 @@ async function runStep(
         choices.modelId = typed.trim();
         return { event: { kind: 'next' } };
       }
-      // m3：--model 在交互模式也生效（作为默认项）
-      const defId = opts.model && models.some((m) => m.id === opts.model) ? opts.model : models[0].id;
+      // 决策 A（2026-12-23）：交互向导默认项恒为列表第一项、列表顺序固定——--model 不再
+      // 预选/排前（m3「--model 交互默认项」语义废止；--yes 非交互路径仍按 opts.model 生效）
       const picked = await choose(
         zh ? '用哪个模型？（可手填清单外的 id）' : 'Which model? (you can type an id outside the list)',
         models.map((m) => ({ id: m.id, label: m.name ?? m.id })),
-        { defaultId: defId },
       );
       if (picked === '__back__') return { event: { kind: 'back' } };
       choices.modelId = picked === '__other__' ? '' : picked;
@@ -381,8 +379,12 @@ async function runStep(
             { id: 'reprovider', label: zh ? '换一个模型服务' : 'Switch provider' },
             { id: 'manual', label: zh ? '保存当前设置并退出向导（稍后手动编辑）' : 'Save and exit (edit manually later)' },
           ],
-          { defaultId: 'retry' },
+          {
+            ttyHint: zh ? '↑/↓ 移动，1-9 直选，回车确认' : '↑/↓ move, press a number, Enter to confirm',
+          },
         );
+        // 失败菜单无「上一步」语义：b/Esc 重问本菜单，不得落进下方 exit 分支被当成「保存并退出」
+        if (action === '__back__') continue;
         if (action === 'retry') return { event: { kind: 'goto', step: 'probe' } };
         if (action === 'rekey') {
           choices.apiKey = '';

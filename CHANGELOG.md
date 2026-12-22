@@ -6,6 +6,52 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.160.2 (2026-12-23)
+
+### feat(cli): wizard choose() gets keyboard selection (↑/↓) — default is always the first option
+
+- `choose()` now renders a keypress selection list on TTY (stdin+stdout both
+  terminals, non-daemon): ↑/↓ circular move, 1-9 jump, Enter confirm, b/Esc =
+  back one step, Ctrl+C aborts (terminal restored, then SIGINT re-raised).
+  Non-TTY (pipe/CI) keeps the numbered-list fallback with unchanged paste/EOF
+  semantics and plain-text output. No third-party TTY dependency: `node:readline`
+  raw mode + a pure frame renderer (`renderSelectFrame`), lines display-width
+  truncated (CJK = 2 cols, 2-col wrap margin) so redraw row math stays exact; a
+  finished step leaves a ✔/↩ summary frame.
+- **Breaking** (owner decision 2026-12-23 "默认选项全部停留在第一个选项", executed
+  literally: fixed list order, default = first listed item):
+  - `choose()` no longer accepts `defaultId`; revisiting a step (back → forward)
+    no longer preselects the previous answer;
+  - welcome step Enter now picks `English` (was `zh`); the existing-config
+    language preselect (M14) is removed as dead;
+  - provider step Enter now picks `openai` (was `deepseek`);
+  - `--provider` / `--model` no longer preselect anything in interactive mode
+    (the m3 "interactive --model default" semantic is dropped; both flags still
+    seed the `--yes` non-interactive path). An ℹ️ notice is printed when either
+    flag is passed interactively.
+- `Ctrl+D` in the keypress UI now follows EOF semantics faithfully: the current
+  item is confirmed but `stdinExhausted` is set, so the wizard exits gracefully
+  without committing — EOF can no longer masquerade as explicit consent and
+  carry a run into config writes / probes / services.
+- stdin handover is explicit: the shared readline is suspended by detaching only
+  this module's `line`/`close` handlers and closed (its own close cleanup must
+  stay attached — detaching everything leaks its input listeners across
+  selections); the session is restored afterwards (`promptsActive` ownership
+  contract unchanged). Experiment-verified Node 24 facts, pinned in comments:
+  readline `close()` explicitly pauses stdin (the keypress decoder needs an
+  explicit `resume()` or keypresses silently starve) and `createInterface`
+  resumes a paused input on session recreation. All exit paths (confirm / back /
+  abort / EOF / stdin error / render failure) restore terminal mode via
+  `try/finally`; a stdin `'error'` settles the selection instead of crashing
+  raw.
+- Tests: `tests/wizard-prompt-select.test.ts` — 23 cases pinning the reducer,
+  frame rendering/truncation (display-width based), the TTY driver (default-
+  first, digits, back, abort raw-mode restore incl. active-session, Ctrl+D =
+  exhausted, stdin error, listener non-accumulation, redraw row math) and the
+  line fallback (default-first, byId, no ANSI).
+
+---
+
 ## v0.160.1 (2026-12-23)
 
 ### fix(gateway): unauthenticated single-endpoint GET no longer leaks recipient target
