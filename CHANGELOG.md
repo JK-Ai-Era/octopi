@@ -6,6 +6,46 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.160.6 (2026-12-23)
+
+### fix(cli,engine): wizard select viewport + model-id contract (probe/display-name) + probe error classification
+
+Reported: choosing 小米 MiMo → Token Plan on a terminal whose height is smaller
+than the provider list made ↑/↓ and number keys look dead after "换一个模型服务";
+the probe also reported a generic "服务端异常" despite a correct token-plan key.
+
+- **Select list had no viewport.** The provider picker is 22 items (+ question,
+  separator, hint = 25 lines). On a 24-row terminal the frame overflows; on a
+  20-row terminal the highlighted row (`❯`) is scrolled off-screen, and the
+  `\x1b[NA` repaint is clamped at the top row — the screen looks frozen for
+  cursor 0..N even though the state does change. `renderSelectFrame` now takes
+  `rows` and windows long lists around the cursor with `↑/↓ 还有 N 项`
+  indicators; `chooseByKeys` passes `process.stdout.rows`. Frame height is kept
+  ≤ rows-1 so repaint math holds. (Verified in a 20-row PTY.)
+- **Provider factory fed the display name as the model identifier.**
+  `createProviderFromConfig` used `{ name: m.name ?? m.id }` and
+  `defaultModel = models[0]?.name ?? models[0]?.id`, contradicting the
+  post-contract (schema: `id` = request model, `name` = display only, never sent).
+  With catalog rows carrying display names (e.g. `MiMo V2.6 Pro`), the chat
+  probe fallback sent `"model": "MiMo V2.6 Pro"` (400 Unsupported model), and the
+  provider capability table was keyed by display name so `getModelInfo(id)`
+  always missed at runtime (context window / reasoning silently lost). Now
+  `name: m.id`, `defaultModel: models[0].id`. Tests updated to the id contract.
+- **Probe failure classification was all "server".** `probeProvider` collapsed
+  `isAvailable() === false` into `'server'` — a token-plan key against the
+  standard endpoint (401) or a `sk-` key on the token-plan endpoint produced the
+  same "服务端异常" message as a real outage. On failure the probe now runs the
+  same `discoverProviderModels` diagnostic (`/models` + minimal chat probe) and
+  classifies via the shared error classifier: 401/403 → auth, 429 → rate_limit,
+  abort/timeout → timeout, etc.
+  Note: baseUrl `https://token-plan-cn.xiaomimimo.com/v1` is correct (official
+  Quick Access doc) and was verified live with an existing token-plan key.
+- Tests: wizard-prompt-select (viewport pure + 20-row TTY repaint bound),
+  provider-factory-default-model (id contract), plugin-provider (model entry
+  name = id), onboarding-probe (401 → auth; chat probe sends model id).
+
+---
+
 ## v0.160.5 (2026-12-23)
 
 ### fix(cli): sync all init-path surfaces with the channels migration (B-1 key, TUI/WebUI auth, M12 bind check, -c home)

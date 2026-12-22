@@ -248,8 +248,9 @@ describe('createProviderFromConfig — plugin routing', () => {
       providerName: 'p',
       baseUrl: 'http://127.0.0.1:1',
       apiKey: '${KEY}',
-      models: [{ name: 'model-one', contextWindow: 2000, maxOutputTokens: 100, reasoning: true }],
-      defaultModel: 'model-one',
+      // 模型标识符槽位喂 id（name 只是展示名，绝不进请求）；defaultModel 同源
+      models: [{ name: 'm1', contextWindow: 2000, maxOutputTokens: 100, reasoning: true }],
+      defaultModel: 'm1',
       timeoutMs: 7000,
       options: { thinking: { field: 'enable_thinking' } },
     });

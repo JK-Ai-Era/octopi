@@ -57,4 +57,50 @@ describe('probeProvider 鉴权头（B1 回归）', () => {
     );
     expect(['network', 'server']).toContain(outcome);
   });
+
+  it('401/403 归类为 auth（不再折叠成"服务端异常"——key 与端点不匹配是可修问题）', async () => {
+    server = createServer((_req, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end('{"error":{"message":"Invalid API Key","code":"401"}}');
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const port = (server!.address() as AddressInfo).port;
+    const outcome = await probeProvider(
+      baseChoices({ providerOverrides: { baseUrl: `http://127.0.0.1:${port}/v1` } }),
+    );
+    expect(outcome).toBe('auth');
+  });
+
+  it('对话探针发的是模型 id，不是展示名（name 只展示，绝不进请求）', async () => {
+    const bodies: string[] = [];
+    server = createServer((req, res) => {
+      if ((req.url ?? '').endsWith('/models')) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end('{"error":{"message":"no route"}}');
+        return;
+      }
+      let b = '';
+      req.on('data', (c) => (b += String(c)));
+      req.on('end', () => {
+        bodies.push(b);
+        res.writeHead(400, { 'content-type': 'application/json' }); // 400 = 连通成立
+        res.end('{"error":{"message":"model..."}}');
+      });
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const port = (server!.address() as AddressInfo).port;
+    const outcome = await probeProvider({
+      ...baseChoices({
+        providerId: 'mimo',
+        accessModeId: 'token-plan',
+        apiKey: 'tp-test',
+        modelId: 'mimo-v2.6-pro',
+        providerOverrides: { baseUrl: `http://127.0.0.1:${port}/v1` },
+      }),
+    });
+    expect(outcome).toBe('ok');
+    expect(bodies.length).toBeGreaterThan(0);
+    // 旧实现发的是展示名 "MiMo V2.6 Pro"（被服务端 400 Unsupported model）
+    expect(JSON.parse(bodies[0]!).model).toBe('mimo-v2.6-pro');
+  });
 });

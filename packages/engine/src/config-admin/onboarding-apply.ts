@@ -19,6 +19,7 @@ import { MIN_ADMIN_PASSWORD_LENGTH, checkAdminPassword } from './password-policy
 import type { OnboardingChoices, OnboardingOutput } from './onboarding.js';
 import { expandEnvValues } from './env.js';
 import { classifyErrorKind, type ProbeErrorKind } from './error-copy.js';
+import { discoverProviderModels } from './discover.js';
 import { createProviderFromConfig } from '../config.js';
 
 /**
@@ -28,6 +29,38 @@ import { createProviderFromConfig } from '../config.js';
 export function classifyProbeError(err: Error): ProbeErrorKind {
   const kind = classifyErrorKind(err.message);
   return kind === 'context' ? 'server' : kind;
+}
+
+/**
+ * `isAvailable()` 失败后的病因诊断（它只回布尔，所有失败折叠成 false）。
+ *
+ * 用与设置页同源的 `discoverProviderModels`（`/models` + 最小对话探针）拿回带
+ * HTTP 状态的错误文本，再走分类单源：401/403 → auth、429 → rate_limit、网络/超时
+ * → 对应码、其余 server。没有这一步，token-plan key 配成标准端点（401）也会被
+ * 报成「服务端异常」——用户带着"正确 key"无从下手。
+ *
+ * @param providerCfg - 已展开的 provider 配置（baseUrl/apiKey 为真值）
+ * @param modelId - 用户选的模型 id（探针模型；空则不做对话回退）
+ * @returns 分类码；`ok` 表示诊断反而通了（瞬时失败），按连通处理
+ */
+async function diagnoseProbeFailure(
+  providerCfg: Record<string, unknown>,
+  modelId: string,
+): Promise<'ok' | ProbeErrorKind> {
+  const api = providerCfg.api;
+  if (api !== 'openai-completions' && api !== 'anthropic-messages') return 'server';
+  const res = await discoverProviderModels({
+    baseUrl: String(providerCfg.baseUrl ?? ''),
+    apiKey: String(providerCfg.apiKey ?? ''),
+    api,
+    ...(modelId ? { probeModel: modelId } : {}),
+    timeoutMs: 8000,
+  });
+  if (res.ok) return 'ok';
+  const kind = classifyProbeError(new Error(res.error ?? ''));
+  if (kind !== 'server') return kind;
+  // 分类器对 abort/超时文本没有稳定关键词；这里补一道
+  return /abort|timed? ?out/i.test(res.error ?? '') ? 'timeout' : 'server';
 }
 
 /** 写一行 .env（0600；同名替换、异名追加） */
@@ -201,7 +234,8 @@ export async function probeProvider(choices: OnboardingChoices): Promise<'ok' | 
     try {
       const provider = await createProviderFromConfig(choices.providerId, providerCfg as never, {});
       const ok = await provider.isAvailable();
-      return ok ? 'ok' : 'server';
+      if (ok) return 'ok';
+      return await diagnoseProbeFailure(providerCfg as Record<string, unknown>, choices.modelId);
     } catch (err) {
       return classifyProbeError(err instanceof Error ? err : new Error(String(err)));
     }

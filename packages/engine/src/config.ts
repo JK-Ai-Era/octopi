@@ -1644,8 +1644,13 @@ export async function createProviderFromConfig(
   if (pc.api === undefined && pc.plugin === undefined) {
     throw new Error(`Provider "${name}": one of api | plugin must be set`);
   }
+  // 契约（config-schema/models.ts §ModelCapability）：id = 请求的 model 字段，
+  // name 仅展示（绝不进请求）。PluginProviderModelEntry.name 是「模型标识符」槽位
+  // （与 ModelInfo.name 同义，providers 按它建模/查能力）——必须喂 id，不能喂展示名：
+  // 喂展示名会让 defaultModel/对话探针发 "MiMo V2.6 Pro" 这种非法 model（400
+  // Unsupported model），并让能力表按展示名索引、运行时 getModelInfo(id) 恒 miss。
   const models: PluginProviderModelEntry[] = pc.models.map((m) => {
-    const entry: PluginProviderModelEntry = { name: m.name ?? m.id };
+    const entry: PluginProviderModelEntry = { name: m.id };
     if (m.contextWindow !== undefined) entry.contextWindow = m.contextWindow;
     if (m.maxTokens !== undefined) entry.maxOutputTokens = m.maxTokens;
     if (m.temperature !== undefined) entry.temperature = m.temperature;
@@ -1653,7 +1658,7 @@ export async function createProviderFromConfig(
     if (m.input !== undefined) entry.input = m.input;
     return entry;
   });
-  const defaultModel = pc.models[0]?.name ?? pc.models[0]?.id;
+  const defaultModel = pc.models[0]?.id;
 
   let decorate: (inner: ModelProvider) => ModelProvider = (inner) => inner;
   if (options?.wireDump) {

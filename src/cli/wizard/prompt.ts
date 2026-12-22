@@ -343,6 +343,8 @@ export interface SelectFrame {
  * @param state - 选择状态（光标与终态）
  * @param opts.hint - 按键提示行文案（缺省无提示行）
  * @param opts.columns - 终端列数（缺省 process.stdout.columns ?? 80）
+ * @param opts.rows - 终端行数（给出时启用视口：列表高于终端只画光标所在窗口，
+ *   否则整帧写满屏幕后 \x1b[NA 上移会被终端钳在顶行、光标/高亮被滚出可见区）
  * @returns 帧行与高亮/提示行下标
  *
  * 已知取舍：宽度按 displayWidth 估算（CJK/全角=2 列）；emoji/歧义宽字符（含 ❯✔↩…）
@@ -353,26 +355,45 @@ export function renderSelectFrame(
   question: string,
   options: ReadonlyArray<{ label: string; hint?: string }>,
   state: SelectionState,
-  opts: { hint?: string; columns?: number } = {},
+  opts: { hint?: string; columns?: number; rows?: number } = {},
 ): SelectFrame {
   // 留 2 列余量防行尾自动换行（换行会破坏「帧行数=重画上移行数」），并吸收宽/全角歧义字符的宽度漂移
   const width = Math.max(1, (opts.columns ?? process.stdout.columns ?? 80) - 2);
   const done = state.done;
   const marker = done?.kind === 'confirm' ? '✔' : done?.kind === 'back' ? '↩' : '❯';
+  const total = options.length;
+
+  // 视口：整帧必须 ≤ 终端行数-1（末行 '\n' 才不会引发电滚 → 提升基准不漂移）。
+  // chrome = 问题 1 + 分隔空行 1 + 提示行（进行中且给了 hint 时 1）；窗口模式再加
+  // 上下省略指示行各 1。保证窗口内光标恒在可见区。
+  let start = 0;
+  let end = total;
+  let windowed = false;
+  if (opts.rows !== undefined && opts.rows > 0) {
+    const hintRows = !done && opts.hint !== undefined ? 1 : 0;
+    const maxVisible = Math.max(1, opts.rows - 1 - 2 - hintRows - 2);
+    if (total > maxVisible) {
+      windowed = true;
+      start = Math.min(Math.max(0, state.cursor - Math.floor(maxVisible / 2)), total - maxVisible);
+      end = start + maxVisible;
+    }
+  }
+
   const lines: string[] = [truncateWidth(question, width), ''];
-  let i = 0;
-  for (const o of options) {
+  if (windowed) lines.push(truncateWidth(start > 0 ? `  ↑ 还有 ${start} 项` : '', width));
+  for (let i = start; i < end; i++) {
+    const o = options[i]!;
     const head = i === state.cursor ? marker : ' ';
     const hint = o.hint ? ` — ${o.hint}` : '';
     lines.push(truncateWidth(`${head} ${i + 1}. ${o.label}${hint}`, width));
-    i++;
   }
+  if (windowed) lines.push(truncateWidth(end < total ? `  ↓ 还有 ${total - end} 项` : '', width));
   let hintLine = -1;
   if (!done && opts.hint !== undefined) {
     hintLine = lines.length;
     lines.push(truncateWidth(`  ${opts.hint}`, width));
   }
-  return { lines, highlight: state.cursor + 2, hintLine };
+  return { lines, highlight: state.cursor - start + (windowed ? 3 : 2), hintLine };
 }
 
 /** 按显示宽度截断（CJK/全角=2 列；实际截断必以 '…' 收尾，恰好放得下则原样返回） */
@@ -457,9 +478,10 @@ async function chooseByKeys(
   const hadSession = promptsActive();
   suspendRl(); // 单一 stdin 消费者：共享 readline 先退场（行队列/EOF 标志保留）
   const paint = (): void => {
-    // 逐帧读列数：终端 resize 后按新宽度重画（上移行数仍以实际写出的行数为准）
+    // 逐帧读列/行数：终端 resize 后按新宽度重画（上移行数仍以实际写出的行数为准）
     const columns = process.stdout.columns ?? 80;
-    const frame = renderSelectFrame(question, options, state, { hint, columns });
+    const rows = process.stdout.rows ?? 24;
+    const frame = renderSelectFrame(question, options, state, { hint, columns, rows });
     const body =
       frame.lines
         .map((l, i) => {

@@ -314,6 +314,57 @@ describe('choose：TTY 逐键驱动', () => {
     // data 面最多留 emitKeypressEvents 的常驻解码器 1 个（设计如此）
     expect(io.stdin.listenerCount('data')).toBeLessThanOrEqual(1);
   });
+
+  test('长列表视口：20 行终端 + 22 项——重画上移量不超屏，高亮始终可见', async () => {
+    const io = installIo({ tty: true });
+    (io.stdout as unknown as { rows?: number }).rows = 20;
+    const many = Array.from({ length: 22 }, (_, i) => ({ id: `o${i}`, label: `Item ${i + 1}` }));
+    const p = choose('Q', many);
+    for (let i = 0; i < 4; i++) io.stdin.write('\x1b[B'); // ↓ 4 次 → 第 5 项
+    io.stdin.write('\r');
+    expect(await p).toBe('o4');
+    // 重画上移量必须 ≤ rows-1（此前整帧 25 行 → \x1b[25A 被终端钳在顶行、重画错位、高亮出屏）
+    const moves = [...io.writes().matchAll(/\x1b\[(\d+)A/g)].map((m) => Number(m[1]));
+    expect(moves.length).toBeGreaterThan(0);
+    expect(Math.max(...moves)).toBeLessThanOrEqual(19);
+    expect(io.writes()).toContain('❯ 5. Item 5'); // 光标项确实画在帧内
+  });
+});
+
+describe('renderSelectFrame 视口（列表高于终端）', () => {
+  const many = Array.from({ length: 22 }, (_, i) => ({ label: `O${i + 1}` }));
+
+  test('长列表开窗：帧行 ≤ rows-1、高亮行恒在窗口内、含上下省略指示', () => {
+    for (const cursor of [0, 5, 11, 21]) {
+      const state = { ...initialSelection(many.length), cursor };
+      const f = renderSelectFrame('Q', many, state, { hint: 'keys', columns: 80, rows: 20 });
+      expect(f.lines.length).toBeLessThanOrEqual(19); // rows-1：末行 '\n' 不引发电滚
+      expect(f.lines[f.highlight]).toContain(`❯ ${cursor + 1}. O${cursor + 1}`);
+      const up = f.lines[2]!;
+      const down = f.lines[f.hintLine - 1]!;
+      expect(up === '' || up.includes('↑ 还有')).toBe(true);
+      expect(down === '' || down.includes('↓ 还有')).toBe(true);
+      if (cursor >= 14) expect(up).toContain('↑ 还有'); // 光标在窗口下段 → 已上滚
+      if (cursor <= 7) expect(down).toContain('↓ 还有'); // 光标在窗口上段 → 有下方剩余
+    }
+  });
+
+  test('窗口首尾：无上方/下方剩余时对应指示行为空占位（行数恒定）', () => {
+    const fTop = renderSelectFrame('Q', many, initialSelection(many.length), { hint: 'keys', columns: 80, rows: 20 });
+    expect(fTop.lines[2]).toBe(''); // 未上滚 → 空占位
+    const fEnd = renderSelectFrame('Q', many, { ...initialSelection(many.length), cursor: 21 }, { hint: 'keys', columns: 80, rows: 20 });
+    expect(fEnd.lines[fEnd.hintLine - 1]).toBe(''); // 到底 → 空占位
+  });
+
+  test('选项放得下时与无视口行为一致（不加指示行）', () => {
+    const f = renderSelectFrame('Q', [{ label: 'A' }, { label: 'B' }], initialSelection(2), {
+      hint: 'keys',
+      columns: 80,
+      rows: 20,
+    });
+    expect(f.lines).toEqual(['Q', '', '❯ 1. A', '  2. B', '  keys']);
+    expect(f.highlight).toBe(2);
+  });
 });
 
 describe('choose：非 TTY 数字列表回退（粘贴/EOF 语义不变）', () => {

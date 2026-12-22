@@ -1,10 +1,10 @@
 /**
  * createProviderFromConfig 的 defaultModel 语义（F3-a 统一 provider 工厂的等价性锚点）
  *
- * 背景：被删除的 daemon 旧工厂不传 defaultModel（靠构造器 `models[0]` 回退），
- * 统一后的工厂显式传 `pc.models[0]?.name ?? pc.models[0]?.id`。两者必须同值——
- * core loop 每次调用都显式透传 `model.defaultModel`（call-model.ts），
- * 漂移会直接改变请求路由的模型。
+ * 契约（config-schema/models.ts §ModelCapability）：`id` = 请求的 `model` 字段，
+ * `name` 仅展示（绝不进请求）。provider 工厂的 defaultModel 与模型清单都必须取 id——
+ * 曾因取 `name ?? id` 把展示名 "MiMo V2.6 Pro" 发成请求 model（400 Unsupported model）
+ * 并让能力表按展示名索引、运行时 getModelInfo(id) 恒 miss。
  */
 import { describe, it, expect } from 'vitest';
 import { createProviderFromConfig } from '@octopi-agent/engine/config.js';
@@ -20,15 +20,18 @@ function providerConfig(models: ModelProviderConfig['models']): ModelProviderCon
 }
 
 describe('createProviderFromConfig defaultModel', () => {
-  it('显式传 models[0].name（与构造器 models[0] 回退同值）', async () => {
+  it('显式传展示名之外的 id（展示名绝不进请求模型）', async () => {
     const provider = await createProviderFromConfig(
       'p',
-      providerConfig([{ id: 'id-a', name: 'gpt-4o' }, { id: 'id-b' }]),
+      providerConfig([{ id: 'id-a', name: 'Display A', contextWindow: 1000 }, { id: 'id-b' }]),
     );
-    expect(provider.defaultModel).toBe('gpt-4o');
+    expect(provider.defaultModel).toBe('id-a');
+    // 能力表按请求 model（id）索引：getModelInfo(id) 命中，展示名不命中
+    expect(provider.getModelInfo('id-a')).not.toBeNull();
+    expect(provider.getModelInfo('Display A')).toBeNull();
   });
 
-  it('无 name 时回退 models[0].id', async () => {
+  it('无 name 时同样取 models[0].id', async () => {
     const provider = await createProviderFromConfig(
       'p',
       providerConfig([{ id: 'id-a' }]),
@@ -40,9 +43,9 @@ describe('createProviderFromConfig defaultModel', () => {
     // 探针装饰链在最外层；defaultModel 若被装饰器吞掉，core loop 会路由到 undefined
     const provider = await createProviderFromConfig(
       'p',
-      providerConfig([{ id: 'id-x', name: 'm1' }]),
+      providerConfig([{ id: 'id-x', name: 'display-x' }]),
     );
-    expect(provider.defaultModel).toBe('m1');
+    expect(provider.defaultModel).toBe('id-x');
     expect(typeof provider.chat).toBe('function');
     expect(typeof provider.stream).toBe('function');
   });
