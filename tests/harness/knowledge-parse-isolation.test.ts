@@ -4,7 +4,8 @@
  * 回归：Gateway 不得与 Knowledge 共进程；CPU 密集步骤不得占事件循环。
  */
 import { describe, expect, it, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, writeFile, rm, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, mkdir, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
@@ -131,8 +132,6 @@ describe('parse isolation (workers / child process)', () => {
     const dbPath = join(dir, 'knowledge-warn-e2e.db');
     const corpus = join(dir, 'corpus-warn-e2e');
     await mkdir(corpus, { recursive: true });
-    await writeFile(join(corpus, 'a.md'), '# a\n\nalpha shared topic token\n', 'utf8');
-    await writeFile(join(corpus, 'b.md'), '# b\n\nbeta shared topic token\n', 'utf8');
 
     // 预置库：Service 起来即可检索（≥2 候选才会走精排）
     const db = await KnowledgeDatabase.create({ dbPath });
@@ -150,24 +149,25 @@ describe('parse isolation (workers / child process)', () => {
       { registeredBy: 'gw-test' },
     );
     const src = sources.list()[0]!;
-    await index.upsertFile({
-      sourceId: src.id,
-      path: join(corpus, 'a.md'),
-      contentHash: 'h1',
-      size: 10,
-      mtime: Date.now(),
-      adapterId: 'markdown',
-      chunks: [{ ordinal: 0, text: 'alpha shared topic token', startLine: 1, endLine: 1 }],
-    });
-    await index.upsertFile({
-      sourceId: src.id,
-      path: join(corpus, 'b.md'),
-      contentHash: 'h2',
-      size: 10,
-      mtime: Date.now(),
-      adapterId: 'markdown',
-      chunks: [{ ordinal: 0, text: 'beta shared topic token', startLine: 1, endLine: 1 }],
-    });
+    // 种子必须与盘上事实一致（真实 hash/size/mtime）：否则 Service 启动自动 ingest
+    // 会把文件判为 changed 重解析，旧 chunk 已删、新 chunk 未写时 stats 读到半成品
+    const seedFile = async (name: string, text: string) => {
+      const filePath = join(corpus, name);
+      const body = `# ${name.replace(/\.md$/, '')}\n\n${text}\n`;
+      await writeFile(filePath, body, 'utf8');
+      const st = await stat(filePath);
+      await index.upsertFile({
+        sourceId: src.id,
+        path: filePath,
+        contentHash: createHash('sha256').update(body).digest('hex'),
+        size: st.size,
+        mtime: Math.floor(st.mtimeMs),
+        adapterId: 'markdown',
+        chunks: [{ ordinal: 0, text, startLine: 1, endLine: 1 }],
+      });
+    };
+    await seedFile('a.md', 'alpha shared topic token');
+    await seedFile('b.md', 'beta shared topic token');
     db.close();
 
     // 二分探针：close 后重开同一路径，数据是否落盘；并逐闸点名可见性判定

@@ -6,6 +6,23 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.160.8 (2026-12-23)
+
+### fix(test): align knowledge parse-isolation e2e seed with on-disk stats
+
+CI flake: the M3 runtime-degrade warn e2e seeded `knowledge_files` with fake
+`size: 10` / `mtime: Date.now()` / `contentHash: 'h1'|'h2'` while the corpus
+files on disk had their real stats. The Knowledge Service's startup auto-ingest
+(and the reconciler parse-gap scan) compares size/mtime, so it judged both
+files changed and re-parsed them; `upsertFile` deletes old chunks before
+inserting new ones, letting a mid-flight stats snapshot observe `chunks: 1,
+jobsRunning: 1` and fail the precondition probe.
+
+The seed now derives sha256/size/mtime from the actual files, so the walk skips
+them as unchanged, no parse job is enqueued, and chunks stay at 2.
+
+---
+
 ## v0.160.7 (2026-12-23)
 
 ### fix(cli): harden wizard input after the probe-failure menu (rekey path)
