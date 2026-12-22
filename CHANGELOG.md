@@ -6,7 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.158.3 (2026-12-20)
+## v0.158.4 (2026-12-22)
+
+### docs(agents): settings-face sync constraint in AGENTS.md
+
+- Config/schema change workflow now carries the settings-face sync checklist in
+  the same change set: bilingual `settingsFace.fields.*` labels, `section-registry.ts`
+  entries for new sections (both test-enforced — skipping turns CI red), and
+  `.meta({default})` updated in the same commit whenever a runtime default changes
+  (the one sync point with no mechanical guard against code-default drift).
 
 ### feat(engine/webui): full default-value sweep — 225 schema defaults traced to consumption sites
 

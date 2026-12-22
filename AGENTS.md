@@ -55,7 +55,7 @@ arch/                Internal design handoffs
 
 Canonical runtime config lives at **`~/.octopi/octopi.json`** (`OCTOPI_HOME`).
 
-Config/schema changes: edit Zod (`packages/engine/src/config-schema/` + root `src/config-schema/` compose), then `npm run generate:schema`; keep `octopi.example.json` valid against generated schema.
+Config/schema changes: edit Zod (`packages/engine/src/config-schema/` + root `src/config-schema/` compose), then `npm run generate:schema`; keep `octopi.example.json` valid against generated schema. The same change set must sync the WebUI settings face: new/changed fields get bilingual labels (and conservative descriptions) under `settingsFace.fields.*` (`packages/webui/src/i18n/messages/settings.ts`), new sections get a `section-registry.ts` entry (both enforced by the settings reconciliation tests — skipping them turns CI red), and verified runtime defaults are annotated as `.meta({default})` on the Zod field (trace to the consumption point; derived/dynamic defaults get description text, never a fabricated value). **Code-default drift has no mechanical guard**: when a runtime default changes, update its `.meta({default})` hint in the same commit.
 
 ```sh
 # preferred
