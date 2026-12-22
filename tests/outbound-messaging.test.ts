@@ -205,6 +205,27 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
     ).rejects.toThrow(/endpoint_unpaired/);
   });
 
+  it('unattended 随 actor 透传给 deps.send（peer 端点 allowUnattended 授权闸的判据输入）', async () => {
+    const send = vi.fn(async () => ({ ref: 'msg-0' }));
+    const deps = { send, readReplies: emptyRead, listEndpoints: emptyList };
+    await executeMessageToolAction(
+      'send',
+      { endpoint: 'endpoint-a', content: 'hi' },
+      { ...actor, unattended: true },
+      deps,
+    );
+    expect((send.mock.calls[0] as unknown[] | undefined)?.[2]).toMatchObject({
+      sentBySessionId: actor.sessionId,
+      unattended: true,
+    });
+    // 有人在场（缺省）不带该键——不放大语义，仅显式透传
+    await executeMessageToolAction('send', { endpoint: 'endpoint-a', content: 'hi' }, actor, deps);
+    expect((send.mock.calls[1] as unknown[] | undefined)?.[2]).toMatchObject({
+      sentBySessionId: actor.sessionId,
+    });
+    expect((send.mock.calls[1] as unknown[] | undefined)?.[2]).not.toHaveProperty('unattended');
+  });
+
   it('send await：结果面透传 reply/degraded（B-3 语义面）', async () => {
     const send = vi.fn(async () => ({ ref: 'msg-1', reply: { content: 'A', via: 'reply-anchor' as const } }));
     const got = (await executeMessageToolAction(
@@ -328,6 +349,8 @@ describe('list_endpoints 端点发现面（工具补缺，2026-12-17 大哥提�
           name: 'A',
           channel: 'weixin189',
           enabled: true,
+          targetMode: 'self' as const,
+          allowUnattended: false,
           pairing: { state: 'paired' as const },
           replyPolicy: 'inbox' as const,
           acceptReplyFrom: 'target-only' as const,

@@ -53,6 +53,8 @@ export class SessionRunnerDispatcher implements RunDispatcher {
       ...(req.thinkingLevelOverride === undefined ? {} : { thinkingLevel: req.thinkingLevelOverride }),
       ...(req.systemPrompt === undefined ? {} : { systemPrompt: req.systemPrompt }),
       ...(req.rightsCeiling === undefined ? {} : { rightsCeiling: req.rightsCeiling }),
+      // 无人值守在场性（委派继承位）：随 RunRequest 透传到 Runner 判据（缺省=按 actorType 推导）
+      ...(req.unattended === true ? { unattended: true as const } : {}),
       ...(req.actorId === undefined && req.actorType === undefined && req.tenantId === undefined ? {} : {
         principal: {
           ...(req.actorId === undefined ? {} : { actorId: req.actorId }),

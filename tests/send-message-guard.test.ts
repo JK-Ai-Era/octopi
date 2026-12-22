@@ -162,6 +162,8 @@ function addEndpoint(
     enabled?: boolean;
     rateLimit?: { perHour?: number; perDay?: number };
     pair?: boolean;
+    targetMode?: 'self' | 'peer';
+    allowUnattended?: boolean;
   } = {},
 ): void {
   const created = registry.create({
@@ -169,10 +171,13 @@ function addEndpoint(
     name: '测试端点',
     channel: 'feishu',
     target: 'me@corp.com',
+    ...(opts.targetMode === undefined ? {} : { targetMode: opts.targetMode }),
+    ...(opts.allowUnattended === undefined ? {} : { allowUnattended: opts.allowUnattended }),
     ...(opts.enabled === undefined ? {} : { enabled: opts.enabled }),
     ...(opts.rateLimit === undefined ? {} : { rateLimit: opts.rateLimit }),
   });
-  if (opts.pair !== false) {
+  // 配对只服务 self 目标（§3.1）；peer 创建即授权，且 peer+pairing 是非法状态
+  if (opts.pair !== false && (opts.targetMode ?? 'self') === 'self') {
     registry.update(
       id,
       (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }),
@@ -186,6 +191,7 @@ function messageDeps(g: unknown): {
   listEndpoints(actor: {
     agentId: string;
     sessionId: string;
+    unattended?: boolean;
   }): Promise<{ endpoints: Array<Record<string, unknown>>; errors: string[] }>;
 } {
   return (
@@ -194,6 +200,7 @@ function messageDeps(g: unknown): {
         listEndpoints(actor: {
           agentId: string;
           sessionId: string;
+          unattended?: boolean;
         }): Promise<{ endpoints: Array<Record<string, unknown>>; errors: string[] }>;
       };
     }
@@ -222,10 +229,10 @@ describe('sendViaEndpoint 三闸（review M2a）', () => {
     await expect(g.sendViaEndpoint('endpoint-off', 'hi', { kind: 'tool', sentBySessionId: 'sess-1' })).rejects.toThrow(
       /endpoint_disabled/,
     );
-    // 未配对（配对 = 发送授权）
+    // 未配对（self 目标：配对 = 发送授权）
     addEndpoint(registry, 'endpoint-u', { pair: false });
     await expect(g.sendViaEndpoint('endpoint-u', 'hi', { kind: 'tool', sentBySessionId: 'sess-1' })).rejects.toThrow(
-      /endpoint_unpaired/,
+      /endpoint_not_paired/,
     );
     // 限速（perHour=1：首次成功后第二次拒）
     addEndpoint(registry, 'endpoint-r', { rateLimit: { perHour: 1 } });
@@ -240,6 +247,36 @@ describe('sendViaEndpoint 三闸（review M2a）', () => {
     await g.sendViaEndpoint('endpoint-u', 'test', { kind: 'test', allowUnpaired: true });
     expect(send).toHaveBeenCalledTimes(2);
     expect(outboundLog.list().entries).toHaveLength(2);
+  });
+
+  it('peer 端点：创建即授权——有人在场放行；无人值守未勾 allowUnattended 显式拒（§3.1 拍板 A）', async () => {
+    const { g, registry, send } = await setup();
+    addEndpoint(registry, 'endpoint-peer', { targetMode: 'peer' });
+    addEndpoint(registry, 'endpoint-peer-auto', { targetMode: 'peer', allowUnattended: true });
+    // 有人在场的工具发送：无需配对即放（创建即授权）
+    await g.sendViaEndpoint('endpoint-peer', 'hi', { kind: 'tool', sentBySessionId: 'sess-1' });
+    // 无人值守（job 通知）：未勾自动发送 → 显式拒，绝不静默外发
+    await expect(
+      g.sendViaEndpoint('endpoint-peer', 'report', { kind: 'job-notify', sentByTaskId: 'job-1' }),
+    ).rejects.toThrow(/endpoint_unattended_denied/);
+    // 工具发送但 run 无人值守（timer 触发）同拒
+    await expect(
+      g.sendViaEndpoint('endpoint-peer', 'hi', {
+        kind: 'tool',
+        sentBySessionId: 'sess-1',
+        unattended: true,
+      }),
+    ).rejects.toThrow(/endpoint_unattended_denied/);
+    // 勾了 allowUnattended 的 peer 端点：job 通知放行
+    await g.sendViaEndpoint('endpoint-peer-auto', 'report', {
+      kind: 'job-notify',
+      sentByTaskId: 'job-1',
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    // 拒绝的两次不留出站记录
+    expect(
+      (g as unknown as { outboundLog: { list(): { entries: unknown[] } } }).outboundLog.list().entries,
+    ).toHaveLength(2);
   });
 });
 
@@ -750,6 +787,34 @@ describe('list_endpoints 发现面（gateway deps 组合，2026-12-17）', () =>
       sendable: false,
       reason: 'tenant_mismatch',
     });
+  });
+
+  it('sendable 与调用在场性联动（§3.1）：peer 端点有人在场可发、无人值守未勾则显式 reason', async () => {
+    const { g, registry } = await setup();
+    addEndpoint(registry, 'endpoint-peer', { targetMode: 'peer' });
+    addEndpoint(registry, 'endpoint-peer-auto', { targetMode: 'peer', allowUnattended: true });
+    const deps = messageDeps(g);
+    // 有人在场：创建即授权（peer 不看配对）
+    const attended = await deps.listEndpoints({ agentId: 'assistant', sessionId: 'sess-1' });
+    const byId = new Map(attended.endpoints.map((e) => [e.id as string, e]));
+    expect(byId.get('endpoint-peer')).toMatchObject({
+      sendable: true,
+      targetMode: 'peer',
+      allowUnattended: false,
+    });
+    expect(byId.get('endpoint-peer-auto')).toMatchObject({ sendable: true });
+    // 无人值守：未勾 allowUnattended 显式拒（reason 可行动），勾了的照常可发
+    const unattendedView = await deps.listEndpoints({
+      agentId: 'assistant',
+      sessionId: 'sess-1',
+      unattended: true,
+    });
+    const byId2 = new Map(unattendedView.endpoints.map((e) => [e.id as string, e]));
+    expect(byId2.get('endpoint-peer')).toMatchObject({
+      sendable: false,
+      reason: 'endpoint_unattended_denied',
+    });
+    expect(byId2.get('endpoint-peer-auto')).toMatchObject({ sendable: true });
   });
 
   it('坏文件 errors（M1）：只报文件名+固定文案（无绝对路径/配置片段），按缺省归属过租户闸', async () => {

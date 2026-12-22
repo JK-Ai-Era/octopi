@@ -202,6 +202,10 @@ export function createDelegateDispatchTool(service: DelegateService): Registered
             ...(getRunScope()?.principal?.tenantId === undefined
               ? {}
               : { tenantId: getRunScope()!.principal!.tenantId }),
+            // 无人值守在场性随委派链继承（判据单源 Runner 注入 toolRuntime）：
+            // timer run 委派出的子 run 同样无人值守——不重置，否则子 run 可绕过
+            // 无人值守闸（peer 端点 allowUnattended / ask_user / 确认闸）
+            unattended: context.unattended === true,
           },
           // D3 权限随调用传播：父的有效权限作为子的天花板，不得借委派提权
           parentRights: await readRunSessionRights(),

@@ -308,6 +308,8 @@ export type RunHostNotify =
       /** 消息工具动作词位（tools.MessageToolAction 单源引用——勿手抄镜像，会漂移） */
       action: MessageToolAction;
       args: Record<string, unknown>;
+      /** 无人值守（ToolExecutionContext.unattended 透传；peer 端点 allowUnattended 授权闸用） */
+      unattended?: boolean;
     }
   /** out-of-run 会话事件（compact 进度、ClientToolHost 会话事件等；gateway 转 WS/store） */
   | { type: 'session_event'; sessionId: string; event: AgentEvent }

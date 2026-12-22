@@ -6,49 +6,50 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
-## v0.159.1 (2026-12-22)
+## v0.160.0 (2026-12-23)
 
-### feat(webui): settings nav polish — extensions split into 3 sub-pages, search filter, icons
+### feat(notifications): endpoint send authorization splits by target ownership (targetMode self|peer)
 
-- **Split** (user review): "Plugins, skills & subsystems" becomes three sub-pages
-  (插件 / 技能 / 子系统) — group 3 now has 7 sub-pages, 27 total.
-- **Search filter** at the top of the settings nav (user design reference):
-  filters sub-pages by bilingual label/description AND section/panel/subpage
-  identifiers (searching `effectPolicy` lands on tool-execution safety); empty
-  groups collapse; clear button + no-match hint included.
-- **Nav visuals**: per-subpage stroke icons (27, single registry with
-  reconciliation coverage — a new sub-page without an icon turns CI red), rounded
-  search field, muted group headers matching the reference sidebar; token-based
-  styling works on both light and dark themes.
-
----
-
-## v0.159.0 (2026-12-22)
-
-### feat(webui): settings face two-level IA — 7 groups split into 25 sub-pages; Integrations folded into settings
-
-- **Two-level navigation**: each of the 7 groups becomes a left-nav section
-  header (non-clickable) with clickable sub-pages; the content pane shows one
-  sub-page's cards. Splitting and ordering follow functional logic (core object →
-  parameters → boundaries within each group): the overloaded system group
-  (11 sections + 5 panels) becomes 6 sub-pages of ≤5 cards, runtime 8→5,
-  capabilities 7→5. 25 sub-pages total.
-- **Integrations moved into settings** (group 3 "Capabilities & tools" → 3.5
-  "Integrations & notifications"): channel instances / notification endpoints /
-  pairing is a configuration surface, same treatment as the model-provider panel
-  (modal forms, pairing QR as instance onboarding). Top-level nav drops to 5
-  surfaces (playground / jobs / knowledge / archives / settings).
-- **Archives stays a workspace with an entry card** in 6.4 (archives & file
-  send): data operations (restore / purge with strong confirmation and undo)
-  keep their own interaction rhythm — settings links out instead of mixing
-  form-save with destructive flows.
-- **Navigation plumbing**: `SUBGROUPS` single declaration drives rendering and
-  the reconciliation tests (M5 discipline: a registry section with no sub-page
-  placement turns CI red; panels must appear exactly once; section group must
-  match its sub-page's group; bilingual sub-page labels enforced). Deep link
-  `#settings/<group>/<sub>` (legacy `#settings-services` kept, → services page);
-  bare `#settings` lands on the last-visited sub-page (persisted). `sessionAcl`
-  is now ordered after `session` (mechanism before boundaries).
+- **Root cause** (user finding): pairing bundled three proofs — reachability,
+  target control, owner authorization — and was treated as *the* send
+  authorization. For "email to another person" it is incoherent: a third party
+  never returns a pairing code (feature dead on arrival), and a mistyped address
+  can be "paired" by whoever actually receives the code. The authorization for
+  third-party sends is **sender-side** and lives with the owner.
+- **`targetMode: self | peer`** on notification endpoints (default `self`, no
+  behavior change for existing files):
+  - `self` (my mailbox / my conversation): pairing-code authorization unchanged
+    (reachability + control proof = unattended pre-authorization);
+  - `peer` (client / colleague): **authorized at creation** (owner's explicit
+    endpoint creation in the authenticated write gate is the send authorization).
+    Pairing is explicitly refused (`endpoint_pairing_not_applicable`).
+- **`allowUnattended`** (peer-only, default `false`): unattended sends (job
+  notifications, timer-run tool calls — `ToolExecutionContext.unattended` threaded
+  through the message-tool bridge) require explicit consent, else fail-loud
+  `endpoint_unattended_denied`. Attended tool sends are allowed at creation.
+- **Single-source predicate** `endpointSendAuthorized(endpoint, {unattended})`
+  in the engine is the only authorization judgment: enforced identically by
+  `sendViaEndpoint`, `resolve-notify` (jobs, unattended=true) and the
+  `list_endpoints` `sendable` face. The old `endpoint_unpaired` send error is
+  unified to `endpoint_not_paired` (retry classifier updated).
+- **Anti flip-flop guards**: a peer endpoint carrying `pairing.state != unpaired`
+  is invalid (validation refuses — blocks "park a pairing on peer, flip back to
+  self to inherit authorization"); switching `targetMode` voids pairing and
+  resets mode-scoped fields; `self` + `allowUnattended: true` is refused as a
+  meaningless combination. Rate limits / audit / tenant gate apply unchanged —
+  guardrails do not loosen for third-party targets.
+- **WebUI**: endpoint form gets a target-ownership selector and the peer-only
+  "allow unattended auto-send" checkbox; pairing actions render for self targets
+  only; jobs endpoint picker selects self=paired, peer=allowUnattended (job
+  notifications are always unattended).
+- Design: `arch/notification-endpoints.md` §0/§3/§3.1 (2026-12-23 decision A),
+  `arch/email.md` §5 first level narrowed, `arch/outbound-messaging.md` §1/§5
+  wording aligned. Tests cover the peer matrix (send gate / jobs resolve /
+  picker / state machine) — 7.6k suite green.
+- **Audit note**: `pairing_voided` detail `reason` now joins change parts with
+  `+` (e.g. `channel_changed+target_changed`, `target_mode_changed` added)
+  instead of the fixed `channel_and_target_changed` compound — the append-only
+  ledger gains new values; old rows keep their historical strings.
 
 ---
 
@@ -56,7 +57,8 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 | Segment | Location |
 |---------|----------|
-| v0.159 | this file (current) |
+| v0.160 | this file (current) |
+| v0.159 | [changelog/v0.159.md](./changelog/v0.159.md) |
 | v0.158 | [changelog/v0.158.md](./changelog/v0.158.md) |
 | v0.157 | [changelog/v0.157.md](./changelog/v0.157.md) |
 | v0.156 | [changelog/v0.156.md](./changelog/v0.156.md) |

@@ -71,6 +71,8 @@ function endpointFixture(over: Partial<EndpointSummaryDto> = {}): EndpointSummar
     name: '邮箱A',
     channel: 'email',
     target: 'me@corp.com',
+    targetMode: 'self',
+    allowUnattended: false,
     enabled: true,
     rateLimit: null,
     replyPolicy: 'inbox',
@@ -156,6 +158,34 @@ describe('IntegrationsWorkspace', () => {
         '123456',
       ),
     );
+  });
+
+  it('peer 端点不出「发授权码」按钮（创建即授权，§3.1）；self 未配对照旧可发码', async () => {
+    mocks.listChannelInstances.mockResolvedValue({
+      channels: [instanceFixture()],
+      hash: 'h1',
+    });
+    mocks.listNotificationEndpoints.mockResolvedValue({
+      endpoints: [
+        endpointFixture({
+          id: 'endpoint-peer',
+          name: '客户',
+          target: 'client@corp.com',
+          targetMode: 'peer',
+          allowUnattended: true,
+          pairing: { state: 'unpaired' },
+        }),
+        endpointFixture({ id: 'endpoint-self', name: '我', pairing: { state: 'unpaired' } }),
+      ],
+      errors: [],
+    });
+    const { getByText, getAllByRole } = render(<IntegrationsWorkspace />);
+    await waitFor(() => expect(getByText('客户')).toBeTruthy());
+    // peer 状态徽标走归属语义（不是「待授权」）
+    expect(getByText(translate(getLang(), 'integrations.state.peerAuthorized'))).toBeTruthy();
+    // 发授权码按钮只剩 self 端点一个（peer 无码可发）
+    const sendLabel = translate(getLang(), 'integrations.pairing.send');
+    expect(getAllByRole('button', { name: sendLabel })).toHaveLength(1);
   });
 
   it('「添加端点」模态：打开并带入选中实例（原「没反应」回归钉的新形态）', async () => {

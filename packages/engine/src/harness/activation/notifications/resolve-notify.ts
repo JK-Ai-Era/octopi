@@ -1,8 +1,9 @@
 /**
  * JobNotifySpec → 发送路由解析（arch/notification-endpoints.md §4）。
  *
- * `{ instances }`：查通知端点注册表，**只有启用（enabled）且配对生效（paired）的
- * 端点才发**——配对码授权与停用开关两道闸都在这一处（arch/notification-endpoints.md §3.1）。
+ * `{ instances }`：查通知端点注册表，**启用（enabled）且发送授权生效的端点才发**——
+ * 停用闸 + 授权闸（单源 `endpointSendAuthorized`：self=已配对；peer=创建即授权且
+ * `allowUnattended` 已同意；job 通知恒按无人值守判，arch/notification-endpoints.md §3.1）。
  * 过渡形状（旧 {channel,target}、单数 instance、'none' 魔法值）已删净（2026-12-17 拍板
  * 「不留过渡兼容」）——校验层显式拒，不进到这里。解析失败 fail-loud 返回 error
  * （进 JobRun.notifyError），绝不静默跳过。
@@ -10,6 +11,7 @@
 
 import type { JobNotifySpec } from '../jobs/types.js';
 import type { EndpointRegistry } from './registry.js';
+import { endpointSendAuthorized } from './types.js';
 
 /** 解析结果：skip=不通知 | route=可发送 | error=fail-loud 进 notifyError */
 export type NotifyResolution =
@@ -62,9 +64,17 @@ function resolveOneEndpoint(
   if (!endpoint.enabled) {
     return { kind: 'error', error: `endpoint_disabled: ${id}` };
   }
-  const pairing = endpoint.pairing;
-  if (pairing.state !== 'paired') {
-    return { kind: 'error', error: `endpoint_not_paired: ${id} (${pairing.state})` };
+  // 授权闸单源 = endpointSendAuthorized（job 通知恒无人值守）；pairing 细节只在
+  // self 拒绝码里带（peer 的 unpaired 是常态，不是拒绝原因）
+  const auth = endpointSendAuthorized(endpoint, { unattended: true });
+  if (!auth.ok) {
+    return {
+      kind: 'error',
+      error:
+        auth.reason === 'endpoint_not_paired'
+          ? `endpoint_not_paired: ${id} (${endpoint.pairing.state})`
+          : `endpoint_unattended_denied: ${id} (peer target without allowUnattended)`,
+    };
   }
   return { kind: 'route', channel: endpoint.channel, target: endpoint.target };
 }

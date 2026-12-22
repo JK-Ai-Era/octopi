@@ -316,6 +316,13 @@ export interface RunConfig {
   toolIsolation?: ToolIsolationMode;
   /** Caller identity forwarded from the real RunRequest; not a plugin-provided claim. */
   principal?: import('../extension/plugin-ecosystem/hooks/types.js').ExtensionHookContext['principal'];
+  /**
+   * 显式无人值守标记（委派继承位）：子 run 的 principal.actorType 记 'agent'（发起者
+   * 归属语义），但「有没有人在场」必须沿委派链继承父 run——timer run 委派出的子 run
+   * 同样无人值守（否则子 run 可绕过无人值守闸外发）。缺省 undefined = 由
+   * principal.actorType 推导（根 run 的正常路径）。
+   */
+  unattended?: boolean;
   /** Agent 模板 revision 绑 Run（Reserved：AgentRevision）；写入 RunScope / 审计 */
   agentRevision?: string;
   contextWindow?: number;
@@ -2107,9 +2114,14 @@ export class SessionAwareRunner {
       // 派发面 claim（Trigger.tenantId / 委派继承位）只负责给**新**会话育归属。
       // 渠道锚可比会话粗（ws/宿主面锚=DEFAULT 而会话是租户 REST 所建），
       // claim≠会话不是错误；真正的跨租户防线在 withTenantPrincipal（vs agent 归属）。
-      // 无人值守判据单源（arch/jobs.md §3.5）：timer 主体 = 定时/计划触发的 Run。
+      // 无人值守判据单源（arch/jobs.md §3.5）：timer 主体 = 定时/计划触发的 Run；
+      // 委派子 run 经 RunConfig.unattended 显式继承父 run 的在场性（principal.actorType
+      // 是「谁发起」，不承载「有没有人在场」——子 run 归属记 agent 但可为无人值守，
+      // 两者不可互相推导，故显式传值、推导仍只在此处）。
       // 注入 toolRuntime 供 ask_user fail-loud 拒答、确认闸 fail-fast deny。
-      const unattended = effectiveRunConfig.principal?.actorType === 'timer';
+      const unattended =
+        effectiveRunConfig.unattended === true ||
+        effectiveRunConfig.principal?.actorType === 'timer';
       const runScope: RunScope = {
         ...runIdentity,
         runId,

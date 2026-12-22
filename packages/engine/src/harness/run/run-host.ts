@@ -1172,7 +1172,13 @@ export class RunHost implements RunBackend {
   callMessageTool(
     action: import('../activation/notifications/tools.js').MessageToolAction,
     args: Record<string, unknown>,
-    context: { sessionId: string; agentId: string; abortSignal?: AbortSignal },
+    context: {
+      sessionId: string;
+      agentId: string;
+      abortSignal?: AbortSignal;
+      /** 无人值守（透传给 gateway 授权闸） */
+      unattended?: boolean;
+    },
   ): Promise<unknown> {
     const callId = `msgcall_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     return new Promise((resolve, reject) => {
@@ -1206,6 +1212,7 @@ export class RunHost implements RunBackend {
           agentId: context.agentId,
           action,
           args,
+          ...(context.unattended === true ? { unattended: true } : {}),
         });
       } catch (err) {
         if (settled) return;

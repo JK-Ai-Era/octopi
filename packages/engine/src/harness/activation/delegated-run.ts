@@ -61,6 +61,8 @@ export function buildDelegatedRunRequest(
     sessionId,
     messages: [input],
     actorType: 'agent',
+    // 无人值守在场性继承（委派链不重置）：随 RunRequest 传到 dispatcher → Runner 判据
+    ...(runConfig.unattended === true ? { unattended: true } : {}),
     // §9.1-6：子 run principal 归属继承父租户（dispatcher 合入 principal）
     ...(runConfig.principal?.tenantId === undefined ? {} : { tenantId: runConfig.principal.tenantId }),
     ...(runConfig.model === undefined ? {} : { modelOverride: runConfig.model }),

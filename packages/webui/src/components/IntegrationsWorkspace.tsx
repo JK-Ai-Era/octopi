@@ -79,6 +79,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
     name: '',
     channel: '',
     target: '',
+    targetMode: 'self',
+    allowUnattended: false,
     rateLimit: undefined,
     replyPolicy: 'inbox',
     acceptReplyFrom: 'target-only',
@@ -240,6 +242,10 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
         ...form,
         name: form.name.trim(),
         target: form.target.trim(),
+        // 归属语义单源提交（arch/notification-endpoints.md §3.1）：peer 显式带勾选态；
+        // self 恒 false（allowUnattended 是 peer 专属，无意义组合由服务端校验层拒）
+        targetMode: form.targetMode === 'peer' ? 'peer' : 'self',
+        allowUnattended: form.targetMode === 'peer' ? form.allowUnattended === true : false,
       };
       if (id) {
         await client.updateNotificationEndpoint(id, payload, hash);
@@ -546,6 +552,12 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
 
   const stateLabel = (ep: EndpointSummaryDto): string => {
     if (!ep.enabled) return t('integrations.state.disabled');
+    // peer 目标不走配对（创建即授权）：状态只体现无人值守勾选（§3.1）
+    if (ep.targetMode === 'peer') {
+      return ep.allowUnattended
+        ? t('integrations.state.peerAuthorized')
+        : t('integrations.state.peerManualOnly');
+    }
     if (ep.pairing.state === 'paired') return t('integrations.state.paired');
     if (ep.pairing.state === 'pending') {
       // 过期/冷却如实标注（review #7）：状态机语义不藏在服务端字符串里
@@ -562,8 +574,9 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
   };
 
   const stateClass = (ep: EndpointSummaryDto): string => {
-    if (ep.enabled && ep.pairing.state === 'paired') return 'integration-badge ok';
     if (!ep.enabled) return 'integration-badge muted';
+    if (ep.targetMode === 'peer') return 'integration-badge ok';
+    if (ep.pairing.state === 'paired') return 'integration-badge ok';
     return 'integration-badge warn';
   };
 
@@ -784,6 +797,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                             name: '',
                             channel: selected.name,
                             target: '',
+                            targetMode: 'self',
+                            allowUnattended: false,
                             rateLimit: undefined,
                             replyPolicy: 'inbox',
                             acceptReplyFrom: 'target-only',
@@ -812,7 +827,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                           </span>
                         </div>
                         <div className="integration-row-actions">
-                          {ep.pairing.state !== 'paired' && (
+                          {/* 配对只服务 self 目标（§3.1）：peer 创建即授权，无码可发 */}
+                          {ep.targetMode === 'self' && ep.pairing.state !== 'paired' && (
                             <button
                               type="button"
                               className="btn-secondary small"
@@ -863,6 +879,8 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                                 name: ep.name,
                                 channel: ep.channel,
                                 target: ep.target,
+                                targetMode: ep.targetMode,
+                                allowUnattended: ep.allowUnattended,
                                 rateLimit: ep.rateLimit ?? undefined,
                                 replyPolicy: ep.replyPolicy,
                                 acceptReplyFrom: ep.acceptReplyFrom,
@@ -1399,6 +1417,38 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 />
               </label>
+              {/* 目标归属（arch/notification-endpoints.md §3.1）：self=配对码授权，
+                  peer=创建即授权——决定端点走哪套发送授权，不是展示偏好 */}
+              <label>
+                {t('integrations.form.targetMode')}
+                <select
+                  value={draft.targetMode === 'peer' ? 'peer' : 'self'}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      targetMode: e.target.value === 'peer' ? 'peer' : 'self',
+                      ...(e.target.value === 'peer' ? {} : { allowUnattended: false }),
+                    })
+                  }
+                >
+                  <option value="self">{t('integrations.form.targetModeSelf')}</option>
+                  <option value="peer">{t('integrations.form.targetModePeer')}</option>
+                </select>
+                <span className="integration-item-sub">{t('integrations.form.targetModeHint')}</span>
+              </label>
+              {draft.targetMode === 'peer' && (
+                <label className="integration-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={draft.allowUnattended === true}
+                    onChange={(e) => setDraft({ ...draft, allowUnattended: e.target.checked })}
+                  />
+                  {t('integrations.form.allowUnattended')}
+                  <span className="integration-item-sub">
+                    {t('integrations.form.allowUnattendedHint')}
+                  </span>
+                </label>
+              )}
               <label>
                 {t('integrations.form.target')}
                 {targetCandidates && targetCandidates.length > 0 && (
@@ -1503,6 +1553,7 @@ export function IntegrationsWorkspace({ onOpenJobs }: { onOpenJobs?: () => void 
                 </>
               )}
               {endpointModal.mode === 'edit' &&
+                endpointModal.endpoint.targetMode === 'self' &&
                 endpointModal.endpoint.pairing.state !== 'paired' && (
                   <p className="integration-item-sub">{t('integrations.pairing.hint')}</p>
                 )}

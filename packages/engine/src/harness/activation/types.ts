@@ -120,6 +120,12 @@ export interface RunRequest {
   actorType?: 'host' | 'user' | 'agent' | 'service' | 'timer' | 'subsystem';
   tenantId?: string;
   intent?: string;
+  /**
+   * 无人值守在场性（委派继承位）：actorType 记「谁发起」，本字段记「有没有人在场」——
+   * 委派子 run（actorType='agent'）可为无人值守（父 timer run 委派，委派链不重置）。
+   * 缺省 = 由 actorType 推导（判据单源在 Runner）。
+   */
+  unattended?: boolean;
 }
 
 /** Run audit record (Principal fields reserved — I6) */

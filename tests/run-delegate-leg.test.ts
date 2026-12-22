@@ -54,6 +54,16 @@ describe('buildDelegatedRunRequest（纯映射）', () => {
     expect('rightsCeiling' in bare).toBe(false);
   });
 
+  it('unattended 继承位透传（委派链不重置）；缺省省略 → 由 actorType 推导', () => {
+    const unattended = buildDelegatedRunRequest('child-sess', input, {
+      ...baseConfig,
+      unattended: true,
+    } as never);
+    expect(unattended.unattended).toBe(true);
+    const bare = buildDelegatedRunRequest('child-sess', input, baseConfig);
+    expect('unattended' in bare).toBe(false);
+  });
+
   it('缺 agentId fail-loud（假成功禁止）', () => {
     expect(() => buildDelegatedRunRequest('s', input, { systemPrompt: 's' } as never)).toThrow(
       /requires runConfig\.agentId/,

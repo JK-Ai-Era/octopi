@@ -6,8 +6,10 @@
  * - scrypt 加盐存 hash；回填比对用 timingSafeEqual；
  * - 10 分钟过期（过期=重新发码，重发即换码）；连错 5 次锁 15 分钟；
  *   **锁定期内拒绝发码**（否则重发即重置计数，锁被绕过）；
- * - 改 channel/target = 作废重配（pairing 回 unpaired）；
+ * - 改 channel/target/targetMode = 作废重配（pairing 回 unpaired）；
  * - 发码失败回滚 pending（绝不留无人收到的码悬在盘上）。
+ * 配对只服务 **self 目标**（arch/notification-endpoints.md §3.1，2026-12-23 拍板 A）：
+ * peer 目标创建即授权，requestPairing/verifyPairing 对其显式拒（endpoint_pairing_not_applicable）。
  * 全部时长/阈值可配置（options），部署差异不落死常量。
  * 状态转换打审计日志行（无码材料）；结构化审计经 options.audit sink 外送
  * （gateway 落 audit/notifications.jsonl，0600——sink 失败告警降级不阻断主操作）。
@@ -133,7 +135,9 @@ export class EndpointService {
   }
 
   /**
-   * 新建端点（配对初始态 unpaired；未配对不进发送选择器）
+   * 新建端点。self 目标配对初始态 unpaired（未配对不进发送选择器）；
+   * peer 目标创建即授权（arch/notification-endpoints.md §3.1，2026-12-23 拍板 A），
+   * 不进配对流程，无人值守自动发送另需 `allowUnattended` 显式同意。
    *
    * @param input - 端点声明（不含 id/时间戳/配对态）
    * @returns 写入后的记录
@@ -143,6 +147,8 @@ export class EndpointService {
     name: string;
     channel: string;
     target: string;
+    targetMode?: import('./types.js').EndpointTargetMode;
+    allowUnattended?: boolean;
     rateLimit?: { perHour?: number; perDay?: number };
     replyPolicy?: import('./types.js').EndpointReplyPolicy;
     acceptReplyFrom?: import('./types.js').EndpointReplyFrom;
@@ -178,10 +184,12 @@ export class EndpointService {
   }
 
   /**
-   * 更新端点。改 channel/target = 作废重配（pairing 强制回 unpaired）。
+   * 更新端点。改 channel/target/targetMode = 作废重配（pairing 强制回 unpaired）；
+   * 切 targetMode 同时把归属专属授权字段归位（→ self 时 allowUnattended 归 false，
+   * 堵「peer 挂 allowUnattended、改回 self 白拿无人值守」的翻转绕过）。
    *
    * @param id - 端点 id
-   * @param changes - 可改字段（name/channel/target/rateLimit/enabled/replyPolicy/acceptReplyFrom）
+   * @param changes - 可改字段（name/channel/target/targetMode/allowUnattended/rateLimit/enabled/replyPolicy/acceptReplyFrom）
    * @param expectedHash - 乐观锁
    * @returns 更新后的记录
    * @throws {import('./types.js').EndpointConflictError} 并发修改（检测到的）
@@ -191,7 +199,15 @@ export class EndpointService {
     changes: Partial<
       Pick<
         NotificationEndpoint,
-        'name' | 'channel' | 'target' | 'rateLimit' | 'enabled' | 'replyPolicy' | 'acceptReplyFrom'
+        | 'name'
+        | 'channel'
+        | 'target'
+        | 'targetMode'
+        | 'allowUnattended'
+        | 'rateLimit'
+        | 'enabled'
+        | 'replyPolicy'
+        | 'acceptReplyFrom'
       >
     >,
     expectedHash?: string,
@@ -202,6 +218,8 @@ export class EndpointService {
       'name',
       'channel',
       'target',
+      'targetMode',
+      'allowUnattended',
       'rateLimit',
       'enabled',
       'replyPolicy',
@@ -224,16 +242,22 @@ export class EndpointService {
       (raw) => {
         const next: Record<string, unknown> = { ...raw, ...changes };
         priorPairingState = (raw.pairing as { state?: string } | undefined)?.state;
-        // 目标变了，旧配对不再证明控制权：作废重配（仅当确有配对可作废才记 voided）
-        if (next.channel !== raw.channel || next.target !== raw.target) {
+        const prevMode = (raw.targetMode as string | undefined) ?? 'self';
+        const nextMode = (next.targetMode as string | undefined) ?? 'self';
+        // 指向/归属变了，旧配对不再证明任何事：作废重配（仅当确有配对可作废才记 voided）。
+        // 归属切换 = 授权模型切换（配对 ↔ 创建即授权）：专属授权字段一并归位（显式传入
+        // 时不拦，无意义组合由校验层 fail-loud）
+        const voided: string[] = [];
+        if (next.channel !== raw.channel) voided.push('channel_changed');
+        if (next.target !== raw.target) voided.push('target_changed');
+        if (nextMode !== prevMode) {
+          voided.push('target_mode_changed');
+          if (changes.allowUnattended === undefined) delete next.allowUnattended;
+        }
+        if (voided.length > 0) {
           next.pairing = { state: 'unpaired' };
           if (priorPairingState === 'paired' || priorPairingState === 'pending') {
-            voidedReason =
-              next.channel !== raw.channel && next.target !== raw.target
-                ? 'channel_and_target_changed'
-                : next.channel !== raw.channel
-                  ? 'channel_changed'
-                  : 'target_changed';
+            voidedReason = voided.join('+');
           }
         }
         return next;
@@ -350,6 +374,17 @@ export class EndpointService {
     if (!record) {
       throw new Error(`Endpoint not found: ${id}`);
     }
+    // 配对是 self 目标的授权模型（§3.1）：peer 目标配不出对也无需配对——创建即授权
+    if (record.endpoint.targetMode === 'peer') {
+      this.emitAudit({
+        type: 'pairing_issue_refused',
+        endpointId: id,
+        detail: { reason: 'target_mode_peer' },
+      });
+      throw new Error(
+        `endpoint_pairing_not_applicable: "${id}" is a peer target — creation is the send authorization; pairing applies only to self targets`,
+      );
+    }
     const now = this.now();
     const current = record.endpoint.pairing;
     if (current.state === 'pending' && current.lockedUntil !== undefined && current.lockedUntil > now) {
@@ -422,6 +457,17 @@ export class EndpointService {
     const record = this.registry.read(id);
     if (!record) {
       throw new Error(`Endpoint not found: ${id}`);
+    }
+    // 同 requestPairing：peer 目标不走配对（创建即授权）
+    if (record.endpoint.targetMode === 'peer') {
+      this.emitAudit({
+        type: 'pairing_verify_refused',
+        endpointId: id,
+        detail: { reason: 'target_mode_peer' },
+      });
+      throw new Error(
+        `endpoint_pairing_not_applicable: "${id}" is a peer target — creation is the send authorization; pairing applies only to self targets`,
+      );
     }
     const pairing = record.endpoint.pairing;
     if (pairing.state !== 'pending') {

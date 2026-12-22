@@ -31,6 +31,7 @@ import {
   type EndpointRateLimit,
   type EndpointReplyFrom,
   type EndpointReplyPolicy,
+  type EndpointTargetMode,
   type NotificationEndpoint,
 } from './types.js';
 
@@ -154,6 +155,10 @@ export class EndpointRegistry {
     name: string;
     channel: string;
     target: string;
+    /** 目标归属（缺省 self；peer = 创建即授权，arch/notification-endpoints.md §3.1） */
+    targetMode?: EndpointTargetMode;
+    /** 无人值守自动发送同意（仅 peer；self 传 true 过校验层拒） */
+    allowUnattended?: boolean;
     rateLimit?: EndpointRateLimit;
     replyPolicy?: EndpointReplyPolicy;
     acceptReplyFrom?: EndpointReplyFrom;
@@ -172,9 +177,12 @@ export class EndpointRegistry {
       pairing: { state: 'unpaired' },
       createdAt: now,
       updatedAt: now,
-      ...(input.rateLimit === undefined ? {} : { rateLimit: input.rateLimit }),
-      // 回复策略字段必须随 raw 进 validate——这里丢字段会让 create 静默回落默认值、
+      // 归属字段必须随 raw 进 validate——这里丢字段会让 create 静默回落默认值、
       // 并绕过校验（review H2：字段必须过 validateEndpointDefinition 归一）
+      ...(input.targetMode === undefined ? {} : { targetMode: input.targetMode }),
+      ...(input.allowUnattended === undefined ? {} : { allowUnattended: input.allowUnattended }),
+      ...(input.rateLimit === undefined ? {} : { rateLimit: input.rateLimit }),
+      // 回复策略字段必须随 raw 进 validate（同上 review H2）
       ...(input.replyPolicy === undefined ? {} : { replyPolicy: input.replyPolicy }),
       ...(input.acceptReplyFrom === undefined ? {} : { acceptReplyFrom: input.acceptReplyFrom }),
     };

@@ -2991,6 +2991,16 @@ button.ctx-band {
   gap: 4px;
   font-size: 12px;
 }
+/* 勾选行（如 peer 的「允许无人值守自动发送」）：勾选框与文字同排，提示语换行整幅 */
+.integration-form label.integration-checkbox-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.integration-checkbox-row .integration-item-sub {
+  flex-basis: 100%;
+}
 .integration-code-input {
   width: 110px;
   letter-spacing: 4px;

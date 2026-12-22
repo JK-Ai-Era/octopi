@@ -109,6 +109,13 @@ export interface DelegationParentRef {
   runId: string;
   /** 父 run 归属租户（§8 委派限本租户）；缺省 = DEFAULT 存量域 */
   tenantId?: string;
+  /**
+   * 父 run 的无人值守在场性（委派继承位）：子 run 沿委派链继承——timer run 委派出的
+   * 子 run 同样无人值守（peer 端点 allowUnattended 闸 / ask_user / 确认闸同判据）。
+   * 判据单源 = Runner（principal.actorType==='timer' || RunConfig.unattended）；工具侧
+   * 取 `ToolExecutionContext.unattended`。缺省（旧消息/手写请求）= false，按有人在场处理。
+   */
+  unattended?: boolean;
 }
 
 /** 结果送达父的状态机（§7.1 送达语义） */

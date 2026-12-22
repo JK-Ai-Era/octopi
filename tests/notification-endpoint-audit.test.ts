@@ -182,6 +182,95 @@ describe('EndpointService — 结构化审计事件', () => {
     ).toHaveLength(0);
   });
 
+  it('targetMode 语义（§3.1 拍板 A）：peer 拒配对、翻转作废配对归位、无意义组合校验拒', async () => {
+    const events: EndpointAuditEvent[] = [];
+    const service = new EndpointService(registry, async () => undefined, {
+      audit: (event) => events.push(event),
+    });
+    service.create({
+      id: 'endpoint-peer',
+      name: '客户',
+      channel: 'email',
+      target: 'client@corp.com',
+      targetMode: 'peer',
+    });
+    // peer：发码/回填一律拒（创建即授权，配对不是第三方目标的授权模型）
+    await expect(service.requestPairing('endpoint-peer')).rejects.toThrow(
+      /endpoint_pairing_not_applicable/,
+    );
+    expect(() => service.verifyPairing('endpoint-peer', '123456')).toThrow(
+      /endpoint_pairing_not_applicable/,
+    );
+    expect(
+      events.filter(
+        (event) =>
+          (event.type === 'pairing_issue_refused' || event.type === 'pairing_verify_refused') &&
+          event.detail?.reason === 'target_mode_peer',
+      ),
+    ).toHaveLength(2);
+    // peer + 挂配对态 = 非法声明（防「peer 挂 paired、改回 self 白拿授权」翻转绕过）
+    const peerRecord = registry.read('endpoint-peer');
+    expect(() =>
+      registry.update(
+        'endpoint-peer',
+        (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }),
+        peerRecord?.hash,
+      ),
+    ).toThrow(/not applicable to peer/);
+
+    // self 配对后切到 peer：配对作废 + target_mode_changed 入账
+    service.create({ id: 'endpoint-self', name: '我', channel: 'email', target: 'me@corp.com' });
+    const selfRecord = registry.read('endpoint-self');
+    registry.update(
+      'endpoint-self',
+      (raw) => ({ ...raw, pairing: { state: 'paired', pairedAt: 1 } }),
+      selfRecord?.hash,
+    );
+    service.update('endpoint-self', { targetMode: 'peer' });
+    const self = registry.read('endpoint-self');
+    expect(self?.endpoint.pairing).toEqual({ state: 'unpaired' });
+    expect(self?.endpoint.targetMode).toBe('peer');
+    expect(
+      events.find((event) => event.type === 'pairing_voided' && event.endpointId === 'endpoint-self')
+        ?.detail,
+    ).toEqual({ reason: 'target_mode_changed' });
+
+    // 无意义组合 fail-loud：self + allowUnattended
+    expect(() =>
+      service.create({
+        id: 'endpoint-bad',
+        name: 'bad',
+        channel: 'email',
+        target: 'me@corp.com',
+        targetMode: 'self',
+        allowUnattended: true,
+      }),
+    ).toThrow(/only meaningful for peer/);
+
+    // 防翻转最危险方向：peer(allowUnattended) → self 必须把无人值守授权归位（否则
+    // 「peer 勾自动发送、改回 self」会保留授权或卡死校验层）——delete 回归必须被抓住
+    service.create({
+      id: 'endpoint-flip',
+      name: 'flip',
+      channel: 'email',
+      target: 'client@corp.com',
+      targetMode: 'peer',
+      allowUnattended: true,
+    });
+    service.update('endpoint-flip', { targetMode: 'self' });
+    const flipped = registry.read('endpoint-flip');
+    expect(flipped?.endpoint.allowUnattended).toBe(false);
+    expect(flipped?.endpoint.pairing).toEqual({ state: 'unpaired' });
+    // 切回 peer 仍可显式再开（授权重新显式给出，不是残留）
+    service.update('endpoint-flip', { targetMode: 'peer', allowUnattended: true });
+    expect(registry.read('endpoint-flip')?.endpoint.allowUnattended).toBe(true);
+
+    // update 路径同样拒无意义组合（create 已拒；两面同纪律）
+    expect(() =>
+      service.update('endpoint-flip', { targetMode: 'self', allowUnattended: true }),
+    ).toThrow(/only meaningful for peer/);
+  });
+
   it('sink 失败：告警降级、不吞、不阻断主操作、不吞主错误', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const throwing = {

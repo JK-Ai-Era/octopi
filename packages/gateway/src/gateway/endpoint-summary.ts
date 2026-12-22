@@ -24,6 +24,10 @@ interface EndpointRecordInput {
   channel: string;
   target: string;
   enabled: boolean;
+  /** 目标归属（registry 校验归一后必带；self=配对授权、peer=创建即授权） */
+  targetMode: 'self' | 'peer';
+  /** 无人值守自动发送同意（registry 归一后必带；仅 peer 有意义） */
+  allowUnattended: boolean;
   rateLimit?: { perHour?: number; perDay?: number };
   rateWindow?: { hourKey: number; hourCount: number; dayKey: number; dayCount: number };
   /** 回复路由策略（arch/outbound-messaging.md §5；registry 校验归一后必带） */
@@ -46,6 +50,13 @@ export interface EndpointSummary {
   channel: string;
   /** 收件人（redactTarget 时为空串——未认证读取脱敏 PII） */
   target: string;
+  /**
+   * 目标归属（arch/notification-endpoints.md §3.1）：self=配对码授权
+   * （pairing 承载），peer=创建即授权（pairing 恒 unpaired）。
+   */
+  targetMode: 'self' | 'peer';
+  /** 无人值守自动发送同意（仅 peer 有意义；self 恒 false） */
+  allowUnattended: boolean;
   enabled: boolean;
   rateLimit: { perHour?: number; perDay?: number } | null;
   /** 回复路由策略（arch/outbound-messaging.md §5；缺省 inbox 由 registry 归一） */
@@ -89,6 +100,8 @@ export function projectEndpointSummary(
     name: e.name,
     channel: e.channel,
     target: opts?.redactTarget ? '' : e.target,
+    targetMode: e.targetMode,
+    allowUnattended: e.allowUnattended,
     enabled: e.enabled,
     rateLimit: e.rateLimit ?? null,
     replyPolicy: e.replyPolicy,

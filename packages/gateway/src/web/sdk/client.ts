@@ -422,6 +422,10 @@ export interface EndpointInputDto {
   name: string;
   channel: string;
   target: string;
+  /** 目标归属（缺省 self：配对授权；peer：创建即授权，arch/notification-endpoints.md §3.1） */
+  targetMode?: 'self' | 'peer';
+  /** 无人值守自动发送同意（仅 peer 有意义） */
+  allowUnattended?: boolean;
   rateLimit?: { perHour?: number; perDay?: number };
   /** 回复路由策略（arch/outbound-messaging.md §5；缺省 inbox） */
   replyPolicy?: 'inbox' | 'trigger' | 'resume-origin';
@@ -2153,7 +2157,7 @@ export class OctopiClient {
     return data?.data as EndpointSummaryDto;
   }
 
-  /** 新建端点（配对初始 unpaired；启用且配对生效后才可被 jobs 通知使用） */
+  /** 新建端点（self：配对初始 unpaired，配对生效后可被 jobs 通知使用；peer：创建即授权） */
   async createNotificationEndpoint(input: EndpointInputDto): Promise<EndpointSummaryDto> {
     const data = await this.postJson('/notifications/endpoints', input);
     return data?.data as EndpointSummaryDto;

@@ -5241,12 +5241,17 @@ export class Gateway {
     return this.endpointSummary(record);
   }
 
-  /** 新建端点（配对初始态 unpaired；id 缺省时按 name 生成，中文名回落随机后缀） */
+  /** 新建端点。self 目标配对初始态 unpaired；peer 目标创建即授权（§3.1）。
+   * id 缺省时按 name 生成，中文名回落随机后缀 */
   createNotificationEndpoint(input: {
     id?: string;
     name: string;
     channel: string;
     target: string;
+    /** 目标归属（缺省 self；peer = 创建即授权，arch/notification-endpoints.md §3.1） */
+    targetMode?: 'self' | 'peer';
+    /** 无人值守自动发送同意（仅 peer） */
+    allowUnattended?: boolean;
     rateLimit?: { perHour?: number; perDay?: number };
     /** 回复路由策略（arch/outbound-messaging.md §5；缺省 inbox；联合单源 = engine types） */
     replyPolicy?: import('@octopi-agent/engine/harness/activation/notifications/types.js').EndpointReplyPolicy;
@@ -5731,12 +5736,14 @@ export class Gateway {
   }
 
   /**
-   * 单源发送链（arch/outbound-messaging.md §1）：端点护栏（enabled + 配对 + 限速）→
+   * 单源发送链（arch/outbound-messaging.md §1）：端点护栏（enabled + 发送授权 + 限速）→
    * adapter.send → 限速记账 → 出站记录（messageRef）。jobs 通知 / send_message 工具 /
    * 测试发送共用本链——发送真相源只有一条。
    *
-   * 配对语义：配对 = 发送授权（arch/notification-endpoints.md §3.1）。`allowUnpaired`
-   * 仅测试发送用（配对码本身就是一次送达证明，§3.2）。
+   * 授权语义（arch/notification-endpoints.md §3.1）：self 目标配对 = 发送授权；
+   * peer 目标创建即授权，无人值守发送另需 `allowUnattended` 显式同意——
+   * 判定单源 = engine `endpointSendAuthorized`。测试发送（kind='test'，宿主操作）
+   * 豁免授权闸（`allowUnpaired`）。
    *
    * @param endpointId - 端点 id
    * @param content - 发送内容
@@ -5752,6 +5759,8 @@ export class Gateway {
       sentBySessionId?: string;
       sentByTaskId?: string;
       allowUnpaired?: boolean;
+      /** 无人值守发送（job 通知恒 true；工具发送 = ToolExecutionContext.unattended 透传） */
+      unattended?: boolean;
       /** await 降级消息（引用回复承诺进 inbox——落账 awaitDegraded，路由层强制） */
       awaitDegraded?: boolean;
       /** 请求原文（审计留痕：content 可能带宿主尾注如 await 引导语） */
@@ -5820,10 +5829,23 @@ export class Gateway {
     if (!ep.enabled) {
       throw new Error(`endpoint_disabled: "${endpointId}" is disabled`);
     }
-    if (!opts.allowUnpaired && ep.pairing.state !== 'paired') {
-      throw new Error(
-        `endpoint_unpaired: "${endpointId}" is not paired (pairing is the send authorization)`,
+    if (!opts.allowUnpaired) {
+      // 授权闸单源 = engine endpointSendAuthorized（arch/notification-endpoints.md §3.1）：
+      // self=配对；peer=创建即授权但无人值守需 allowUnattended。job-notify 天然无人值守，
+      // 工具发送看 ToolExecutionContext.unattended 透传；测试发送走 allowUnpaired 豁免
+      const { endpointSendAuthorized } = await import(
+        '@octopi-agent/engine/harness/activation/notifications/types.js'
       );
+      const auth = endpointSendAuthorized(ep, {
+        unattended: opts.kind === 'job-notify' || opts.unattended === true,
+      });
+      if (!auth.ok) {
+        throw new Error(
+          auth.reason === 'endpoint_not_paired'
+            ? `endpoint_not_paired: "${endpointId}" is not paired (pairing authorizes sends to self targets)`
+            : `endpoint_unattended_denied: "${endpointId}" does not accept unattended sends (peer target without allowUnattended)`,
+        );
+      }
     }
     this.requireEndpointService().checkSendAllowed(endpointId);
     const adapter = this.channels.get(ep.channel);
@@ -5978,7 +6000,7 @@ export class Gateway {
         // 护栏类错误（端点不可发/限速/渠道缺失）重试不改变结果——直接记失败项，
         // 不浪费重试（限速闸语义仍在重试环外）；其余按发送失败重试一次（review L8）
         if (
-          /^(endpoint_not_found|endpoint_disabled|endpoint_unpaired|endpoint_rate_limited|channel_not_found|tenant_mismatch|sender_tenant_unknown|sender_tenant_unavailable):/.test(
+          /^(endpoint_not_found|endpoint_disabled|endpoint_not_paired|endpoint_unattended_denied|endpoint_rate_limited|channel_not_found|tenant_mismatch|sender_tenant_unknown|sender_tenant_unavailable):/.test(
             first,
           )
         ) {
@@ -6077,6 +6099,7 @@ export class Gateway {
         const sendOpts = {
           kind: 'tool' as const,
           ...(opts.sentBySessionId === undefined ? {} : { sentBySessionId: opts.sentBySessionId }),
+          ...(opts.unattended === true ? { unattended: true as const } : {}),
         };
         if (opts.awaitReply !== true) {
           const r = await this.sendViaEndpoint(endpointId, content, sendOpts);
@@ -6198,20 +6221,28 @@ export class Gateway {
           '@octopi-agent/engine/harness/knowledge/tenant-gate.js'
         );
         const loaded = this.requireEndpointRegistry().load();
+        const { endpointSendAuthorized } = await import(
+          '@octopi-agent/engine/harness/activation/notifications/types.js'
+        );
+        const unattended = actor.unattended === true;
         const endpoints = loaded.records
           .filter((r) => tenantGateAllows(r.endpoint.tenantId, { tenantId: actorTenant }))
           .map((r) => {
             const summary = projectEndpointSummary(r, { redactTarget: true });
-            // sendable = 护栏静态资格面（enabled+已配对）∩ 发送租户闸谓词（channelTenant
+            // sendable = 护栏静态资格面（enabled + 发送授权单源 endpointSendAuthorized：
+            // self=已配对；peer 看调用是否无人值守）∩ 发送租户闸谓词（channelTenant
             // 同源——发送时 tenant_mismatch 的端点不在发现面报 sendable:true，不造失真）。
             // 限速是发送时动态拒绝、channel 缺 adapter 是运行态，均不在发现面预判。
             const anchorOk = this.tenantMaySendViaChannel(actorTenant, summary.channel);
-            const sendable = summary.enabled && summary.pairing.state === 'paired' && anchorOk;
+            const auth = endpointSendAuthorized(r.endpoint, { unattended });
+            const sendable = summary.enabled && auth.ok && anchorOk;
             return {
               id: summary.id,
               name: summary.name,
               channel: summary.channel,
               enabled: summary.enabled,
+              targetMode: summary.targetMode,
+              allowUnattended: summary.allowUnattended,
               pairing: { state: summary.pairing.state },
               replyPolicy: summary.replyPolicy,
               acceptReplyFrom: summary.acceptReplyFrom,
@@ -6221,11 +6252,12 @@ export class Gateway {
                 : {
                     reason: (!summary.enabled
                       ? 'endpoint_disabled'
-                      : summary.pairing.state !== 'paired'
-                        ? 'endpoint_not_paired'
+                      : !auth.ok
+                        ? auth.reason
                         : 'tenant_mismatch') as
                       | 'endpoint_disabled'
                       | 'endpoint_not_paired'
+                      | 'endpoint_unattended_denied'
                       | 'tenant_mismatch',
                   }),
             };
@@ -9793,7 +9825,12 @@ export class Gateway {
             const result = await executeMessageToolAction(
               n.action,
               n.args,
-              { agentId: n.agentId, sessionId: n.sessionId },
+              {
+                agentId: n.agentId,
+                sessionId: n.sessionId,
+                // 无人值守透传（peer 端点 allowUnattended 授权闸；判据单源 run 侧 Runner 注入）
+                ...(n.unattended === true ? { unattended: true } : {}),
+              },
               this.messageToolDeps(),
             );
             outcome = { ok: true, result };

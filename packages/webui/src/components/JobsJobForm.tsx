@@ -181,7 +181,16 @@ export interface JobFormDrawerProps {
   models: Array<{ id: string; label?: string }>;
   channels: Array<{ name: string; state: string; detail?: string }>;
   /** 通知端点（arch/notification-endpoints.md §5 选择器：选端点实例，不填渠道参数）；缺省时抽屉自取 */
-  endpoints?: Array<{ id: string; name: string; enabled: boolean; pairingState: string }>;
+  endpoints?: Array<{
+    id: string;
+    name: string;
+    enabled: boolean;
+    pairingState: string;
+    /** 目标归属（self=配对授权；peer=创建即授权） */
+    targetMode: string;
+    /** 无人值守自动发送同意（仅 peer 有意义） */
+    allowUnattended: boolean;
+  }>;
   submitting: boolean;
   errorText: string | null;
   conflictText: string | null;
@@ -198,7 +207,14 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
   const [f, setF] = useState<JobFormState>(props.initial);
   // 端点选择器数据源：prop 缺省时自取（arch/notification-endpoints.md §5）
   const [endpointsFromApi, setEndpointsFromApi] = useState<
-    Array<{ id: string; name: string; enabled: boolean; pairingState: string }>
+    Array<{
+      id: string;
+      name: string;
+      enabled: boolean;
+      pairingState: string;
+      targetMode: string;
+      allowUnattended: boolean;
+    }>
   >([]);
   // 端点加载错误（损坏/不合规文件）：上浮显示，绝不静默缺项（对齐 IntegrationsWorkspace fail-loud）
   const [endpointErrors, setEndpointErrors] = useState<Array<{ path: string; error: string }>>([]);
@@ -215,6 +231,8 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
             name: ep.name,
             enabled: ep.enabled,
             pairingState: ep.pairing.state,
+            targetMode: ep.targetMode,
+            allowUnattended: ep.allowUnattended,
           })),
         );
         setEndpointErrors(view.errors ?? []);
@@ -395,11 +413,17 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
 
           <fieldset className="jobs-fieldset">
             <legend>{t('jobs.form.notify')}</legend>
-            {/* 端点多选（arch/notification-endpoints.md §5）：只能勾已配对端点（配对授权闸）；
-                未配对/停用禁用并显示原因；不填目标——端点自带目标。 */}
+            {/* 端点多选（arch/notification-endpoints.md §5）：任务通知恒无人值守——
+                self 端点须已配对（配对=预授权），peer 端点须开 allowUnattended（创建即授权
+                但自动发送需显式同意）；停用/未授权禁用并显示原因；不填目标——端点自带目标。
+                资格判定与发送闸同语义（engine endpointSendAuthorized，unattended=true）。 */}
             <div role="group" aria-label={t('jobs.form.notifyChannel')}>
               {(props.endpoints ?? endpointsFromApi).map((ep) => {
-                const selectable = ep.enabled && ep.pairingState === 'paired';
+                const selectable =
+                  ep.enabled &&
+                  (ep.targetMode === 'peer'
+                    ? ep.allowUnattended
+                    : ep.pairingState === 'paired');
                 return (
                   <label
                     key={ep.id}

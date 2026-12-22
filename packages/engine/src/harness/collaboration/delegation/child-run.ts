@@ -33,6 +33,11 @@ import { DEFAULT_TENANT_ID } from '@octopi-agent/core/types.js';
 export interface ChildRunInput {
   /** 归属租户（继承父会话，arch/multi-tenancy.md §8）；接线在 T4，缺省 DEFAULT_TENANT_ID */
   tenantId?: import('@octopi-agent/core/types.js').TenantId;
+  /**
+   * 无人值守在场性（继承父 run，委派链不重置——子 run 归属是 agent 但可能无人值守）。
+   * 落 RunConfig.unattended，判据单源仍在 Runner。
+   */
+  unattended?: boolean;
   delegationId: string;
   /** 目标 agentId（已解析） */
   childAgentId: string;
@@ -183,6 +188,8 @@ export class RunnerChildRunPort implements ChildRunPort {
       sessionId: childSessionId,
       // D3：委派权利天花板，Runner 会与模板天花板取交集
       rightsCeiling: input.rightsCeiling,
+      // 无人值守在场性继承（委派链不重置）：判据单源仍在 Runner（unattended || timer）
+      unattended: input.unattended === true,
       // §9.1-6：子 run principal 归属 = 父会话租户（mergePrincipal 与子 agent
       // 归属冲突时 fail-loud——同租户闸已在 dispatch，这里是纵深防线）
       ...(input.tenantId === undefined ? {} : { principal: { actorType: 'agent' as const, tenantId: input.tenantId } }),
@@ -393,6 +400,9 @@ export function createChildRunExecutor(
         ...(request.from.tenantId === undefined
           ? {}
           : { tenantId: request.from.tenantId as import('@octopi-agent/core/types.js').TenantId }),
+        // 无人值守在场性随委派链继承（父 timer run 的子 run 同样无人值守）；
+        // === true 显式归一：旧消息/手写请求缺字段按有人在场处理
+        unattended: request.from.unattended === true,
         // D7：id 由服务方在起 Run 前生成并落库，此处透传
         childSessionId: request.childSessionId,
         childRunId: request.childRunId,

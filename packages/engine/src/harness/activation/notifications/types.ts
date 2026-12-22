@@ -3,8 +3,9 @@
  *
  * 真源：~/.octopi/notifications/endpoint-*.json（一端点一文件）。
  * 人可手改；写回走 hash 乐观锁（registry.ts，并发冲突显式报错，绝不静默覆盖）。
- * 一个端点 = 渠道实例 + 渠道语义地址 + 配对授权状态（配置端点即授权，
- * 配对码回填前仅"待配对"，不进发送选择器）。
+ * 一个端点 = 渠道实例 + 渠道语义地址 + 目标归属（targetMode）+ 发送授权状态：
+ * self 目标配对码授权（回填前仅"待配对"，不进发送选择器）；
+ * peer 目标创建即授权（无人值守自动发送另需 allowUnattended 显式同意）。
  */
 
 import { normalizeOwnerKey } from '../ownership.js';
@@ -33,13 +34,24 @@ export type EndpointReplyPolicy = 'inbox' | 'trigger' | 'resume-origin';
 export type EndpointReplyFrom = 'target-only' | 'anyone';
 
 /**
- * 配对授权状态（arch/notification-endpoints.md §4）：
- * - `unpaired`：未发码（新建或改目标后的初始态）
+ * 目标归属（arch/notification-endpoints.md §3.1，2026-12-23 拍板 A）：
+ * - `self`：自有目标（我的邮箱/我的会话）——**配对码授权**（可达+控制双证，
+ *   配对通过 = 无人值守自动发送的预授权）；
+ * - `peer`：第三方目标（客户/同事）——配对无意义也拿不到（对方不回码），**创建即授权**
+ *   （owner 在认证闸内显式建端点就是发送授权）；无人值守自动发送另需 `allowUnattended`
+ *   显式同意（每发送护栏照旧）。
+ */
+export type EndpointTargetMode = 'self' | 'peer';
+
+/**
+ * 配对授权状态（arch/notification-endpoints.md §3.1）：
+ * - `unpaired`：未发码（新建或改目标后的初始态；peer 端点恒为此态）
  * - `pending`：已发码待回填（10 分钟过期；连错 5 次锁 15 分钟；重发即换码）
- * - `paired`：已配对生效（进发送选择器）
+ * - `paired`：已配对生效（self 端点进发送选择器）
  *
- * 改 `channel`/`target` = 作废重配（service 层强制回到 `unpaired`）。
+ * 改 `channel`/`target`/`targetMode` = 作废重配（service 层强制回到 `unpaired`）。
  * codeHash/scrypt 加盐存储；明文码只随发码消息送达目标（sendPairingCode），不进返回值/不落盘。
+ * **配对只是 self 目标的授权模型**：peer 端点的 pending/paired 是非法状态（校验层拒）。
  */
 export type EndpointPairing =
   | { state: 'unpaired' }
@@ -80,6 +92,17 @@ export interface NotificationEndpoint {
   channel: string;
   /** 渠道语义地址（email=收件人地址；feishu=conversationId） */
   target: string;
+  /**
+   * 目标归属（缺省 self；存量文件不变）：self=配对授权，peer=创建即授权。
+   * 切换归属 = 作废重配（service 层强制）。
+   */
+  targetMode: EndpointTargetMode;
+  /**
+   * 无人值守自动发送同意（仅 peer 有意义；self 由配对覆盖、恒 false）：
+   * true = job 通知/timer run 可自动发给该第三方目标；false（缺省）= 仅有人在场的
+   * 工具发送放行，无人值守一律拒（endpoint_unattended_denied）。
+   */
+  allowUnattended: boolean;
   /** 限速护栏（缺省全局默认） */
   rateLimit?: EndpointRateLimit;
   /** 发送限速窗口记账（EndpointService.recordSend 推进；按 epoch 小时/天 key 归零） */
@@ -220,6 +243,26 @@ export function validateEndpointDefinition(
   const name = requireNonEmptyString(raw.name, 'name');
   const channel = requireNonEmptyString(raw.channel, 'channel');
   const target = requireNonEmptyString(raw.target, 'target');
+  // 目标归属（arch/notification-endpoints.md §3.1）：缺省 self（存量文件行为不变）。
+  // 只认「键缺失」为缺省——显式 null/错型一律 fail-loud（不静默纠正，同下文纪律）
+  const rawTargetMode = raw.targetMode === undefined ? 'self' : raw.targetMode;
+  if (rawTargetMode !== 'self' && rawTargetMode !== 'peer') {
+    throw new EndpointValidationError(
+      `targetMode must be self | peer, got \"${String(rawTargetMode)}\"`,
+    );
+  }
+  const targetMode = rawTargetMode;
+  const allowUnattended = raw.allowUnattended === undefined ? false : raw.allowUnattended;
+  if (typeof allowUnattended !== 'boolean') {
+    throw new EndpointValidationError('allowUnattended must be a boolean');
+  }
+  // 无意义组合 fail-loud（不静默纠正）：allowUnattended 是 peer 专属的无人值守同意，
+  // self 的无人值守预授权由配对承载——带 true 说明调用方概念错位，必须显式暴露
+  if (targetMode === 'self' && allowUnattended) {
+    throw new EndpointValidationError(
+      'allowUnattended is only meaningful for peer endpoints (self targets are pre-authorized by pairing)',
+    );
+  }
   const enabled = raw.enabled ?? true;
   if (typeof enabled !== 'boolean') {
     throw new EndpointValidationError('enabled must be a boolean');
@@ -237,6 +280,14 @@ export function validateEndpointDefinition(
     };
   }
   const pairing = validatePairing(raw.pairing ?? { state: 'unpaired' });
+  // peer 端点不承载配对（配对不是第三方目标的授权模型，§3.1）：pending/paired 是
+  // 非法状态 fail-loud（含改归属未作废配对的手改文件）——绝不静默改写授权材料，
+  // 也堵死「peer 挂 paired、改回 self 白拿授权」的翻转绕过
+  if (targetMode === 'peer' && pairing.state !== 'unpaired') {
+    throw new EndpointValidationError(
+      `pairing.state "${pairing.state}" is not applicable to peer endpoints (creation is the authorization) — reset pairing to {"state":"unpaired"} or recreate the endpoint`,
+    );
+  }
   // 回复策略（arch/outbound-messaging.md §5）：缺省归一为显式值；三值全量生效
   //（resume-origin v2 重开 2026-12-17——身份闸成熟后按 §5 实施）
   const rawReplyPolicy = raw.replyPolicy ?? 'inbox';
@@ -276,6 +327,8 @@ export function validateEndpointDefinition(
     name,
     channel,
     target,
+    targetMode,
+    allowUnattended,
     ...(rateLimit === undefined ? {} : { rateLimit }),
     replyPolicy,
     acceptReplyFrom,
@@ -298,4 +351,36 @@ export function validateEndpointDefinition(
         }
       : {}),
   };
+}
+
+/** 发送授权拒绝码（消费方原样展示，可行动） */
+export type EndpointSendDenial = 'endpoint_not_paired' | 'endpoint_unattended_denied';
+
+/**
+ * 发送授权判定（**单源**，arch/notification-endpoints.md §3.1）：
+ * - `self`：配对 = 发送授权（含无人值守——配对本身就是预授权）；
+ * - `peer`：创建即授权；仅当**无人值守**发送且未勾 `allowUnattended` 时拒
+ *   （有人在场的工具发送放行，每发送护栏/限速照旧）。
+ *
+ * 执法点只认本函数：sendViaEndpoint 发送闸、resolve-notify jobs 解析、
+ * list_endpoints 发现面 sendable —— 勿在消费方各写一份比较（会漂移）。
+ * 停用闸（enabled）与限速闸不在此处（各自独立护栏）。
+ *
+ * @param endpoint - 端点授权相关子集
+ * @param opts - `unattended`：本次发送是否无人值守（job 通知恒 true；工具发送看
+ *   `ToolExecutionContext.unattended`，判据单源 Runner 按 principal.actorType==='timer'）
+ * @returns 通过 = `{ ok: true }`；拒绝 = `{ ok: false, reason }`（不抛错，调用方决定错误面）
+ */
+export function endpointSendAuthorized(
+  endpoint: Pick<NotificationEndpoint, 'targetMode' | 'pairing' | 'allowUnattended'>,
+  opts: { unattended: boolean },
+): { ok: true } | { ok: false; reason: EndpointSendDenial } {
+  if (endpoint.targetMode === 'peer') {
+    return opts.unattended && !endpoint.allowUnattended
+      ? { ok: false, reason: 'endpoint_unattended_denied' }
+      : { ok: true };
+  }
+  return endpoint.pairing.state === 'paired'
+    ? { ok: true }
+    : { ok: false, reason: 'endpoint_not_paired' };
 }

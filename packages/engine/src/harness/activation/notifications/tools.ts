@@ -8,7 +8,9 @@
  *   {@link MessageToolBridge} 跨通道配对（notify `message_tool_call` →
  *   control `messageToolResult`）回到执行器。
  *
- * 安全语义（arch/outbound-messaging.md §7）：工具只能发往**已配对**端点（配对=发送授权）；
+ * 安全语义（arch/outbound-messaging.md §7）：工具只能发往**已授权**端点（授权模型按
+ * 目标归属分野，arch/notification-endpoints.md §3.1：self=配对码预授权、peer=创建即授权
+ * 且无人值守自动发送须 `allowUnattended` 显式同意——判据单源 `endpointSendAuthorized`）；
  * replyPolicy/acceptReplyFrom 是端点级人配安全姿态，工具参数只能收窄不能放大——
  * awaitReply 等时序参数（批 B）恒只进工具结果槽。`list_endpoints` 是只读发现面：
  * 按调用会话租户收口（tenantGateAllows 同源闸）且**不回 target 等 PII**（send_message
@@ -48,8 +50,22 @@ export interface MessageToolBridge {
   call(
     action: MessageToolAction,
     args: Record<string, unknown>,
-    context: { sessionId: string; agentId: string; abortSignal?: AbortSignal },
+    context: {
+      sessionId: string;
+      agentId: string;
+      abortSignal?: AbortSignal;
+      /** 无人值守（ToolExecutionContext.unattended；判据单源 Runner 按 principal.actorType==='timer'） */
+      unattended?: boolean;
+    },
   ): Promise<unknown>;
+}
+
+/** 调用者身份（run 侧 context；sessionId 进 messageRef 归属、租户收口按发起会话） */
+export interface MessageToolActor {
+  agentId: string;
+  sessionId: string;
+  /** 无人值守（ToolExecutionContext.unattended 透传；sendable 与授权闸用） */
+  unattended?: boolean;
 }
 
 /** 执行器依赖（gateway 注入 sendViaEndpoint 单源发送链） */
@@ -59,7 +75,8 @@ export interface MessageToolDeps {
    *
    * @param endpointId - 端点 id
    * @param content - 发送内容
-   * @param opts - 归属（发起会话）+ await 时序（B-3）
+   * @param opts - 归属（发起会话）+ await 时序（B-3）+ 无人值守标记（peer 端点
+   *   `allowUnattended` 授权闸用，arch/notification-endpoints.md §3.1）
    * @returns messageRef + await 语义面：`reply`=答案（only await answered）；
    *   `reply: null`=超时显式「未回复」标注（绝不假完成）；`degraded`=显式降级
    *   （channel_busy / single_flight_conflict → converted_to_inbox）
@@ -67,7 +84,13 @@ export interface MessageToolDeps {
   send(
     endpointId: string,
     content: string,
-    opts: { sentBySessionId?: string; awaitReply?: boolean; timeoutMs?: number },
+    opts: {
+      sentBySessionId?: string;
+      awaitReply?: boolean;
+      timeoutMs?: number;
+      /** 无人值守发送（ToolExecutionContext.unattended 透传；判定见 endpointSendAuthorized） */
+      unattended?: boolean;
+    },
   ): Promise<{
     ref: string;
     reply?: { content: string; via: 'reply-anchor' | 'auto-attributed' } | null;
@@ -86,17 +109,15 @@ export interface MessageToolDeps {
       includeConsumed?: boolean;
       limit?: number;
     },
-    actor: { agentId: string; sessionId: string },
+    actor: MessageToolActor,
   ): Promise<{ replies: MessageToolReplyView[]; errors: string[] }>;
   /**
    * 列出可用通知端点（发现面，arch/outbound-messaging.md §1）。
    *
-   * @param actor - 调用者（租户收口按发起会话归属）
+   * @param actor - 调用者（租户收口按发起会话归属；unattended 参与 sendable 判定）
    * @returns 端点视图（**不回 target 等 PII**）+ 损坏文件错误（fail-loud 上浮）
    */
-  listEndpoints(
-    actor: { agentId: string; sessionId: string },
-  ): Promise<{ endpoints: MessageToolEndpointView[]; errors: string[] }>;
+  listEndpoints(actor: MessageToolActor): Promise<{ endpoints: MessageToolEndpointView[]; errors: string[] }>;
 }
 
 /** read_replies 返回面（脱敏后）：正文 + 展示名 + 去向留痕；路由 id 不出。
@@ -107,7 +128,8 @@ export type MessageToolReplyView = ReplyLogView;
  * list_endpoints 返回面（脱敏后）：端点辨识 + 可发状态；**target 等 PII 不出**
  *（send_message 返回面「不回 target」同一口径）。
  *
- * `sendable` 判定 = 端点护栏的静态资格面（enabled + 已配对）；限速是发送时的
+ * `sendable` 判定 = 端点护栏的静态资格面（enabled + 发送授权：self=已配对；
+ * peer=创建即授权，无人值守调用还看 `allowUnattended`）；限速是发送时的
  * 动态拒绝，不在发现面预判。
  */
 export interface MessageToolEndpointView {
@@ -115,15 +137,23 @@ export interface MessageToolEndpointView {
   name: string;
   channel: string;
   enabled: boolean;
-  /** 配对态（配对=发送授权的状态机投影） */
+  /** 目标归属（self=配对授权；peer=创建即授权，arch/notification-endpoints.md §3.1） */
+  targetMode: 'self' | 'peer';
+  /** 无人值守自动发送同意（仅 peer 有意义；self 恒 false） */
+  allowUnattended: boolean;
+  /** 配对态（仅 self 承载；peer 恒 unpaired） */
   pairing: { state: 'unpaired' | 'pending' | 'paired' };
   /** 回复路由策略（端点级人配安全姿态） */
   replyPolicy: 'inbox' | 'trigger' | 'resume-origin';
   /** 回复者身份口径 */
   acceptReplyFrom: 'target-only' | 'anyone';
-  /** 可发资格（enabled && paired && 发送租户闸谓词匹配）；false 时 `reason` 说明缺什么 */
+  /** 可发资格（enabled && 发送授权 && 发送租户闸谓词匹配）；false 时 `reason` 说明缺什么 */
   sendable: boolean;
-  reason?: 'endpoint_disabled' | 'endpoint_not_paired' | 'tenant_mismatch';
+  reason?:
+    | 'endpoint_disabled'
+    | 'endpoint_not_paired'
+    | 'endpoint_unattended_denied'
+    | 'tenant_mismatch';
 }
 
 /**
@@ -141,7 +171,7 @@ export interface MessageToolEndpointView {
 export async function executeMessageToolAction(
   action: MessageToolAction,
   args: Record<string, unknown>,
-  actor: { agentId: string; sessionId: string },
+  actor: MessageToolActor,
   deps: MessageToolDeps,
 ): Promise<unknown> {
   if (action === 'read_replies') {
@@ -225,6 +255,7 @@ export async function executeMessageToolAction(
   }
   const result = await deps.send(endpoint.trim(), content, {
     sentBySessionId: actor.sessionId,
+    ...(actor.unattended === true ? { unattended: true } : {}),
     ...(awaitReply === true ? { awaitReply: true } : {}),
     ...(typeof timeout === 'number' ? { timeoutMs: Math.ceil(timeout) } : {}),
   });
@@ -249,6 +280,8 @@ export function createMessageToolDefinitions(bridge: MessageToolBridge): Registe
         sessionId: context?.sessionId ?? '',
         agentId: context?.agentId ?? '',
         ...(context?.abortSignal ? { abortSignal: context.abortSignal } : {}),
+        // 无人值守透传（判据单源 Runner 注入）：peer 端点 allowUnattended 授权闸用
+        ...(context?.unattended === true ? { unattended: true } : {}),
       });
 
   return [
@@ -256,7 +289,7 @@ export function createMessageToolDefinitions(bridge: MessageToolBridge): Registe
       definition: {
         name: 'list_endpoints',
         description:
-          'List the notification endpoints available to you (discovery for send_message): endpoint id, name, channel, and whether each endpoint currently accepts sends (enabled + paired). Recipient targets are not included. Use this before send_message when you need to pick an endpoint id.',
+          'List the notification endpoints available to you (discovery for send_message): endpoint id, name, channel, and whether each endpoint currently accepts sends (enabled + send authorization). Recipient targets are not included. Use this before send_message when you need to pick an endpoint id.',
         parameters: {},
       },
       handler: call('list_endpoints'),
@@ -265,7 +298,7 @@ export function createMessageToolDefinitions(bridge: MessageToolBridge): Registe
       definition: {
         name: 'send_message',
         description:
-          'Send a message to a human through a configured notification endpoint (e.g. "endpoint-daily-report"). Endpoint ids are configured by the human in the Integrations page; only paired endpoints accept sends (pairing = send authorization). Returns immediately with a messageRef unless awaitReply=true, in which case the call waits for the human\'s reply (it lands in the tool result only). Replies are handled by the endpoint\'s reply policy (inbox by default). On await timeout the result says so explicitly (reply: null) — replies arriving later go to the reply inbox.',
+          'Send a message to a human through a configured notification endpoint (e.g. "endpoint-daily-report"). Endpoint ids are configured by the human in the Integrations page; only authorized endpoints accept sends (self-owned targets are authorized by pairing, third-party targets by explicit endpoint creation). Returns immediately with a messageRef unless awaitReply=true, in which case the call waits for the human\'s reply (it lands in the tool result only). Replies are handled by the endpoint\'s reply policy (inbox by default). On await timeout the result says so explicitly (reply: null) — replies arriving later go to the reply inbox.',
         parameters: {
           endpoint: {
             type: 'string',

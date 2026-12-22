@@ -312,6 +312,46 @@ describe('createChildRunExecutor', () => {
     expect(child?.metadata.title).toBe('T-7');
   });
 
+  it('无人值守在场性沿委派链继承（from.unattended → 子 run RunConfig，不重置；timer 委派的子 run 不得当有人在场）', async () => {
+    const seen: { config?: Record<string, unknown> } = {};
+    const store = makeMemoryStore();
+    const port = new RunnerChildRunPort({
+      resolve: () => ({ runner: makeFakeRunner([turnEnd('ok')], seen as never), store }),
+    });
+    const exec = createChildRunExecutor(port, { persona: 'p' });
+    await exec({
+      delegationId: 'del-unattended',
+      childSessionId: 'cs-unattended',
+      childRunId: 'run-unattended',
+      from: { agentId: 'main', sessionId: 's', runId: 'r', unattended: true },
+      to: { agentId: 'worker' },
+      task: 't',
+      input: 'i',
+      context: 'clean',
+      schemaVersion: DELEGATION_SCHEMA_VERSION,
+    });
+    expect(seen.config).toMatchObject({ unattended: true });
+
+    // 旧消息/手写请求缺字段：显式归一为有人在场（不放大授权）
+    const seen2: { config?: Record<string, unknown> } = {};
+    const port2 = new RunnerChildRunPort({
+      resolve: () => ({ runner: makeFakeRunner([turnEnd('ok')], seen2 as never), store: makeMemoryStore() }),
+    });
+    const exec2 = createChildRunExecutor(port2, { persona: 'p' });
+    await exec2({
+      delegationId: 'del-attended',
+      childSessionId: 'cs-attended',
+      childRunId: 'run-attended',
+      from: { agentId: 'main', sessionId: 's', runId: 'r' },
+      to: { agentId: 'worker' },
+      task: 't',
+      input: 'i',
+      context: 'clean',
+      schemaVersion: DELEGATION_SCHEMA_VERSION,
+    });
+    expect(seen2.config).toMatchObject({ unattended: false });
+  });
+
   it('fails cleanly when the request has no resolved agentId', async () => {
     const exec = createChildRunExecutor(
       new RunnerChildRunPort({ resolve: () => undefined }),

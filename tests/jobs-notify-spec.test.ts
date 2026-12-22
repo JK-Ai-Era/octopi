@@ -174,6 +174,31 @@ describe('resolveJobNotifyRoutes（启用闸 + 配对闸）', () => {
     expect(bad[0]!.kind === 'error' && bad[0]!.error).toMatch(/^endpoint_invalid: \.\.\/victim: /);
   });
 
+  it('peer 端点：开 allowUnattended → route（任务通知=无人值守）；未开 → endpoint_unattended_denied（§3.1 拍板 A）', () => {
+    const peerAuto = registryWith((raw) => ({
+      ...raw,
+      targetMode: 'peer',
+      allowUnattended: true,
+      pairing: { state: 'unpaired' },
+    }));
+    expect(resolveJobNotifyRoutes({ instances: ['endpoint-a'], template: 'brief' }, peerAuto)).toEqual([
+      { kind: 'route', channel: 'email-work', target: 'me@corp.com' },
+    ]);
+
+    const peerManual = registryWith((raw) => ({
+      ...raw,
+      targetMode: 'peer',
+      allowUnattended: false,
+      pairing: { state: 'unpaired' },
+    }));
+    expect(resolveJobNotifyRoutes({ instances: ['endpoint-a'], template: 'brief' }, peerManual)).toEqual([
+      {
+        kind: 'error',
+        error: 'endpoint_unattended_denied: endpoint-a (peer target without allowUnattended)',
+      },
+    ]);
+  });
+
   it('注册表缺席 → endpoint_registry_unavailable（绝不静默 skip）——review #3', () => {
     expect(resolveJobNotifyRoutes({ instances: ['endpoint-a'], template: 'brief' }, undefined)).toEqual([
       { kind: 'error', error: 'endpoint_registry_unavailable: endpoint-a' },

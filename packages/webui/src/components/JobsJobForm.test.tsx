@@ -78,9 +78,30 @@ describe('JobFormDrawer — 端点选择器渲染矩阵', () => {
       models: [{ id: 'inherit' }],
       channels: [{ name: 'weixin', state: 'ok' }],
       endpoints: [
-        { id: 'endpoint-a', name: 'A', enabled: true, pairingState: 'paired' },
-        { id: 'endpoint-b', name: 'B', enabled: true, pairingState: 'unpaired' },
-        { id: 'endpoint-c', name: 'C', enabled: false, pairingState: 'paired' },
+        {
+          id: 'endpoint-a',
+          name: 'A',
+          enabled: true,
+          pairingState: 'paired',
+          targetMode: 'self',
+          allowUnattended: false,
+        },
+        {
+          id: 'endpoint-b',
+          name: 'B',
+          enabled: true,
+          pairingState: 'unpaired',
+          targetMode: 'self',
+          allowUnattended: false,
+        },
+        {
+          id: 'endpoint-c',
+          name: 'C',
+          enabled: false,
+          pairingState: 'paired',
+          targetMode: 'self',
+          allowUnattended: false,
+        },
       ],
       submitting: false,
       errorText: null,
@@ -97,6 +118,46 @@ describe('JobFormDrawer — 端点选择器渲染矩阵', () => {
 
   it('已配对可勾；未配对/停用置灰不可勾（design §3.2）', () => {
     const { container } = render(<JobFormDrawer {...drawerProps()} />);
+    const boxes = notifyCheckboxes(container);
+    expect(boxes).toHaveLength(3);
+    expect(boxes[0]!.disabled).toBe(false);
+    expect(boxes[1]!.disabled).toBe(true);
+    expect(boxes[2]!.disabled).toBe(true);
+  });
+
+  it('peer 端点：开 allowUnattended 可勾（任务=无人值守），未开置灰（§3.1 创建即授权但自动发送需同意）', () => {
+    const { container } = render(
+      <JobFormDrawer
+        {...drawerProps({
+          endpoints: [
+            {
+              id: 'endpoint-p1',
+              name: 'P-auto',
+              enabled: true,
+              pairingState: 'unpaired',
+              targetMode: 'peer',
+              allowUnattended: true,
+            },
+            {
+              id: 'endpoint-p2',
+              name: 'P-manual',
+              enabled: true,
+              pairingState: 'unpaired',
+              targetMode: 'peer',
+              allowUnattended: false,
+            },
+            {
+              id: 'endpoint-p3',
+              name: 'P-off',
+              enabled: false,
+              pairingState: 'unpaired',
+              targetMode: 'peer',
+              allowUnattended: true,
+            },
+          ],
+        })}
+      />,
+    );
     const boxes = notifyCheckboxes(container);
     expect(boxes).toHaveLength(3);
     expect(boxes[0]!.disabled).toBe(false);
