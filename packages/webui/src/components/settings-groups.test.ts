@@ -1,49 +1,121 @@
 /**
- * 设置页 GROUP_SECTIONS ↔ 段注册表对账（评审 M5 漂移防线）：
- * 清单是渲染与本测试共用的单一声明——注册表加段而清单漏排时这里红灯，
+ * 设置页 SUBGROUPS ↔ 段注册表对账（评审 M5 漂移防线的二层 IA 版）：
+ * 子页清单是渲染与本测试共用的单一声明——注册表加段而子页漏排时这里红灯，
  * 能力目录不允许悄悄缺角。
  */
 import { describe, it, expect } from 'vitest';
 import { CONFIG_SECTIONS, getSectionJsonSchema } from '@octopi-agent/engine/config-admin/section-registry.js';
-import { zh } from '../i18n/messages';
-import { GROUP_SECTIONS, type SettingsTab } from './SettingsWorkspace';
+import { zh, en } from '../i18n/messages';
+import { PANEL_IDS, SUBGROUPS, type SettingsPanelId, type SettingsTab } from './SettingsWorkspace';
 
-describe('settings GROUP_SECTIONS 对账', () => {
-  const rendered = new Set(Object.values(GROUP_SECTIONS).flatMap((s) => [...s]));
+const sectionNames = SUBGROUPS.flatMap((sg) =>
+  sg.items.flatMap((item) => (item.kind === 'section' ? [item.name] : [])),
+);
+const panelIds = SUBGROUPS.flatMap((sg) =>
+  sg.items.flatMap((item) => (item.kind === 'panel' ? [item.id] : [])),
+);
+const byName = new Map(CONFIG_SECTIONS.map((s) => [s.section, s]));
+
+/** custom/entry 段的定制面板映射（新增此类段而漏配面板时「定制段面板映射」用例红灯） */
+const CUSTOM_SECTION_PANELS: Record<string, SettingsPanelId> = {
+  models: 'modelSettings',
+  agents: 'agentSettings',
+  browser: 'browserSettings',
+  plugins: 'plugins',
+  skills: 'skillReview',
+  language: 'appearance',
+};
+
+describe('settings SUBGROUPS 对账', () => {
+  it('子页 id 唯一且与所属组同前缀（深链 #settings/<组>/<子页> 同构）', () => {
+    const ids = SUBGROUPS.map((s) => s.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const sg of SUBGROUPS) {
+      expect(sg.id.startsWith(`${sg.group}.`), `子页 ${sg.id} 的 id 前缀应为 ${sg.group}.`).toBe(true);
+    }
+  });
+
+  it('子页非空', () => {
+    for (const sg of SUBGROUPS) {
+      expect(sg.items.length, `子页 ${sg.id} 为空（空页不该出现在左导航）`).toBeGreaterThan(0);
+    }
+  });
 
   it('清单里的段名都已登记在注册表', () => {
-    const names = new Set(CONFIG_SECTIONS.map((s) => s.section));
-    for (const section of rendered) {
-      expect(names.has(section), `GROUP_SECTIONS 含未登记段 ${section}`).toBe(true);
+    for (const section of sectionNames) {
+      expect(byName.has(section), `SUBGROUPS 含未登记段 ${section}`).toBe(true);
     }
   });
 
-  it('注册表的 generic 段全部入清单（能力目录无缺角）', () => {
+  it('注册表的 generic 段全部入清单且恰好一次（能力目录无缺角）', () => {
     for (const spec of CONFIG_SECTIONS) {
       if (spec.ui !== 'generic') continue;
-      expect(rendered.has(spec.section), `generic 段 ${spec.section} 未排入任何设置组`).toBe(true);
+      const count = sectionNames.filter((n) => n === spec.section).length;
+      expect(count, `generic 段 ${spec.section} 应恰好排入一个子页（现 ${count} 处）`).toBe(1);
     }
   });
 
-  it('注册表的 readonly 段全部入清单（只读展示也在能力目录内）', () => {
+  it('注册表的 readonly 段全部入清单且恰好一次（只读展示也在能力目录内）', () => {
     for (const spec of CONFIG_SECTIONS) {
       if (spec.ui !== 'readonly') continue;
-      expect(rendered.has(spec.section), `readonly 段 ${spec.section} 未排入任何设置组`).toBe(true);
+      const count = sectionNames.filter((n) => n === spec.section).length;
+      expect(count, `readonly 段 ${spec.section} 应恰好排入一个子页（现 ${count} 处）`).toBe(1);
     }
   });
 
-  it('组内无重复段；custom/entry 段不进通用卡清单', () => {
-    const all = Object.values(GROUP_SECTIONS).flatMap((s) => [...s]);
-    expect(new Set(all).size).toBe(all.length);
-    const byName = new Map(CONFIG_SECTIONS.map((s) => [s.section, s]));
-    for (const section of all) {
+  it('段卡清单无重复；custom/entry 段不进通用卡清单', () => {
+    expect(new Set(sectionNames).size).toBe(sectionNames.length);
+    for (const section of sectionNames) {
       const spec = byName.get(section)!;
       expect(['generic', 'readonly'], `${section} 的 ui=${spec.ui} 不应进通用卡清单`).toContain(spec.ui);
     }
-    // 7 组定义完整（缺一组 = 左组列表断档）
-    expect(Object.keys(GROUP_SECTIONS).sort()).toEqual(
+  });
+
+  it('定制段面板映射：每个 custom/entry 段有面板且面板已排入子页', () => {
+    for (const spec of CONFIG_SECTIONS) {
+      if (spec.ui !== 'custom' && spec.ui !== 'entry') continue;
+      const panel = CUSTOM_SECTION_PANELS[spec.section];
+      expect(panel, `custom/entry 段 ${spec.section} 缺面板映射`).toBeTruthy();
+      expect(panelIds, `段 ${spec.section} 的面板 ${panel} 未排入任何子页`).toContain(panel);
+    }
+  });
+
+  it('段归属一致：段卡所在子页的组 = 注册表登记的组', () => {
+    for (const sg of SUBGROUPS) {
+      for (const item of sg.items) {
+        if (item.kind !== 'section') continue;
+        const spec = byName.get(item.name)!;
+        expect(spec.group, `段 ${item.name} 登记在组 ${spec.group}，却排入 ${sg.group} 的子页 ${sg.id}`).toBe(sg.group);
+      }
+    }
+  });
+
+  it('面板恰好出现一次（PANEL_IDS 全覆盖无重复）', () => {
+    expect(new Set(panelIds).size).toBe(panelIds.length);
+    for (const panel of PANEL_IDS) {
+      expect(panelIds, `面板 ${panel} 未排入任何子页`).toContain(panel);
+    }
+    for (const id of panelIds) {
+      expect(PANEL_IDS, `SUBGROUPS 含未注册面板 ${id}`).toContain(id);
+    }
+  });
+
+  it('7 组齐全且每组至少一个子页（缺一组 = 左导航断档）', () => {
+    const groups = new Set(SUBGROUPS.map((s) => s.group));
+    expect([...groups].sort()).toEqual(
       (['models', 'agents', 'capabilities', 'knowledge', 'context', 'runtime', 'system'] as SettingsTab[]).sort(),
     );
+  });
+
+  it('子页标题/描述文案齐全（zh+en，不允许裸奔键名）', () => {
+    const missing: string[] = [];
+    for (const sg of SUBGROUPS) {
+      for (const key of [sg.label, sg.desc]) {
+        if (!(key in zh)) missing.push(`zh:${key}`);
+        if (!(key in en)) missing.push(`en:${key}`);
+      }
+    }
+    expect(missing, `缺少子页文案: ${missing.join(', ')}`).toEqual([]);
   });
 });
 

@@ -5,7 +5,6 @@
  */
 
 export const zh = {
-  'integrations.nav': '集成',
   'integrations.title': '集成',
   'integrations.subtitle':
     '集成 = 出站 / 入站消息渠道的配置与管理。渠道实例是一个邮箱 / 一个 bot；出站端点是「往哪发」（定时任务等通知的落点，发送授权后生效）；入站随连接中心接入（P2/P3）。',
@@ -190,7 +189,6 @@ export const zh = {
 } as const;
 
 export const en: Record<keyof typeof zh, string> = {
-  'integrations.nav': 'Integrations',
   'integrations.title': 'Integrations',
   'integrations.subtitle':
     'Integrations = configuring and managing outbound / inbound message channels. A channel instance is one mailbox / one bot; outbound endpoints answer "where to" (delivery targets for notifications such as scheduled-job results, active after authorization). Inbound arrives with the connections hub (P2/P3).',

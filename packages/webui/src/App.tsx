@@ -2,13 +2,12 @@ import { useEffect, useState } from 'react';
 import { useT } from './i18n/react';
 import ChatWorkspace from './components/ChatWorkspace';
 import { KnowledgeAdminPanel } from './components/KnowledgeAdminPanel';
-import { IntegrationsWorkspace } from './components/IntegrationsWorkspace';
 import { ArchivesWorkspace } from './components/ArchivesWorkspace';
 import { JobsWorkspace } from './components/JobsWorkspace';
 import { NotificationsBell } from './components/NotificationsBell';
 import { PrivilegedBadge } from './components/PrivilegedBadge';
 import { KnowledgeServiceStatus } from './components/KnowledgeServiceStatus';
-import { SettingsWorkspace, type SettingsTab } from './components/SettingsWorkspace';
+import { SettingsWorkspace } from './components/SettingsWorkspace';
 import { ThemeToggle, initTheme } from './components/ThemeToggle';
 import { LanguageToggle } from './components/LanguageToggle';
 import { OnboardingWizard } from './components/OnboardingWizard';
@@ -28,7 +27,7 @@ import {
 
 initTheme(); // 恢复持久化主题偏好（§5d：prefers-color-scheme 跟随 + 手动切换）
 
-type Surface = 'playground' | 'jobs' | 'knowledge' | 'integrations' | 'archives' | 'settings';
+type Surface = 'playground' | 'jobs' | 'knowledge' | 'archives' | 'settings';
 
 export default function App() {
   const t = useT();
@@ -41,18 +40,22 @@ export default function App() {
     }
   });
   const [surface, setSurface] = useState<Surface>('playground');
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('models');
+  // 设置深链切页请求（token 防重放，SettingsWorkspace 消费）：一次性语义
+  const [openSubgroupRequest, setOpenSubgroupRequest] = useState<{ id: string; token: number } | null>(null);
   // 归档页「恢复→打开」请求：切 playground 并让 ChatWorkspace 选中该会话（token 防重放）
   const [openSessionRequest, setOpenSessionRequest] = useState<{ id: string; token: number } | null>(null);
-  // 设置深链（#settings / #settings-services）：左栏连接条「设置 →」入口。
-  // #settings-services 指向「系统与治理」组（服务连接/备份/未知键都在该组）。
+  // 设置深链（#settings / #settings-services / #settings/<组>/<子页>）：左栏连接条
+  // 「设置 →」入口；#settings-services 兼容旧深链（→ 服务与连接）；#settings/<组>/<子页>
+  // 与 SUBGROUPS 子页 id 同构；裸 #settings 落上次访问子页。
   // hashchange 监听 + 消费后清 hash——已加载页点击即跳；点回 Playground 后刷新不回跳（收敛批 B2/NIT-9）。
   useEffect(() => {
     const apply = (): void => {
       const h = window.location.hash;
       if (!h.startsWith('#settings')) return;
       setSurface('settings');
-      setSettingsTab(h === '#settings-services' ? 'system' : 'models');
+      const m = /^#settings\/([a-z]+)\/([a-z0-9]+)$/.exec(h);
+      const target = h === '#settings-services' ? 'system.services' : m ? `${m[1]}.${m[2]}` : null;
+      if (target) setOpenSubgroupRequest({ id: target, token: Date.now() });
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     };
     apply();
@@ -135,6 +138,12 @@ export default function App() {
     });
   };
 
+  // 面间导航：深链切页请求一次性消费——离开设置即失效，防重挂载后重放旧请求
+  const navigate = (s: Surface): void => {
+    setSurface(s);
+    if (s !== 'settings') setOpenSubgroupRequest(null);
+  };
+
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -144,42 +153,35 @@ export default function App() {
             <button
               type="button"
               className={surface === 'playground' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
-              onClick={() => setSurface('playground')}
+              onClick={() => navigate('playground')}
             >
               {t('app.navPlayground')}
             </button>
             <button
               type="button"
               className={surface === 'jobs' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
-              onClick={() => setSurface('jobs')}
+              onClick={() => navigate('jobs')}
             >
               {t('app.navJobs')}
             </button>
             <button
               type="button"
               className={surface === 'knowledge' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
-              onClick={() => setSurface('knowledge')}
+              onClick={() => navigate('knowledge')}
             >
               {t('app.navKnowledge')}
             </button>
             <button
               type="button"
-              className={surface === 'integrations' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
-              onClick={() => setSurface('integrations')}
-            >
-              {t('integrations.nav')}
-            </button>
-            <button
-              type="button"
               className={surface === 'archives' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
-              onClick={() => setSurface('archives')}
+              onClick={() => navigate('archives')}
             >
               {t('app.navArchives')}
             </button>
             <button
               type="button"
               className={surface === 'settings' ? 'btn-tab btn-tab-active' : 'btn-ghost'}
-              onClick={() => setSurface('settings')}
+              onClick={() => navigate('settings')}
             >
               {t('app.navSettings')}
             </button>
@@ -187,7 +189,7 @@ export default function App() {
         </div>
         <div className="app-header-actions">
           {/* 通知中心铃铛（arch/jobs.md §4）：job_runs 派生视图；零记录时零占位 */}
-          <NotificationsBell onOpenJobs={() => setSurface('jobs')} />
+          <NotificationsBell onOpenJobs={() => navigate('jobs')} />
           {/* ops P4 §8.1：常驻 PRIVILEGED 标记（非一次性 toast） */}
           <PrivilegedBadge />
           {/* 自愈可见性（v0.98.14）：知识服务生命周期常驻标记，正常时零占位 */}
@@ -211,29 +213,27 @@ export default function App() {
         <ChatWorkspace
           rightPanelVisible={rightPanelVisible}
           onAgentIdChange={setAgentId}
-          onOpenArchives={() => setSurface('archives')}
+          onOpenArchives={() => navigate('archives')}
           openSessionRequest={openSessionRequest}
         />
       ) : surface === 'jobs' ? (
         <JobsWorkspace
           onOpenSession={(id) => {
-            setSurface('playground');
+            navigate('playground');
             setOpenSessionRequest({ id, token: Date.now() });
           }}
         />
-      ) : surface === 'integrations' ? (
-        <IntegrationsWorkspace onOpenJobs={() => setSurface('jobs')} />
       ) : surface === 'knowledge' ? (
         <KnowledgeAdminPanel agentId={agentId || 'default'} />
       ) : surface === 'archives' ? (
         <ArchivesWorkspace
           onOpenSession={(id) => {
-            setSurface('playground');
+            navigate('playground');
             setOpenSessionRequest({ id, token: Date.now() });
           }}
         />
       ) : (
-        <SettingsWorkspace key={settingsTab} initialTab={settingsTab} />
+        <SettingsWorkspace openSubgroupRequest={openSubgroupRequest} onNavigate={navigate} />
       )}
     </div>
   );
