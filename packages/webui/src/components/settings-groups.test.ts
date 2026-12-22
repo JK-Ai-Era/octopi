@@ -6,7 +6,8 @@
 import { describe, it, expect } from 'vitest';
 import { CONFIG_SECTIONS, getSectionJsonSchema } from '@octopi-agent/engine/config-admin/section-registry.js';
 import { zh, en } from '../i18n/messages';
-import { PANEL_IDS, SUBGROUPS, type SettingsPanelId, type SettingsTab } from './SettingsWorkspace';
+import { PANEL_IDS, SUBGROUPS, subMatchesQuery, type SettingsPanelId, type SettingsTab } from './SettingsWorkspace';
+import { NAV_ICON_NAMES } from './SettingsNavIcons';
 
 const sectionNames = SUBGROUPS.flatMap((sg) =>
   sg.items.flatMap((item) => (item.kind === 'section' ? [item.name] : [])),
@@ -134,5 +135,25 @@ describe('通用段字段 label 文案对账', () => {
       }
     }
     expect(missing, `缺少字段 label 文案: ${missing.join(', ')}`).toEqual([]);
+  });
+});
+
+describe('导航图标与搜索匹配', () => {
+  it('每个子页都配已注册图标（新增子页漏配图标红灯）', () => {
+    for (const sg of SUBGROUPS) {
+      expect(NAV_ICON_NAMES, `子页 ${sg.id} 的图标 ${sg.icon} 未注册`).toContain(sg.icon);
+    }
+  });
+
+  it('subMatchesQuery：标题/描述文案命中，段/面板/子页标识也命中；空查询全过', () => {
+    const text = (k: string): string => (zh as Record<string, string>)[k] ?? k;
+    const limits = SUBGROUPS.find((s) => s.id === 'runtime.limits')!;
+    const toolsafety = SUBGROUPS.find((s) => s.id === 'system.toolsafety')!;
+
+    expect(subMatchesQuery(limits, '', text)).toBe(true);
+    expect(subMatchesQuery(limits, '护栏', text)).toBe(true); // zh 标题命中
+    expect(subMatchesQuery(toolsafety, 'effectPolicy', text)).toBe(true); // 段标识直达
+    expect(subMatchesQuery(toolsafety, 'TOOLSAFETY', text)).toBe(true); // 子页 id，大小写不敏感
+    expect(subMatchesQuery(toolsafety, '不存在的词', text)).toBe(false);
   });
 });

@@ -1,9 +1,10 @@
 /**
- * SettingsWorkspace — 设置页二层 IA 壳（arch/settings-face.md §2：七大组 → 25 子页）。
+ * SettingsWorkspace — 设置页二层 IA 壳（arch/settings-face.md §2：七大组 → 27 子页）。
  *
- * 左导航两层：大组名只做组标题（不可点），小分组子页为可点项；右侧单子页卡片流。
- * 子页清单 SUBGROUPS 是渲染与对账测试共用的单一声明（评审 M5 纪律）：注册表加段
- * 而子页漏排时测试红灯，能力目录不允许悄悄缺角。页内排序原则「机制 → 参数 → 边界」。
+ * 左导航两层（图标 + 子页项）+ 顶部搜索过滤框；大组名只做组标题（不可点），
+ * 小分组子页为可点项；右侧单子页卡片流。子页清单 SUBGROUPS 是渲染与对账测试
+ * 共用的单一声明（评审 M5 纪律）：注册表加段而子页漏排时测试红灯，能力目录
+ * 不允许悄悄缺角。页内排序原则「机制 → 参数 → 边界」。
  *
  * 卡片三种规格：全宽复合卡（定制面板原样内嵌）、标准卡（SchemaSectionCard 通用段
  * 闭环）、入口卡（跨面工作台，如归档与回收站）。保存沿用配置热生效 L0–L3 + hash
@@ -24,6 +25,7 @@ import { PluginsPanel } from './PluginsPanel';
 import { IntegrationsWorkspace } from './IntegrationsWorkspace';
 import { SchemaSectionCard } from './SectionCards';
 import { UnknownKeysCard } from './UnknownKeysCard';
+import { NavIcon, type SettingsIconName } from './SettingsNavIcons';
 import { useT } from '../i18n/react';
 import type { MessageKey } from '../i18n/core';
 
@@ -72,6 +74,8 @@ export interface SettingsSubgroup {
   group: SettingsTab;
   label: MessageKey;
   desc: MessageKey;
+  /** 左导航图标（SettingsNavIcons；对账测试断言全覆盖） */
+  icon: SettingsIconName;
   items: readonly SettingsItem[];
 }
 
@@ -83,43 +87,45 @@ export interface SettingsWorkspaceProps {
 }
 
 /**
- * 25 子页清单（顺序 = 左导航顺序；页内 items 顺序 = 展示顺序）。
+ * 27 子页清单（顺序 = 左导航顺序；页内 items 顺序 = 展示顺序）。
  * 拆分与排序按功能逻辑：每组内「核心对象 → 参数调优 → 边界治理」，
  * danger 段垫在所属功能尾部。
  */
 export const SUBGROUPS: readonly SettingsSubgroup[] = [
   // ── 组1 模型与推理 ──
-  { id: 'models.providers', group: 'models', label: 'settingsFace.subProviders', desc: 'settingsFace.subProvidersDesc', items: [{ kind: 'panel', id: 'modelSettings' }] },
-  { id: 'models.call', group: 'models', label: 'settingsFace.subModelCall', desc: 'settingsFace.subModelCallDesc', items: [{ kind: 'section', name: 'modelCall' }, { kind: 'section', name: 'defaults' }] },
+  { id: 'models.providers', group: 'models', label: 'settingsFace.subProviders', desc: 'settingsFace.subProvidersDesc', icon: 'providers', items: [{ kind: 'panel', id: 'modelSettings' }] },
+  { id: 'models.call', group: 'models', label: 'settingsFace.subModelCall', desc: 'settingsFace.subModelCallDesc', icon: 'call', items: [{ kind: 'section', name: 'modelCall' }, { kind: 'section', name: 'defaults' }] },
   // ── 组2 Agents 与协作 ──
-  { id: 'agents.agents', group: 'agents', label: 'settingsFace.subAgentsManage', desc: 'settingsFace.subAgentsManageDesc', items: [{ kind: 'panel', id: 'agentSettings' }] },
-  { id: 'agents.session', group: 'agents', label: 'settingsFace.subSession', desc: 'settingsFace.subSessionDesc', items: [{ kind: 'section', name: 'session' }, { kind: 'section', name: 'sessionAcl' }] },
-  { id: 'agents.delegation', group: 'agents', label: 'settingsFace.subDelegation', desc: 'settingsFace.subDelegationDesc', items: [{ kind: 'section', name: 'delegation' }] },
+  { id: 'agents.agents', group: 'agents', label: 'settingsFace.subAgentsManage', desc: 'settingsFace.subAgentsManageDesc', icon: 'agents', items: [{ kind: 'panel', id: 'agentSettings' }] },
+  { id: 'agents.session', group: 'agents', label: 'settingsFace.subSession', desc: 'settingsFace.subSessionDesc', icon: 'session', items: [{ kind: 'section', name: 'session' }, { kind: 'section', name: 'sessionAcl' }] },
+  { id: 'agents.delegation', group: 'agents', label: 'settingsFace.subDelegation', desc: 'settingsFace.subDelegationDesc', icon: 'delegation', items: [{ kind: 'section', name: 'delegation' }] },
   // ── 组3 能力与工具 ──
-  { id: 'capabilities.browser', group: 'capabilities', label: 'settingsFace.subBrowser', desc: 'settingsFace.subBrowserDesc', items: [{ kind: 'panel', id: 'browserSettings' }] },
-  { id: 'capabilities.websearch', group: 'capabilities', label: 'settingsFace.subWebSearch', desc: 'settingsFace.subWebSearchDesc', items: [{ kind: 'section', name: 'webSearch' }] },
-  { id: 'capabilities.documents', group: 'capabilities', label: 'settingsFace.subDocuments', desc: 'settingsFace.subDocumentsDesc', items: [{ kind: 'section', name: 'documents' }, { kind: 'section', name: 'imageView' }] },
-  { id: 'capabilities.extensions', group: 'capabilities', label: 'settingsFace.subExtensions', desc: 'settingsFace.subExtensionsDesc', items: [{ kind: 'panel', id: 'plugins' }, { kind: 'panel', id: 'skillReview' }, { kind: 'section', name: 'subsystems' }] },
-  { id: 'capabilities.integrations', group: 'capabilities', label: 'settingsFace.subIntegrations', desc: 'settingsFace.subIntegrationsDesc', items: [{ kind: 'panel', id: 'integrations' }] },
+  { id: 'capabilities.browser', group: 'capabilities', label: 'settingsFace.subBrowser', desc: 'settingsFace.subBrowserDesc', icon: 'browser', items: [{ kind: 'panel', id: 'browserSettings' }] },
+  { id: 'capabilities.websearch', group: 'capabilities', label: 'settingsFace.subWebSearch', desc: 'settingsFace.subWebSearchDesc', icon: 'websearch', items: [{ kind: 'section', name: 'webSearch' }] },
+  { id: 'capabilities.documents', group: 'capabilities', label: 'settingsFace.subDocuments', desc: 'settingsFace.subDocumentsDesc', icon: 'documents', items: [{ kind: 'section', name: 'documents' }, { kind: 'section', name: 'imageView' }] },
+  { id: 'capabilities.plugins', group: 'capabilities', label: 'settingsFace.subPlugins', desc: 'settingsFace.subPluginsDesc', icon: 'plugins', items: [{ kind: 'panel', id: 'plugins' }] },
+  { id: 'capabilities.skills', group: 'capabilities', label: 'settingsFace.subSkills', desc: 'settingsFace.subSkillsDesc', icon: 'skills', items: [{ kind: 'panel', id: 'skillReview' }] },
+  { id: 'capabilities.subsystems', group: 'capabilities', label: 'settingsFace.subSubsystems', desc: 'settingsFace.subSubsystemsDesc', icon: 'subsystems', items: [{ kind: 'section', name: 'subsystems' }] },
+  { id: 'capabilities.integrations', group: 'capabilities', label: 'settingsFace.subIntegrations', desc: 'settingsFace.subIntegrationsDesc', icon: 'integrations', items: [{ kind: 'panel', id: 'integrations' }] },
   // ── 组4 知识与记忆 ──
-  { id: 'knowledge.knowledge', group: 'knowledge', label: 'settingsFace.subKnowledge', desc: 'settingsFace.subKnowledgeDesc', items: [{ kind: 'section', name: 'knowledge' }] },
-  { id: 'knowledge.distillation', group: 'knowledge', label: 'settingsFace.subDistillation', desc: 'settingsFace.subDistillationDesc', items: [{ kind: 'section', name: 'memory' }, { kind: 'section', name: 'cognition' }, { kind: 'section', name: 'wisdom' }] },
+  { id: 'knowledge.knowledge', group: 'knowledge', label: 'settingsFace.subKnowledge', desc: 'settingsFace.subKnowledgeDesc', icon: 'knowledge', items: [{ kind: 'section', name: 'knowledge' }] },
+  { id: 'knowledge.distillation', group: 'knowledge', label: 'settingsFace.subDistillation', desc: 'settingsFace.subDistillationDesc', icon: 'distillation', items: [{ kind: 'section', name: 'memory' }, { kind: 'section', name: 'cognition' }, { kind: 'section', name: 'wisdom' }] },
   // ── 组5 上下文与质量 ──
-  { id: 'context.assembly', group: 'context', label: 'settingsFace.subContextAssembly', desc: 'settingsFace.subContextAssemblyDesc', items: [{ kind: 'section', name: 'contextEngine' }, { kind: 'section', name: 'context' }] },
-  { id: 'context.summary', group: 'context', label: 'settingsFace.subContextSummary', desc: 'settingsFace.subContextSummaryDesc', items: [{ kind: 'section', name: 'summary' }] },
+  { id: 'context.assembly', group: 'context', label: 'settingsFace.subContextAssembly', desc: 'settingsFace.subContextAssemblyDesc', icon: 'assembly', items: [{ kind: 'section', name: 'contextEngine' }, { kind: 'section', name: 'context' }] },
+  { id: 'context.summary', group: 'context', label: 'settingsFace.subContextSummary', desc: 'settingsFace.subContextSummaryDesc', icon: 'summary', items: [{ kind: 'section', name: 'summary' }] },
   // ── 组6 运行与保障 ──
-  { id: 'runtime.limits', group: 'runtime', label: 'settingsFace.subRunLimits', desc: 'settingsFace.subRunLimitsDesc', items: [{ kind: 'section', name: 'budgetPolicy' }, { kind: 'section', name: 'runGuard' }] },
-  { id: 'runtime.concurrency', group: 'runtime', label: 'settingsFace.subConcurrency', desc: 'settingsFace.subConcurrencyDesc', items: [{ kind: 'section', name: 'concurrency' }, { kind: 'section', name: 'agentRuntime' }] },
-  { id: 'runtime.schedules', group: 'runtime', label: 'settingsFace.subSchedules', desc: 'settingsFace.subSchedulesDesc', items: [{ kind: 'section', name: 'schedules' }] },
-  { id: 'runtime.data', group: 'runtime', label: 'settingsFace.subRunData', desc: 'settingsFace.subRunDataDesc', items: [{ kind: 'panel', id: 'archivesEntry' }, { kind: 'section', name: 'archives' }, { kind: 'section', name: 'fileSend' }] },
-  { id: 'runtime.fleet', group: 'runtime', label: 'settingsFace.subFleet', desc: 'settingsFace.subFleetDesc', items: [{ kind: 'section', name: 'fleet' }] },
+  { id: 'runtime.limits', group: 'runtime', label: 'settingsFace.subRunLimits', desc: 'settingsFace.subRunLimitsDesc', icon: 'limits', items: [{ kind: 'section', name: 'budgetPolicy' }, { kind: 'section', name: 'runGuard' }] },
+  { id: 'runtime.concurrency', group: 'runtime', label: 'settingsFace.subConcurrency', desc: 'settingsFace.subConcurrencyDesc', icon: 'concurrency', items: [{ kind: 'section', name: 'concurrency' }, { kind: 'section', name: 'agentRuntime' }] },
+  { id: 'runtime.schedules', group: 'runtime', label: 'settingsFace.subSchedules', desc: 'settingsFace.subSchedulesDesc', icon: 'schedules', items: [{ kind: 'section', name: 'schedules' }] },
+  { id: 'runtime.data', group: 'runtime', label: 'settingsFace.subRunData', desc: 'settingsFace.subRunDataDesc', icon: 'data', items: [{ kind: 'panel', id: 'archivesEntry' }, { kind: 'section', name: 'archives' }, { kind: 'section', name: 'fileSend' }] },
+  { id: 'runtime.fleet', group: 'runtime', label: 'settingsFace.subFleet', desc: 'settingsFace.subFleetDesc', icon: 'fleet', items: [{ kind: 'section', name: 'fleet' }] },
   // ── 组7 系统与治理 ──
-  { id: 'system.observability', group: 'system', label: 'settingsFace.subObservability', desc: 'settingsFace.subObservabilityDesc', items: [{ kind: 'section', name: 'observer' }, { kind: 'section', name: 'observability' }] },
-  { id: 'system.access', group: 'system', label: 'settingsFace.subAccess', desc: 'settingsFace.subAccessDesc', items: [{ kind: 'section', name: 'security' }, { kind: 'section', name: 'credentials' }, { kind: 'section', name: 'tenancy' }] },
-  { id: 'system.toolsafety', group: 'system', label: 'settingsFace.subToolSafety', desc: 'settingsFace.subToolSafetyDesc', items: [{ kind: 'section', name: 'toolIsolation' }, { kind: 'section', name: 'effectPolicy' }] },
-  { id: 'system.appearance', group: 'system', label: 'settingsFace.subAppearance', desc: 'settingsFace.subAppearanceDesc', items: [{ kind: 'panel', id: 'appearance' }] },
-  { id: 'system.services', group: 'system', label: 'settingsFace.subServices', desc: 'settingsFace.subServicesDesc', items: [{ kind: 'panel', id: 'service' }, { kind: 'section', name: 'web' }, { kind: 'section', name: 'gateway' }, { kind: 'section', name: 'channels' }, { kind: 'panel', id: 'about' }] },
-  { id: 'system.governance', group: 'system', label: 'settingsFace.subGovernance', desc: 'settingsFace.subGovernanceDesc', items: [{ kind: 'panel', id: 'unknownKeys' }, { kind: 'panel', id: 'configBackup' }] },
+  { id: 'system.observability', group: 'system', label: 'settingsFace.subObservability', desc: 'settingsFace.subObservabilityDesc', icon: 'observability', items: [{ kind: 'section', name: 'observer' }, { kind: 'section', name: 'observability' }] },
+  { id: 'system.access', group: 'system', label: 'settingsFace.subAccess', desc: 'settingsFace.subAccessDesc', icon: 'access', items: [{ kind: 'section', name: 'security' }, { kind: 'section', name: 'credentials' }, { kind: 'section', name: 'tenancy' }] },
+  { id: 'system.toolsafety', group: 'system', label: 'settingsFace.subToolSafety', desc: 'settingsFace.subToolSafetyDesc', icon: 'toolsafety', items: [{ kind: 'section', name: 'toolIsolation' }, { kind: 'section', name: 'effectPolicy' }] },
+  { id: 'system.appearance', group: 'system', label: 'settingsFace.subAppearance', desc: 'settingsFace.subAppearanceDesc', icon: 'appearance', items: [{ kind: 'panel', id: 'appearance' }] },
+  { id: 'system.services', group: 'system', label: 'settingsFace.subServices', desc: 'settingsFace.subServicesDesc', icon: 'services', items: [{ kind: 'panel', id: 'service' }, { kind: 'section', name: 'web' }, { kind: 'section', name: 'gateway' }, { kind: 'section', name: 'channels' }, { kind: 'panel', id: 'about' }] },
+  { id: 'system.governance', group: 'system', label: 'settingsFace.subGovernance', desc: 'settingsFace.subGovernanceDesc', icon: 'governance', items: [{ kind: 'panel', id: 'unknownKeys' }, { kind: 'panel', id: 'configBackup' }] },
 ];
 
 /** 7 组定义（顺序 = 左导航组标题顺序） */
@@ -132,6 +138,28 @@ const GROUPS: Array<{ id: SettingsTab; label: MessageKey; desc: MessageKey }> = 
   { id: 'runtime', label: 'settingsFace.groupRuntime', desc: 'settingsFace.groupRuntimeDesc' },
   { id: 'system', label: 'settingsFace.groupSystem', desc: 'settingsFace.groupSystemDesc' },
 ];
+
+/**
+ * 子页搜索匹配：命中标题/描述文案，或段/面板/子页标识（大小写不敏感）。
+ * 搜「effectPolicy」能直达工具执行安全——标识也进匹配面。
+ */
+export function subMatchesQuery(
+  sub: SettingsSubgroup,
+  query: string,
+  text: (key: MessageKey) => string,
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const haystack = [
+    text(sub.label),
+    text(sub.desc),
+    sub.id,
+    ...sub.items.map((item) => (item.kind === 'section' ? item.name : item.id)),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return haystack.includes(q);
+}
 
 /** 常用段的卡片标题文案（缺省回落段名） */
 const SECTION_TITLE_KEYS: Record<string, MessageKey> = {
@@ -227,6 +255,7 @@ function loadLastSubgroup(): string {
 export function SettingsWorkspace({ openSubgroupRequest, onNavigate }: SettingsWorkspaceProps): JSX.Element {
   const t = useT();
   const [subId, setSubId] = useState<string>(loadLastSubgroup);
+  const [query, setQuery] = useState('');
 
   // 深链切页：请求对象变更即响应（同一请求不重放；无效 id 忽略）
   useEffect(() => {
@@ -251,34 +280,56 @@ export function SettingsWorkspace({ openSubgroupRequest, onNavigate }: SettingsW
 
   const sub = SUBGROUPS.find((s) => s.id === subId) ?? SUBGROUPS[0]!;
   const group = GROUPS.find((g) => g.id === sub.group) ?? GROUPS[0]!;
+  const visible = SUBGROUPS.filter((s) => subMatchesQuery(s, query, t));
 
   return (
     <div style={{ display: 'flex', gap: 16, padding: 16, height: 'calc(100vh - 48px)', overflow: 'hidden' }}>
-      {/* 左：两层导航（大组名=组标题不可点；子页=可点项） */}
-      <nav style={{ display: 'grid', gap: 2, alignContent: 'start', minWidth: 170, overflowY: 'auto' }}>
-        <div className="small muted" style={{ padding: '4px 8px' }}>
-          {t('settingsFace.navHeader')}
-        </div>
-        {GROUPS.map((item) => (
-          <Fragment key={item.id}>
-            <div
-              className="small muted"
-              style={{ padding: '10px 8px 2px', fontSize: 11, letterSpacing: 0.4 }}
+      {/* 左：搜索过滤 + 两层导航（大组名=组标题不可点；子页=图标+可点项） */}
+      <nav className="settings-nav">
+        <div className="settings-nav-search">
+          <NavIcon name="search" size={16} />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('settingsFace.searchPlaceholder')}
+            aria-label={t('settingsFace.searchPlaceholder')}
+          />
+          {query && (
+            <button
+              type="button"
+              className="settings-nav-clear"
+              onClick={() => setQuery('')}
+              aria-label={t('settingsFace.searchClear')}
             >
-              {t(item.label)}
-            </div>
-            {SUBGROUPS.filter((s) => s.group === item.id).map((s) => (
-              <button
-                key={s.id}
-                onClick={() => goSub(s.id)}
-                className={subId === s.id ? 'btn-primary small' : 'btn-ghost small'}
-                style={{ textAlign: 'left' }}
-              >
-                {t(s.label)}
-              </button>
-            ))}
-          </Fragment>
-        ))}
+              ×
+            </button>
+          )}
+        </div>
+        {visible.length === 0 && (
+          <div className="small muted" style={{ padding: '10px 8px' }}>
+            {t('settingsFace.searchNoMatch')}
+          </div>
+        )}
+        {GROUPS.map((item) => {
+          const subs = visible.filter((s) => s.group === item.id);
+          if (subs.length === 0) return null;
+          return (
+            <Fragment key={item.id}>
+              <div className="settings-nav-group">{t(item.label)}</div>
+              {subs.map((s) => (
+                <button
+                  key={s.id}
+                  onClick={() => goSub(s.id)}
+                  className={subId === s.id ? 'settings-nav-item settings-nav-item-active' : 'settings-nav-item'}
+                >
+                  <NavIcon name={s.icon} />
+                  {t(s.label)}
+                </button>
+              ))}
+            </Fragment>
+          );
+        })}
       </nav>
       {/* 右：单子页卡片流（全宽纵向流） */}
       <div style={{ flex: 1, minWidth: 0, overflow: 'auto' }}>

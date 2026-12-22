@@ -6,6 +6,23 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.159.1 (2026-12-22)
+
+### feat(webui): settings nav polish — extensions split into 3 sub-pages, search filter, icons
+
+- **Split** (user review): "Plugins, skills & subsystems" becomes three sub-pages
+  (插件 / 技能 / 子系统) — group 3 now has 7 sub-pages, 27 total.
+- **Search filter** at the top of the settings nav (user design reference):
+  filters sub-pages by bilingual label/description AND section/panel/subpage
+  identifiers (searching `effectPolicy` lands on tool-execution safety); empty
+  groups collapse; clear button + no-match hint included.
+- **Nav visuals**: per-subpage stroke icons (27, single registry with
+  reconciliation coverage — a new sub-page without an icon turns CI red), rounded
+  search field, muted group headers matching the reference sidebar; token-based
+  styling works on both light and dark themes.
+
+---
+
 ## v0.159.0 (2026-12-22)
 
 ### feat(webui): settings face two-level IA — 7 groups split into 25 sub-pages; Integrations folded into settings
