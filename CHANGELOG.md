@@ -6,6 +6,29 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.160.4 (2026-12-23)
+
+### feat(cli): init wizard asks for provider access mode (subscription gateways / protocol variants)
+
+- The provider step now has a second question when the chosen provider offers
+  more than one access mode (`preset.modes` — e.g. MiMo Token Plan, Qwen Token
+  Plan, GLM Anthropic-compatible, xAI US region). The picked mode drives the rest
+  of the wizard through the same `resolvePresetMode` single source the Web
+  wizard uses: API-key env hint and "where to get a key" hint, the model list
+  (modes may replace it), the probe endpoint, and the generated config. Default
+  = first option (标准 API), per decision A; `b` on the mode question goes back
+  to the provider question within the step. Providers with only the standard API
+  are unchanged (no extra question).
+- Fixed while wiring: switching providers now clears stale `providerOverrides`
+  and `accessModeId` — previously a `custom` provider's typed baseUrl leaked
+  through `expandProviderPreset` overrides onto the next provider's endpoint,
+  and a stale access mode made `validateStep` reject the new provider.
+- Tests: `tests/onboarding-cli-mode.test.ts` — 6 cases (mode question + in-step
+  back + single-mode skip + stale-state cleanup + mode-replaced model list +
+  mode-specific key hint), pinned to data from the preset single source.
+
+---
+
 ## v0.160.3 (2026-12-23)
 
 ### fix(engine): swap provider preset list positions of MiMo and Qwen (DashScope)

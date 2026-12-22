@@ -36,6 +36,7 @@ import type { ApplyOnboardingDeps } from '@octopi-agent/engine/config-admin/onbo
 import type { ProductLang } from '@octopi-agent/engine/config-admin/i18n.js';
 import { OctopiConfigSchema } from '../../config-schema/index.js';
 import { readConsoleAccessKey } from '@octopi-agent/engine/config-admin/console-access-key.js';
+import { listProviderAccessModes, resolvePresetMode } from '@octopi-agent/engine/config-admin/model-presets.js';
 import { probeWebUiIdentity, resolveWebUiPort, resolveWebUiProbeHost } from '../webui.js';
 import { askText, choose, closePrompts, confirm, stdinExhausted } from './prompt.js';
 import { readTopLevelPrivilegedAck, writePrivilegedAckDeclaration } from '../privileged-ack.js';
@@ -228,8 +229,15 @@ async function runInteractive(opts: RunOnboardingOptions): Promise<OnboardingRes
   return { configPath: opts.configPath, launchChat, completed: state.completed, saved };
 }
 
-/** 单步渲染执行（渲染 + 采集；动作翻译成状态机事件） */
-async function runStep(
+/**
+ * 单步渲染执行（渲染 + 采集；动作翻译成状态机事件）
+ *
+ * @param step - 步骤 id
+ * @param choices - 选择集（本步直接写入采集结果）
+ * @param opts - 运行选项
+ * @returns 步骤结果（`.event` 为状态机事件：next / back / goto / exit）
+ */
+export async function runStep(
   step: OnboardingStepId,
   choices: OnboardingChoices,
   opts: RunOnboardingOptions,
@@ -305,29 +313,62 @@ async function runStep(
       return { event: { kind: 'next' } };
     }
     case 'provider': {
-      const picked = await choose(
-        zh ? '用哪个模型服务？' : 'Which model provider?',
-        providerChoices().map((p) => ({ id: p.id, label: p.labels?.[choices.lang] ?? p.label, hint: p.keyHints?.[choices.lang] })),
-      );
-      if (picked === '__back__') return { event: { kind: 'back' } };
-      choices.providerId = picked;
-      if (picked === 'custom') {
-        // M15：custom 必须采集 baseUrl（schema min(1)）
-        const url = await askText(zh ? '服务的 Base URL（OpenAI 兼容接口地址）' : 'Service base URL (OpenAI-compatible endpoint)');
-        try {
-          new URL(url.trim());
-          choices.providerOverrides = { ...(choices.providerOverrides ?? {}), baseUrl: url.trim() };
-        } catch {
-          console.log(zh ? 'URL 格式不对（例：https://api.example.com/v1）' : 'Invalid URL (e.g. https://api.example.com/v1)');
-          return { event: { kind: 'goto', step: 'provider' } };
+      // 本步两问：模型服务 →（多接入方式的厂商追问）接入方式。b 在第二问 = 回到第一问
+      // 重选厂商；b 在第一问 = 回上一步（状态机语义不变）。
+      for (;;) {
+        const picked = await choose(
+          zh ? '用哪个模型服务？' : 'Which model provider?',
+          providerChoices().map((p) => ({ id: p.id, label: p.labels?.[choices.lang] ?? p.label, hint: p.keyHints?.[choices.lang] })),
+        );
+        if (picked === '__back__') return { event: { kind: 'back' } };
+        const preset = providerChoices().find((p) => p.id === picked);
+        const modes = preset ? listProviderAccessModes(preset) : [];
+        let modeId: string | undefined;
+        if (modes.length > 1) {
+          // 接入方式（订阅制/网关/协议变体）：仅多方式厂商追问；默认项=第一项（标准 API），
+          // 决策 A。notes 作选项注释（计费/限制/key 前缀等），与 Web 向导同源数据。
+          const answer = await choose(
+            zh ? '接入方式？' : 'Access mode?',
+            modes.map((m) => ({
+              id: m.id,
+              label: (zh ? m.labels?.zh : m.labels?.en) ?? m.label,
+              hint: zh ? (m.notes?.zh ?? m.notes?.en) : (m.notes?.en ?? m.notes?.zh),
+            })),
+            {
+              ttyHint: zh
+                ? '↑/↓ 移动，1-9 直选，回车确认，b=重选模型服务'
+                : '↑/↓ move, press a number, Enter to confirm, b = pick provider again',
+            },
+          );
+          if (answer === '__back__') continue; // 本步内上一问 = 重选模型服务
+          modeId = answer;
         }
+        choices.providerId = picked;
+        // 换厂商即清覆盖值与接入方式：陈旧的 custom baseUrl 会随 overrides 覆盖到新厂商
+        // 的端点上（此前唯一写点是 custom 分支、无任何清除点）；陈旧 accessModeId 同理
+        // 会让 validateStep 以「所选接入方式不可用」拒绝新厂商。
+        choices.providerOverrides = undefined;
+        choices.accessModeId = modeId;
+        if (picked === 'custom') {
+          // M15：custom 必须采集 baseUrl（schema min(1)）
+          const url = await askText(zh ? '服务的 Base URL（OpenAI 兼容接口地址）' : 'Service base URL (OpenAI-compatible endpoint)');
+          try {
+            new URL(url.trim());
+            choices.providerOverrides = { ...(choices.providerOverrides ?? {}), baseUrl: url.trim() };
+          } catch {
+            console.log(zh ? 'URL 格式不对（例：https://api.example.com/v1）' : 'Invalid URL (e.g. https://api.example.com/v1)');
+            return { event: { kind: 'goto', step: 'provider' } };
+          }
+        }
+        return { event: { kind: 'next' } };
       }
-      return { event: { kind: 'next' } };
     }
     case 'api-key': {
-      const envVar = apiKeyEnvVar(choices.providerId);
+      const envVar = apiKeyEnvVar(choices.providerId, choices.accessModeId);
       if (!envVar) return { event: { kind: 'next' } };
-      const zhHint = providerChoices().find((p) => p.id === choices.providerId)?.keyHints?.[choices.lang];
+      // 「去哪拿 key」提示按接入方式解析（订阅网关与标准 API 的 key 不通用；未给字段回落标准 API）
+      const forHint = providerChoices().find((p) => p.id === choices.providerId);
+      const zhHint = forHint ? resolvePresetMode(forHint, choices.accessModeId).keyHints?.[choices.lang] : undefined;
       if (zhHint) console.log(`💡 ${zhHint}`);
       const key = await askText(zh ? '粘贴 API Key' : 'Paste your API key', { hidden: true });
       if (!key.trim()) {
@@ -339,7 +380,9 @@ async function runStep(
     }
     case 'model': {
       const preset = providerChoices().find((p) => p.id === choices.providerId);
-      const models = preset?.models ?? [];
+      // 模型清单按接入方式解析（订阅网关/代次路径可能给替换清单；未给回落标准 API，
+      // 与 assembleOnboarding 落盘同一规则、同一实现点 resolvePresetMode）
+      const models = preset ? resolvePresetMode(preset, choices.accessModeId).models : [];
       if (models.length === 0) {
         const typed = await askText(zh ? '填写模型名（服务方给的 id）' : 'Type the model id');
         if (!typed.trim()) return { event: { kind: 'goto', step: 'model' } };
