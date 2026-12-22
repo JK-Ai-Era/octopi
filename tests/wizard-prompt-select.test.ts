@@ -367,6 +367,58 @@ describe('renderSelectFrame 视口（列表高于终端）', () => {
   });
 });
 
+describe('choose ↔ 隐藏输入 交替（probe 失败 → 重新录 key 路径）', () => {
+  test('逐键选择之后再次进入隐藏输入：占位回显仍在、内容仍能收到', async () => {
+    const io = installIo({ tty: true });
+    const p1 = choose('K1?', [{ id: 'a', label: 'A' }]);
+    io.stdin.write('\r');
+    expect(await p1).toBe('a');
+
+    const k1 = askText('API Key', { hidden: true });
+    io.stdin.write('first-key\n');
+    expect(await k1).toBe('first-key');
+
+    // 失败菜单（逐键）→ 选「重新录 API Key」
+    const p2 = choose('怎么办？', [
+      { id: 'retry', label: '重试' },
+      { id: 'rekey', label: '重新录 API Key' },
+    ]);
+    io.stdin.write('2');
+    io.stdin.write('\r');
+    expect(await p2).toBe('rekey');
+
+    const mark = io.writes().length;
+    const k2 = askText('API Key', { hidden: true });
+    io.stdin.write('second-key');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(io.writes().slice(mark)).toContain('**********');
+    io.stdin.write('\n');
+    expect(await k2).toBe('second-key');
+  });
+
+  test('逐键选择接管 stdin 时清掉残留排队行（陈旧行不得瞬时吞掉下一个提示）', async () => {
+    const io = installIo({ tty: true });
+    const t1 = askText('Q');
+    // 同一次粘贴多行：first 被 t1 消费，stale 进入排队
+    io.stdin.write('first\nstale\n');
+    expect(await t1).toBe('first');
+
+    const p = choose('Pick', [{ id: 'a', label: 'A' }]);
+    io.stdin.write('\r');
+    expect(await p).toBe('a');
+
+    let settled = false;
+    const t2 = askText('K', { hidden: true });
+    void t2.then(() => {
+      settled = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe(false); // 没被 stale 瞬时喂饱，确实在等输入
+    io.stdin.write('fresh\n');
+    expect(await t2).toBe('fresh');
+  });
+});
+
 describe('choose：非 TTY 数字列表回退（粘贴/EOF 语义不变）', () => {
   const options = [
     { id: 'a', label: 'A' },

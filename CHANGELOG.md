@@ -6,6 +6,32 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.160.7 (2026-12-23)
+
+### fix(cli): harden wizard input after the probe-failure menu (rekey path)
+
+Reported: after choosing "重新录 API Key" in the probe-failure menu, typing/pasting
+into the API-key prompt appeared to do nothing (no placeholder echo). The rekey
+path (`probe` → goto `api-key` → `askText(hidden)`) could not be reproduced on
+macOS/Node 24 in a PTY across variants (24/20 rows, arrow/number/chunked Enter,
+CRLF, bracketed paste, empty-key loop); the prompt module had two latent
+readline-lifecycle hazards that produce exactly that symptom:
+
+- `getRl()` relied on `createInterface` implicitly resuming the stdin that
+  `chooseByKeys` pauses in its `finally`. That worked on Node 24/macOS but is not
+  guaranteed across platforms/timings — a live readline over a paused stdin is
+  silent: no input, no echo. Every use of the shared session now __explicitly__
+  `process.stdin.resume()`s (idempotent).
+- `chooseByKeys` did not clear `lineQueue`: lines queued while the shared
+  readline was idle (e.g. Enter pressed during the seconds-long probe wait) were
+  consumed instantly by the next `askText`, so the prompt flashed by and looked
+  unresponsive. Taking over stdin in keyboard mode now drops the stale queue
+  (keyboard mode never reads it).
+- Tests: choose ↔ hidden-input alternation (rekey path still shows `*` echo and
+  receives input); stale queued line is cleared by keyboard-select takeover.
+
+---
+
 ## v0.160.6 (2026-12-23)
 
 ### fix(cli,engine): wizard select viewport + model-id contract (probe/display-name) + probe error classification

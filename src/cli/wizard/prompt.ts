@@ -65,6 +65,11 @@ function getRl(): import('node:readline').Interface {
     rl.on('line', rlOnLine);
     rl.on('close', rlOnClose);
   }
+  // 幂等 resume：chooseByKeys 退出时显式 pause 过 stdin，恢复共享会话靠 createInterface
+  // 自行 resume（Node 24 macOS 实证）——但平台/时序不保证。一旦 readline 活着而 stdin
+  // 仍暂停，下一次 askText/逐键输入就会静默收不到任何数据（键入无反应、无占位回显）。
+  // 这里每次取用共享会话时显式拉回流，成本为零。
+  process.stdin.resume();
   return rl;
 }
 
@@ -477,6 +482,10 @@ async function chooseByKeys(
   let renderError: unknown;
   const hadSession = promptsActive();
   suspendRl(); // 单一 stdin 消费者：共享 readline 先退场（行队列/EOF 标志保留）
+  // 逐键选择接管 stdin：清掉此前残留的行队列——probe 等待期间误按的回车等会以「行」形式
+  // 排进队列（readline 空闲时收到换行即 push），若不清，紧接着的 askText 会被陈旧行瞬时
+  // 喂饱（提示一闪而过、看起来像“打不了字”）。逐键模式本就不消费行队列，丢弃无副作用。
+  lineQueue.length = 0;
   const paint = (): void => {
     // 逐帧读列/行数：终端 resize 后按新宽度重画（上移行数仍以实际写出的行数为准）
     const columns = process.stdout.columns ?? 80;
