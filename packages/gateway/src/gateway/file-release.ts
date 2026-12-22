@@ -8,10 +8,10 @@
  * - 事件：file.released / file.fetched / file.rejected / file.denied
  */
 
-import { appendFile, mkdir, open, realpath, stat } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, open, realpath, rename, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { extname, basename, resolve, sep, isAbsolute, join } from 'node:path';
+import { extname, basename, resolve, sep, isAbsolute, join, dirname } from 'node:path';
 
 export type FileReleaseSourceKind = 'workspace' | 'attachment' | 'tool_output' | 'other';
 
@@ -25,8 +25,10 @@ export interface FileReleaseRecord {
   name: string;
   mime: string;
   sizeBytes: number;
-  /** realpath 之后的绝对路径（读文件用） */
+  /** realpath 之后的绝对路径（源文件；审计/展示，旧记录无快照时回退读取） */
   absPath: string;
+  /** release 时拷贝的会话私有快照（读内容优先；源文件被删/覆盖不影响已发送文件） */
+  snapshotPath?: string;
   sourceKind: FileReleaseSourceKind;
   sourcePathDisplay: string;
   purpose?: string;
@@ -40,6 +42,7 @@ export interface FileReleaseIndexEntry {
   mime: string;
   sizeBytes: number;
   absPath: string;
+  snapshotPath?: string;
   sourcePathDisplay: string;
   sourceKind: FileReleaseSourceKind;
   toolName: string;
@@ -106,6 +109,8 @@ export type ReadContentResult =
   | {
       ok: true;
       record: FileReleaseRecord;
+      /** 实际读取路径（快照优先，旧记录回退源文件）；路由流式下发用 */
+      contentPath: string;
       totalSize: number;
       start: number;
       end: number;
@@ -318,6 +323,8 @@ export class FileReleaseService {
     entries: FileReleaseIndexEntry[],
   ) => Promise<void>;
   private readonly loadIndex: (sessionId: string) => Promise<FileReleaseIndexEntry[]>;
+  /** 快照路径（release 拷贝目标）：调用方按会话目录约定解析 */
+  private readonly resolveSnapshotPath: (sessionId: string, fileId: string) => string;
   /** persistIndex 串行队列（按 session） */
   private readonly persistQueues = new Map<string, Promise<void>>();
 
@@ -329,8 +336,10 @@ export class FileReleaseService {
     maxIndexEntries?: number;
     persistIndex: (sessionId: string, entries: FileReleaseIndexEntry[]) => Promise<void>;
     loadIndex: (sessionId: string) => Promise<FileReleaseIndexEntry[]>;
+    resolveSnapshotPath: (sessionId: string, fileId: string) => string;
   }) {
     this.auditDir = options.auditDir;
+    this.resolveSnapshotPath = options.resolveSnapshotPath;
     this.maxBytes =
       options.maxBytes != null && options.maxBytes > 0
         ? options.maxBytes
@@ -366,6 +375,7 @@ export class FileReleaseService {
           mime: e.mime,
           sizeBytes: e.sizeBytes,
           absPath: e.absPath,
+          snapshotPath: e.snapshotPath,
           sourceKind: e.sourceKind,
           sourcePathDisplay: e.sourcePathDisplay,
           createdAt: e.createdAt,
@@ -558,6 +568,27 @@ export class FileReleaseService {
     const fileId = makeFileId();
     const now = Date.now();
 
+    // 快照：release 即拷贝字节到会话私有快照目录（tmp+rename 原子落盘）——
+    // 源文件后续被清理/覆盖不再影响已发送文件；拷贝失败 fail-closed 拒绝签发
+    let snapshotPath: string;
+    let snapshotTmp: string | null = null;
+    try {
+      snapshotPath = this.resolveSnapshotPath(input.sessionId, fileId);
+      await mkdir(dirname(snapshotPath), { recursive: true });
+      snapshotTmp = `${snapshotPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+      await copyFile(candidate, snapshotTmp);
+      await rename(snapshotTmp, snapshotPath);
+      snapshotTmp = null;
+    } catch (err) {
+      if (snapshotTmp) await unlink(snapshotTmp).catch(() => {});
+      await reject(
+        `snapshot_failed: ${err instanceof Error ? err.message : String(err)}`,
+        { pathAllowed: true, sensitiveHit: null, sourcePolicy: 'snapshot' },
+        { sourcePath: candidate },
+      );
+      throw err; // reject 恒 throw；此句仅满足 TS 控制流收窄
+    }
+
     const record: FileReleaseRecord = {
       fileId,
       sessionId: input.sessionId,
@@ -569,6 +600,7 @@ export class FileReleaseService {
       mime,
       sizeBytes,
       absPath: candidate,
+      snapshotPath,
       sourceKind,
       sourcePathDisplay: raw,
       purpose: input.purpose,
@@ -640,9 +672,11 @@ export class FileReleaseService {
       return { ok: false, reason: 'not_found' };
     }
 
+    // 快照优先；旧记录（无 snapshotPath）回退源文件路径
+    const contentPath = rec.snapshotPath ?? rec.absPath;
     let handle: FileHandle;
     try {
-      handle = await open(rec.absPath, 'r');
+      handle = await open(contentPath, 'r');
     } catch {
       await this.appendAudit({
         id: makeAuditId(),
@@ -696,7 +730,16 @@ export class FileReleaseService {
           toolName: rec.toolName,
           clientInstanceId,
         });
-        return { ok: true, record: rec, totalSize: 0, start: 0, end: -1, ranged: false, handle };
+        return {
+          ok: true,
+          record: rec,
+          contentPath,
+          totalSize: 0,
+          start: 0,
+          end: -1,
+          ranged: false,
+          handle,
+        };
       }
 
       await this.appendAudit({
@@ -717,7 +760,7 @@ export class FileReleaseService {
         range: ranged ? { start, end } : undefined,
       });
 
-      return { ok: true, record: rec, totalSize, start, end, ranged, handle };
+      return { ok: true, record: rec, contentPath, totalSize, start, end, ranged, handle };
     } catch (err) {
       await handle.close().catch(() => {});
       throw err;
@@ -747,6 +790,7 @@ export class FileReleaseService {
         mime: r.mime,
         sizeBytes: r.sizeBytes,
         absPath: r.absPath,
+        ...(r.snapshotPath ? { snapshotPath: r.snapshotPath } : {}),
         sourcePathDisplay: r.sourcePathDisplay,
         sourceKind: r.sourceKind,
         toolName: r.toolName,

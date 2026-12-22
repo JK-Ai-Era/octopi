@@ -125,6 +125,42 @@ describe('JsonlSessionStore metadata preserve (gateway restart)', () => {
     expect(loaded!.messages).toHaveLength(2);
   });
 
+  it('run 持有 t0 的旧数组值 save，不得回滚运行中新增的 fileReleases 条目', async () => {
+    await store.save('s1', makeSession('s1', 'a1'));
+    // 第一份文件（已持久化进索引）
+    await store.updateMetadata!('s1', (meta) => {
+      meta.fileReleases = [{ fileId: 'f_1' }];
+    });
+    // t0：run 加载会话对象（metadata 已含旧的 [f_1]）
+    const stale = await store.load('s1');
+    expect(stale).not.toBeNull();
+    // 运行中第二份文件经 updateMetadata 追加
+    await store.updateMetadata!('s1', (meta) => {
+      meta.fileReleases = [{ fileId: 'f_1' }, { fileId: 'f_2' }];
+    });
+    // 回合末：Runner 用 t0 对象整包 save（旧数组值未改动）
+    stale!.messages.push({ role: 'user', content: 'later', timestamp: 20 });
+    await store.save('s1', stale!);
+
+    const loaded = await store.load('s1');
+    expect(
+      (loaded!.metadata as { fileReleases?: Array<{ fileId: string }> }).fileReleases?.map(
+        (r) => r.fileId,
+      ),
+    ).toEqual(['f_1', 'f_2']);
+  });
+
+  it('load 后调用方真正改动的 metadata 键仍正常写入', async () => {
+    await store.save('s1', makeSession('s1', 'a1'));
+    const loaded = await store.load('s1');
+    loaded!.metadata.contextSize = 42;
+    loaded!.metadata.custom = { a: 1 };
+    await store.save('s1', loaded!);
+    const reloaded = await store.load('s1');
+    expect(reloaded!.metadata.contextSize).toBe(42);
+    expect(reloaded!.metadata.custom).toEqual({ a: 1 });
+  });
+
   it('updateMetadata 支持删键（setSessionModel reset）', async () => {
     await store.save('s1', makeSession('s1', 'a1'));
     await store.updateMetadata!('s1', (meta) => {
@@ -188,5 +224,23 @@ describe('InMemorySessionStore metadata preserve', () => {
       delete meta.model;
     });
     expect((await store.load('s1'))!.metadata).toEqual({});
+  });
+
+  it('陈旧非空数组值 save 不回滚 updateMetadata 追加的条目（与 Jsonl 同规则）', async () => {
+    await store.save('s1', makeSession('s1', 'a1'));
+    await store.updateMetadata!('s1', (meta) => {
+      meta.fileReleases = [{ fileId: 'f_1' }];
+    });
+    const stale = await store.load('s1');
+    await store.updateMetadata!('s1', (meta) => {
+      meta.fileReleases = [{ fileId: 'f_1' }, { fileId: 'f_2' }];
+    });
+    await store.save('s1', stale!);
+    const loaded = await store.load('s1');
+    expect(
+      (loaded!.metadata as { fileReleases?: Array<{ fileId: string }> }).fileReleases?.map(
+        (r) => r.fileId,
+      ),
+    ).toEqual(['f_1', 'f_2']);
   });
 });

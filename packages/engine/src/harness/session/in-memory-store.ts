@@ -10,7 +10,13 @@
 import type { SessionStore, SessionListFilter, SessionDeleteOptions } from '@octopi-agent/core/interfaces/session-store.js';
 import type { SessionMeta, SessionAgentMatchPick, TenantId } from '@octopi-agent/core/types.js';
 import { DEFAULT_TENANT_ID } from '@octopi-agent/core/types.js';
-import { readTitleState, sessionMatchesAgent } from '@octopi-agent/core/types/session.js';
+import {
+  attachSessionMetadataBase,
+  mergeSessionMetadataForSave,
+  readSessionMetadataBase,
+  readTitleState,
+  sessionMatchesAgent,
+} from '@octopi-agent/core/types/session.js';
 import type { SessionData } from './types.js';
 
 function toIndexPick(s: SessionData): SessionAgentMatchPick & { agentId: string } {
@@ -34,16 +40,23 @@ export class InMemorySessionStore implements SessionStore<SessionData> {
     if (!prev) return null;
     // 与 JsonlSessionStore.load 同口径：meta 是投影（标题三键权威在 metadata，
     // updateMetadata 写后 load().meta 立即新鲜，与索引后端行为一致）
-    return { ...prev, meta: { ...prev.meta, ...readTitleState(prev.metadata) } };
+    const data: SessionData = {
+      ...prev,
+      meta: { ...prev.meta, ...readTitleState(prev.metadata) },
+    };
+    attachSessionMetadataBase(data, data.metadata);
+    return data;
   }
 
   async save(sessionId: string, data: SessionData): Promise<void> {
     const prev = this.sessions.get(sessionId);
-    // 与 JsonlSessionStore 对齐：已有会话的 metadata 浅合并，删键走 updateMetadata
-    const metadata = {
-      ...(prev?.metadata ?? {}),
-      ...(data.metadata ?? {}),
-    };
+    // 与 JsonlSessionStore 对齐：metadata 三方合并（load 基线未改动键不覆盖磁盘现值），
+    // 删键走 updateMetadata
+    const metadata = mergeSessionMetadataForSave(
+      prev?.metadata,
+      data.metadata,
+      readSessionMetadataBase(data),
+    );
     // 与 JsonlSessionStore 对齐：标题三键按 titleUpdatedAt 仲裁，陈旧值不回滚更新写入；
     // incoming 缺时间戳视为陈旧（写端恒打三键），同样归磁盘胜
     const freshTitle = readTitleState(prev?.metadata);
@@ -65,6 +78,7 @@ export class InMemorySessionStore implements SessionStore<SessionData> {
       spawnBy: data.spawnBy ?? prev?.spawnBy,
       jobOrigin: data.jobOrigin ?? prev?.jobOrigin,
     });
+    attachSessionMetadataBase(data, metadata);
   }
 
   async updateMetadata(

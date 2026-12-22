@@ -634,7 +634,7 @@ export class SessionArchiveService {
       [join(staging, `${hotBase}.jsonl`), join(this.opts.sessionsDir, `${hotBase}.jsonl`)],
       [join(staging, `${hotBase}.state.json`), join(this.opts.sessionsDir, `${hotBase}.state.json`)],
     ];
-    for (const dir of ['attachments', 'transform', 'derived']) {
+    for (const dir of ['attachments', 'transform', 'derived', 'released']) {
       targets.push([
         join(staging, dir),
         join(this.opts.sessionsDir, hotBase, dir),

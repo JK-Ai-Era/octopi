@@ -21,7 +21,14 @@ import type { SessionData } from '@octopi-agent/engine/harness/session/types.js'
 import { DEFAULT_TENANT_ID } from '@octopi-agent/core/types.js';
 import type { SessionMeta } from '@octopi-agent/core/types.js';
 import { toSessionFileName } from '@octopi-agent/core/session-filename.js';
-import { readTitleState, sessionMatchesAgent } from '@octopi-agent/core/types/session.js';
+import {
+  attachSessionMetadataBase,
+  mergeSessionMetadataForSave,
+  readSessionMetadataBase,
+  readTitleState,
+  sessionMatchesAgent,
+} from '@octopi-agent/core/types/session.js';
+import { SESSION_RELEASED_DIR } from '@octopi-agent/engine/harness/session/attachments/paths.js';
 import type { SessionIndexSink } from './session-index.js';
 
 export interface JsonlSessionStoreOptions {
@@ -368,8 +375,9 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
     // 不留孤儿文件（否则 rmdir 留残壳、restore 后冻结丢失重冻 = 一次 cache bust）
     await moveOrUnlink(join(sessionDir, 'frozen-skill-index.json'), 'frozen-skill-index.json');
     // OP-15：会话附件目录随 session 删除清理；转换记录同理（F6：摘要正文含用户内容）；
-    // derived 同清（读图派生品含用户内容，曾漏删 —— arch/session-archive-recycle.md §1）
-    for (const dir of ['attachments', 'transform', 'derived']) {
+    // derived 同清（读图派生品含用户内容，曾漏删 —— arch/session-archive-recycle.md §1）；
+    // released = send_file 外发快照（会话私有文件副本，同样随封存/删除处置）
+    for (const dir of ['attachments', 'transform', 'derived', SESSION_RELEASED_DIR]) {
       try {
         await moveOrUnlink(join(sessionDir, dir), dir);
       } catch (err) {
@@ -392,10 +400,12 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
     const hasMessages = await fileExists(messagesPath);
     const hasState = await fileExists(statePath);
     if (!hasMessages && !hasState) return null;
-    return this.readSession(sessionId, {
+    const data = await this.readSession(sessionId, {
       messages: hasMessages ? messagesPath : null,
       state: hasState ? statePath : null,
     });
+    if (data) attachSessionMetadataBase(data, data.metadata);
+    return data;
   }
 
   async save(sessionId: string, data: SessionData): Promise<void> {
@@ -411,16 +421,17 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
       // 全量重写后同步增量缓存（防止下一次 syncMessages 误判漂移）
       this.noteSyncCache(sessionId, Buffer.byteLength(jsonl, 'utf-8'), data.messages.slice());
 
-      // metadata 浅合并：长驻 run 对象上的陈旧/空 metadata 不得抹掉
-      // 并发 updateMetadata 写入的键（clientToolCalls / fileReleases…）。
+      // metadata 三方合并：load 基线里值未改动的键不覆盖磁盘现值——
+      // 长驻 run 对象上的陈旧 metadata（含旧数组值）不得回滚并发 updateMetadata
+      // 写入的键（clientToolCalls / fileReleases…）；无基线对象退化为浅合并。
       // 删键必须走 updateMetadata。
       const prevState = await this.readStateData(sessionId);
-      const metadata = {
-        ...(prevState?.metadata ?? {}),
-        ...(data.metadata ?? {}),
-      };
-      // 标题三键按 titleUpdatedAt 仲裁：浅合并只护「缺键」，不护「旧值」——
-      // 长驻 run 对象上 run 开始时的旧 trio 不得回滚运行期间 rename/标题生成写入的新 trio。
+      const metadata = mergeSessionMetadataForSave(
+        prevState?.metadata,
+        data.metadata,
+        readSessionMetadataBase(data),
+      );
+      // 标题三键按 titleUpdatedAt 仲裁：陈旧 trio 不得回滚运行期间 rename/标题生成写入的新 trio。
       // incoming 缺时间戳视为陈旧（写端恒打三键；缺戳 = 半写/外来写），同样归磁盘胜
       const fresh = readTitleState(prevState?.metadata);
       const incomingTitle = readTitleState(data.metadata);
@@ -454,6 +465,8 @@ export class JsonlSessionStore implements SessionStore<SessionData> {
         steps: data.steps ?? [],
         metadata,
       }, null, 2));
+      // 权威已落盘：刷新调用方对象基线（同一对象多次 save 时上次写入不被当成陈旧快照）
+      attachSessionMetadataBase(data, metadata);
 
       // 索引携带 lifecycle 投影：list 过滤 / 归档扫描不必打开 state
 

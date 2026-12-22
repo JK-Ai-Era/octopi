@@ -63,7 +63,7 @@ npm run web            # webui vite dev server
 - Session 锁/租约键 = `sessionId`；Gateway 注入**共享** `InProcessSessionLock`；跨进程勿假设内存锁有效（E2/E7）
 - Gateway 默认注入 Session ACL；`preferredAgentId` ≠ `primaryAgentId`；handoff 默认 host-only（I3/E6）
 - SessionStore 为 sessionId 一等：`load(sessionId)` / `save(sessionId, data)`；目录 `OCTOPI_HOME/sessions/`（唯一 runtime 后端 `JsonlSessionStore`）
-  - **`save` 对已有会话 metadata 浅合并**（磁盘键不被陈旧空对象抹掉）；**删键必须 `updateMetadata`**（如 `abortedTurn`、`setSessionModel(null)`）
+  - **`save` 对已有会话 metadata 按 `load` 基线做三方合并**：调用方改动的键胜出，但值相对基线未改动的键（含长驻 run 对象携带的陈旧数组值）不覆盖磁盘现值；无基线对象退化为浅合并（磁盘键不被陈旧空对象抹掉）；**删键必须 `updateMetadata`**（如 `abortedTurn`、`setSessionModel(null)`）
   - `contextDetachIndex` 是 `messages` **下标**；任何改写 `messages` 的路径（写回过滤 / truncate）必须同步钳制或重算
   - 改 `session.messages` 的 Gateway 路径（如 `truncateMessagesFrom`）须持 **同一 `sessionLease`**，避免与 Runner 写回竞态
   - 上下文租约 `session.idleExpiryMs`：**opt-in**，只截 LLM 默认窗口，不删 Discourse；超窗走 compact，新开用 `/new`

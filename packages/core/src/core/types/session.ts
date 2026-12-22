@@ -144,6 +144,103 @@ export function readTitleState(metadata: Record<string, unknown> | undefined): T
   return { title, titleSource, titleUpdatedAt };
 }
 
+/**
+ * Session metadata 保存合并基线（`store.load` 挂到对象上的非持久符号）。
+ *
+ * `save` 用它做三方合并：调用方自 load 后未改动的键（值与基线相同）不覆盖
+ * 磁盘现值，避免长驻 run 对象的陈旧快照回滚运行期间经 `updateMetadata`
+ * 写入的键（fileReleases / clientToolCalls…）。符号不参与 JSON 序列化。
+ */
+export const SESSION_METADATA_BASE = Symbol.for('octopi.session.metadataBase');
+
+function cloneMetadataSnapshot(
+  metadata: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  try {
+    return JSON.parse(JSON.stringify(metadata ?? {})) as Record<string, unknown>;
+  } catch {
+    return { ...(metadata ?? {}) };
+  }
+}
+
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((v, i) => jsonValuesEqual(v, b[i]));
+  }
+  if (typeof a === 'object') {
+    if (Array.isArray(b)) return false;
+    const ao = a as Record<string, unknown>;
+    const bo = b as Record<string, unknown>;
+    const ak = Object.keys(ao);
+    const bk = Object.keys(bo);
+    if (ak.length !== bk.length) return false;
+    return ak.every(
+      (k) => Object.prototype.hasOwnProperty.call(bo, k) && jsonValuesEqual(ao[k], bo[k]),
+    );
+  }
+  return false;
+}
+
+/**
+ * 在 Session 数据对象上挂载 metadata 基线快照（克隆，后续原地修改不污染基线）。
+ *
+ * @param target - store.load 返回（或 save 完成时）的会话对象
+ * @param metadata - 当前 metadata
+ */
+export function attachSessionMetadataBase(
+  target: object,
+  metadata: Record<string, unknown> | undefined,
+): void {
+  Object.defineProperty(target, SESSION_METADATA_BASE, {
+    value: cloneMetadataSnapshot(metadata),
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+/**
+ * 读取 Save 合并基线（非 load 产生的对象返回 undefined）。
+ *
+ * @param target - 传给 save 的会话对象
+ * @returns 基线 metadata 快照
+ */
+export function readSessionMetadataBase(
+  target: object,
+): Record<string, unknown> | undefined {
+  return (target as Record<symbol, unknown>)[SESSION_METADATA_BASE] as
+    | Record<string, unknown>
+    | undefined;
+}
+
+/**
+ * metadata 保存合并：磁盘现值为底，调用方键覆盖；但调用方键值与 load 基线
+ * 相同（未改动、陈旧快照）时保留磁盘现值（并发 updateMetadata 写入不被回滚）。
+ * 缺键的旧语义不变：调用方对象缺少的键保留磁盘值（删键必须走 updateMetadata）。
+ *
+ * @param prev - 磁盘当前 metadata
+ * @param incoming - 调用方传入的 metadata
+ * @param base - load 时基线（无基线时退化为现行浅合并：调用方键优先）
+ * @returns 合并后的 metadata
+ */
+export function mergeSessionMetadataForSave(
+  prev: Record<string, unknown> | undefined,
+  incoming: Record<string, unknown> | undefined,
+  base: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...(prev ?? {}) };
+  for (const [k, v] of Object.entries(incoming ?? {})) {
+    if (base && Object.prototype.hasOwnProperty.call(base, k) && jsonValuesEqual(v, base[k])) {
+      continue;
+    }
+    merged[k] = v;
+  }
+  return merged;
+}
+
 /** Session 归属匹配输入（SessionMeta / SessionData 的 agent 投影） */
 export interface SessionAgentMatchPick {
   agentId?: string;

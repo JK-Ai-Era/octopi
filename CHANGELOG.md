@@ -6,6 +6,30 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.158.5 (2026-12-22)
+
+### fix(session): stale save must not roll back fileReleases/clientToolCalls metadata
+
+**问题**：`send_file` 发送的文件在刷新页面 / 切换会话 / 重启服务后从文件面板点开报 `file fetch failed: 404`（审计 `file.denied: not_released_or_wrong_session`）。根因是 `save()` 的 metadata 浅合并只护「缺键」不护「旧值」：Runner 在 t0 加载的长驻 `session` 对象已带有旧的 `metadata.fileReleases` 数组（第一个文件），运行中第二次 `send_file` 经 `updateMetadata` 写入的新数组（[旧, 新]）在回合末整包 `save` 时被旧数组原样覆盖 → 新文件从持久化索引消失；重启后 `FileReleaseService` hydrate 不到该 fileId → 404。同一会话第一个文件能留下、后续每个都丢，面板里两文件时旧的可读新的 404。
+
+**调整**：
+- **SessionStore 契约**：`save` 对已有会话 metadata 按 `load` 时挂载的基线快照（`SESSION_METADATA_BASE` 符号）做**三方合并**——调用方改动过的键胜出，值与基线相同的键（陈旧快照）保留磁盘现值；无基线对象退化为原浅合并（调用方键优先、删键仍必须 `updateMetadata`）
+- **core/types/session.ts**：`attachSessionMetadataBase` / `readSessionMetadataBase` / `mergeSessionMetadataForSave` 单一实现；`save` 成功后刷新调用方对象基线（同对象多次 save 不被误判陈旧）
+- **JsonlSessionStore / InMemorySessionStore**：`load` 挂载基线，`save` 走三方合并；标题三键 `titleUpdatedAt` 仲裁保持原样
+- **测试**：`session-metadata-preserve` 补「陈旧非空数组值 save 不得回滚新增条目」（Jsonl + InMemory）；`docs/CONTRIBUTING(.zh).md` 契约同步
+
+### fix(files): snapshot released bytes at send_file time — source deletion no longer 404s
+
+**问题**：`send_file` 索引只存源文件绝对路径指针，源文件随后被清理（如 workspace scratch 清理）后内容 API 返回 404（审计 `file.denied: source_missing`），已「送达」的文件不可再读。
+
+**调整**：
+- **release 即快照**：`FileReleaseService` 注入 `resolveSnapshotPath`，release 通过校验/限额后将字节 `copyFile` → tmp → `rename` 到 `<sessions>/<sid>/released/<fileId>`；拷贝失败 fail-closed（`file.rejected: snapshot_failed`，不签发）
+- **读取优先快照**：`FileReleaseRecord` / `FileReleaseIndexEntry` 增加 `snapshotPath`（旧索引条目无此字段回退源路径 `absPath`）；`readContent` 返回实际 `contentPath`，路由按 `contentPath` 流式下发
+- **会话附属目录生命周期**：`harness/session/attachments/paths.ts` 增加 `SESSION_RELEASED_DIR` / `resolveSessionReleasedDir`（gateway 接线复用同一约定）；会话删除/封存搬运与归档恢复目录列表加入 `released`
+- **测试**：`gateway-file-release` 补源文件删除后仍可读、快照写入失败拒绝签发、重启 + 源删除仍可读
+
+---
+
 ## v0.158.4 (2026-12-22)
 
 ### docs(agents): settings-face sync constraint in AGENTS.md

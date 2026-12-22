@@ -51,6 +51,7 @@ describe('FileReleaseService', () => {
         indexStore[sessionId] = entries;
       },
       loadIndex: async (sessionId) => (indexStore[sessionId] as never) ?? [],
+      resolveSnapshotPath: (sessionId, fileId) => join(workDir, 'released', sessionId, fileId),
     });
   });
 
@@ -171,6 +172,7 @@ describe('FileReleaseService', () => {
       maxBytes: 5,
       persistIndex: async () => {},
       loadIndex: async () => [],
+      resolveSnapshotPath: (sessionId, fileId) => join(workDir, 'released', sessionId, fileId),
     });
     await expect(
       limited.release({
@@ -195,6 +197,7 @@ describe('FileReleaseService', () => {
       maxReleasesPerSession: 0,
       persistIndex: async () => {},
       loadIndex: async () => [],
+      resolveSnapshotPath: (sessionId, fileId) => join(workDir, 'released', sessionId, fileId),
     });
     await unlimited.release({
       sessionId: 's1',
@@ -219,6 +222,7 @@ describe('FileReleaseService', () => {
       maxReleasesPerSession: 1,
       persistIndex: async () => {},
       loadIndex: async () => [],
+      resolveSnapshotPath: (sessionId, fileId) => join(workDir, 'released', sessionId, fileId),
     });
     await capped.release({
       sessionId: 's1',
@@ -303,6 +307,7 @@ describe('FileReleaseService', () => {
         store[sid] = entries;
       },
       loadIndex: async (sid) => (store[sid] as never) ?? (indexStore[sid] as never) ?? [],
+      resolveSnapshotPath: (sessionId, fileId) => join(workDir, 'released', sessionId, fileId),
     });
     // seed index
     store['s2'] = [
@@ -345,6 +350,7 @@ describe('FileReleaseService', () => {
       auditDir,
       persistIndex,
       loadIndex,
+      resolveSnapshotPath: (sessionId, fileId) => join(workDir, 'released', sessionId, fileId),
     });
     const { fileRef } = await s1.release({
       sessionId: 's-boot',
@@ -354,11 +360,14 @@ describe('FileReleaseService', () => {
       allowedRoots: [workspace],
       resolveBases: [workspace],
     });
+    // 源文件在 release 后被清理：重启恢复仍应经持久化索引里的快照路径可读
+    await rm(file);
     // 重启：新实例，空内存
     const s2 = new FileReleaseService({
       auditDir,
       persistIndex,
       loadIndex,
+      resolveSnapshotPath: (sessionId, fileId) => join(workDir, 'released', sessionId, fileId),
     });
     const list = await s2.listSessionReleases('s-boot');
     expect(list.map((r) => r.fileId)).toContain(fileRef.fileId);
@@ -370,6 +379,60 @@ describe('FileReleaseService', () => {
       await content.handle.close();
       expect(buf.toString('utf8')).toContain('boot');
     }
+  });
+
+  it('copies a snapshot at release: source deletion does not 404', async () => {
+    const file = join(workspace, 'ephemeral.md');
+    await writeFile(file, 'snapshot-body', 'utf8');
+    const { fileRef, record } = await svc.release({
+      sessionId: 's1',
+      agentId: 'a1',
+      toolName: 'send_file',
+      path: 'ephemeral.md',
+      allowedRoots: [workspace],
+      resolveBases: [workspace],
+    });
+    expect(record.snapshotPath).toBeTruthy();
+    expect(record.snapshotPath).not.toBe(record.absPath);
+
+    // 源文件随后被清理：仍应从快照读到内容
+    await rm(file);
+    const content = await svc.readContent('s1', fileRef.fileId);
+    expect(content.ok).toBe(true);
+    if (content.ok) {
+      expect(content.contentPath).toBe(record.snapshotPath);
+      const buf = Buffer.alloc(content.end - content.start + 1);
+      await content.handle.read(buf, 0, buf.length, content.start);
+      await content.handle.close();
+      expect(buf.toString('utf8')).toBe('snapshot-body');
+    }
+  });
+
+  it('fails release loudly when snapshot cannot be written', async () => {
+    const file = join(workspace, 'snapfail.txt');
+    await writeFile(file, 'x', 'utf8');
+    const blocker = join(workDir, 'blocker');
+    await writeFile(blocker, 'not a dir', 'utf8');
+    const broken = new FileReleaseService({
+      auditDir: join(workDir, 'audit3'),
+      persistIndex: async () => {},
+      loadIndex: async () => [],
+      resolveSnapshotPath: () => join(blocker, 'snap.bin'),
+    });
+    await expect(
+      broken.release({
+        sessionId: 's1',
+        agentId: 'a1',
+        toolName: 'send_file',
+        path: 'snapfail.txt',
+        allowedRoots: [workspace],
+        resolveBases: [workspace],
+      }),
+    ).rejects.toThrow(/snapshot_failed/);
+    const day = new Date().toISOString().slice(0, 10);
+    const audit = await readFile(join(workDir, 'audit3', 'files', `${day}.jsonl`), 'utf8');
+    expect(audit).toContain('file.rejected');
+    expect(audit).toContain('snapshot_failed');
   });
 
   it('parseRangeHeader handles suffix and unsatisfiable', () => {

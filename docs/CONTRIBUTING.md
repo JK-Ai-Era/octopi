@@ -64,7 +64,7 @@ Implementation status and open items: [docs/KNOWN-ISSUES.md](./KNOWN-ISSUES.md) 
 - Session lock/lease key = `sessionId`; Gateway injects a **shared** `InProcessSessionLock`; do not assume an in-memory lock is valid across processes (E2/E7)
 - Gateway injects Session ACL by default; `preferredAgentId` ≠ `primaryAgentId`; handoff is host-only by default (I3/E6)
 - SessionStore treats sessionId as first-class: `load(sessionId)` / `save(sessionId, data)`; directory `OCTOPI_HOME/sessions/` (sole runtime backend `JsonlSessionStore`)
-  - **`save` shallow-merges metadata for existing sessions** (on-disk keys are not wiped by a stale empty object); **deleting keys requires `updateMetadata`** (e.g. `abortedTurn`, `setSessionModel(null)`)
+  - **`save` three-way-merges metadata for existing sessions** against the base snapshot captured at `load`: caller-changed keys win, but keys whose value is unchanged from that base (including stale array values carried by a long-lived run object) do not overwrite the on-disk value; objects without a base fall back to shallow merge (on-disk keys are not wiped by a stale empty object); **deleting keys requires `updateMetadata`** (e.g. `abortedTurn`, `setSessionModel(null)`)
   - `contextDetachIndex` is an index into `messages`; any path that rewrites `messages` (write-back filtering / truncate) must clamp or recompute it
   - Gateway paths that mutate `session.messages` (e.g. `truncateMessagesFrom`) must hold the **same `sessionLease`** to avoid races with Runner write-back
   - Context lease `session.idleExpiryMs`: **opt-in**; only truncates the LLM default window, does not delete Discourse; over-window goes to compact; start fresh with `/new`

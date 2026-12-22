@@ -44,6 +44,7 @@ import type { GitStatusSnapshot } from '@octopi-agent/engine/harness/extension/p
 import type { EffectPolicyConfig, ProcessIsolationProfile } from '@octopi-agent/engine';
 import { mergeEffectPolicy } from '@octopi-agent/engine';
 import { expandHomePath } from '@octopi-agent/engine/paths.js';
+import { resolveSessionReleasedDir } from '@octopi-agent/engine/harness/session/attachments/paths.js';
 import { KNOWLEDGE_SOURCE_KINDS } from '@octopi-agent/engine/harness/knowledge/location.js';
 import { SessionArchiveService, type ArchiveEntryInfo } from '@octopi-agent/engine/integration/storage/archives/service.js';
 import {
@@ -1065,6 +1066,8 @@ export class Gateway {
       auditDir: join(getOctopiHome(), 'audit'),
       maxBytes: config.fileSend?.maxBytes,
       maxReleasesPerSession: config.fileSend?.maxReleasesPerSession,
+      resolveSnapshotPath: (sessionId, fileId) =>
+        join(resolveSessionReleasedDir(join(getOctopiHome(), 'sessions'), sessionId), fileId),
       persistIndex: async (sessionId, entries) => {
         await this.patchSessionMetadata(sessionId, (meta) => {
           meta.fileReleases = entries;

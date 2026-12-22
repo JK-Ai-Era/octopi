@@ -1325,7 +1325,7 @@ export class WebApiRouter {
           }
           return this.json(res, 404, { ok: false, error: result.reason });
         }
-        const { record, totalSize, start, end, ranged, handle } = result;
+        const { record, contentPath, totalSize, start, end, ranged, handle } = result;
         const length = totalSize === 0 ? 0 : end - start + 1;
         // 防 XSS：一律 attachment + nosniff；WebUI 走 fetch/blob
         res.statusCode = ranged ? 206 : 200;
@@ -1350,7 +1350,7 @@ export class WebApiRouter {
           return true;
         }
         const { createReadStream } = await import('node:fs');
-        const stream = createReadStream(record.absPath, { start, end });
+        const stream = createReadStream(contentPath, { start, end });
         stream.on('error', () => {
           res.destroy();
         });

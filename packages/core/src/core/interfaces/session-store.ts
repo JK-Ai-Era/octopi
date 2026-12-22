@@ -47,11 +47,14 @@ export interface SessionStore<T = unknown> {
   /**
    * 按 sessionId 覆盖写入。
    *
-   * 对已存在会话，`metadata` 与磁盘现值浅合并（调用方键优先）；
-   * **删 metadata 键必须走 `updateMetadata`**。长驻 run 对象上的陈旧
-   * `metadata` 不得抹掉并发写入的键（如 clientToolCalls / fileReleases）。
-   * 标题三键（title / titleSource / titleUpdatedAt）例外：按 `titleUpdatedAt`
-   * 新旧仲裁——陈旧值不得回滚并发写入的更新标题（浅合并只护「缺键」，不护「旧值」）。
+   * 对已存在会话，`metadata` 与磁盘现值按三方合并：调用方键覆盖磁盘值；
+   * 但 `load` 时挂载基线（{@link SESSION_METADATA_BASE}）后**值未改动**的键
+   * 不覆盖磁盘现值——长驻 run 对象上的陈旧 `metadata` 不得回滚并发写入的键
+   * （如 clientToolCalls / fileReleases）。无基线的调用方对象退化为浅合并
+   * （调用方键优先，磁盘键不被缺键对象抹掉）。
+   * **删 metadata 键必须走 `updateMetadata`**。
+   * 标题三键（title / titleSource / titleUpdatedAt）另按 `titleUpdatedAt`
+   * 新旧仲裁——陈旧值不得回滚并发写入的更新标题。
    */
   save(sessionId: string, data: T): Promise<void>;
 
