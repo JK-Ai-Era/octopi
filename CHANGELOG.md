@@ -6,6 +6,18 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.160.3 (2026-12-23)
+
+### fix(engine): swap provider preset list positions of MiMo and Qwen (DashScope)
+
+- `BUILTIN_MODEL_PRESETS` display order (owner request): 小米 MiMo moves to #10
+  and 通义千问（百炼 DashScope） to #14; every other preset stays put. Pure block
+  move — verified byte-identical as a line multiset. This is the order shown by
+  the `octopi init` provider step and every other preset-order consumer (single
+  source); no preset data changed.
+
+---
+
 ## v0.160.2 (2026-12-23)
 
 ### feat(cli): wizard choose() gets keyboard selection (↑/↓) — default is always the first option
