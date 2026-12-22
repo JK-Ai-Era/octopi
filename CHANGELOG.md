@@ -6,6 +6,21 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.160.1 (2026-12-23)
+
+### fix(gateway): unauthenticated single-endpoint GET no longer leaks recipient target
+
+- `GET /notifications/endpoints/:id` now passes `redactTarget: !approverIdentity`
+  like the list endpoint — previously an unauthenticated read returned the raw
+  `target` (recipient PII), contradicting `arch/notification-endpoints.md` §3.2
+  ("unauthenticated GET redacts target") and turning the detail route into a PII
+  bypass around the list's redaction. Authenticated reads (edit/pairing flows)
+  are unaffected. Found during independent review of v0.160.0 (reported as
+  out-of-scope, owner decision: fix). Regression pinned: unauthenticated list +
+  detail both come back with empty `target`.
+
+---
+
 ## v0.160.0 (2026-12-23)
 
 ### feat(notifications): endpoint send authorization splits by target ownership (targetMode self|peer)

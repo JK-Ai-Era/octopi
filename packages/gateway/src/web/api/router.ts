@@ -1967,9 +1967,13 @@ export class WebApiRouter {
       const endpointOneMatch = relativePath.match(/^\/notifications\/endpoints\/([^/]+)$/);
       if (endpointOneMatch && method === 'GET') {
         try {
+          // 与列表同口径：未认证 GET 脱敏 target（arch/notification-endpoints.md §3.2），
+          // 单端点详情不得成为 PII 旁路
           return this.json(res, 200, {
             ok: true,
-            data: this.gateway.getNotificationEndpoint(endpointOneMatch[1]),
+            data: this.gateway.getNotificationEndpoint(endpointOneMatch[1], {
+              redactTarget: !this.approverIdentity,
+            }),
           });
         } catch (err) {
           return this.endpointErrorResponse(res, err);

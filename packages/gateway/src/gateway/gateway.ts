@@ -5232,13 +5232,18 @@ export class Gateway {
     };
   }
 
-  /** 端点详情（公共投影 + hash 供乐观锁编辑） */
-  getNotificationEndpoint(id: string): EndpointSummary {
+  /**
+   * 端点详情（公共投影 + hash 供乐观锁编辑）。
+   * 与列表同口径（arch/notification-endpoints.md §3.2「未认证 GET 脱敏 target」）：
+   * 未认证读取一律 redactTarget——单端点 GET 不得成为 PII 旁路（写操作本就 503，
+   * 编辑/配对均在认证态发生，脱敏不伤合法流）。
+   */
+  getNotificationEndpoint(id: string, opts?: { redactTarget?: boolean }): EndpointSummary {
     const record = this.requireEndpointRegistry().read(id);
     if (!record) {
       throw new Error(`Endpoint not found: ${id}`);
     }
-    return this.endpointSummary(record);
+    return this.endpointSummary(record, opts);
   }
 
   /** 新建端点。self 目标配对初始态 unpaired；peer 目标创建即授权（§3.1）。

@@ -132,20 +132,33 @@ describe('通知端点管理面（§3.2）', () => {
     expect(projectEndpointSummary(raw, { redactTarget: true }).target).toBe('');
   });
 
-  it('认证读取携带 target；GET 单查同投影', async () => {
-    const seen: Array<{ redactTarget?: boolean }> = [];
+  it('认证读取携带 target；未认证列表/单查一律脱敏（单端点 GET 不得成为 PII 旁路）', async () => {
+    const seenList: Array<{ redactTarget?: boolean }> = [];
+    const seenOne: Array<{ redactTarget?: boolean }> = [];
     const gateway = fakeGateway({
       listNotificationEndpoints: (opts?: { redactTarget?: boolean }) => {
-        seen.push(opts ?? {});
+        seenList.push(opts ?? {});
         return { endpoints: [], errors: [] };
       },
-      getNotificationEndpoint: (id: string) => ({ id, target: 'me@corp.com' }),
+      getNotificationEndpoint: (id: string, opts?: { redactTarget?: boolean }) => {
+        seenOne.push(opts ?? {});
+        return { id, target: opts?.redactTarget ? '' : 'me@corp.com' };
+      },
     });
-    const router = routerFor(gateway, { approverIdentity: 'user' });
-    await call(router, 'GET', '/api/v1/notifications/endpoints');
-    expect(seen[0]?.redactTarget).toBe(false);
-    const one = await call(router, 'GET', '/api/v1/notifications/endpoints/endpoint-a');
+    // 认证：不脱敏（编辑/配对需要真实 target）
+    const authed = routerFor(gateway, { approverIdentity: 'user' });
+    await call(authed, 'GET', '/api/v1/notifications/endpoints');
+    expect(seenList[0]?.redactTarget).toBe(false);
+    const one = await call(authed, 'GET', '/api/v1/notifications/endpoints/endpoint-a');
+    expect(seenOne[0]?.redactTarget).toBe(false);
     expect((one.body?.data as { target: string }).target).toBe('me@corp.com');
+    // 未认证：单查与列表同口径 target 空串（此前单查漏脱敏——回归钉）
+    const anon = routerFor(gateway);
+    await call(anon, 'GET', '/api/v1/notifications/endpoints');
+    expect(seenList[1]?.redactTarget).toBe(true);
+    const anonOne = await call(anon, 'GET', '/api/v1/notifications/endpoints/endpoint-a');
+    expect(seenOne[1]?.redactTarget).toBe(true);
+    expect((anonOne.body?.data as { target: string }).target).toBe('');
   });
 
   it('PATCH 空补丁拒绝；透传 expectedHash', async () => {
