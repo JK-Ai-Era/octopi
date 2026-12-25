@@ -170,7 +170,7 @@ export async function runCreateAgentWizard(opts: CreateAgentOptions): Promise<Cr
 
     // ── ④ 试聊 ──
     console.log(zh ? `\n🎉 ${agentName} 就绪！` : `\n🎉 ${agentName} is ready!`);
-    const launchChat = await confirm(zh ? `现在就和 ${agentName} 聊聊？` : `Chat with ${agentName} now?`, { defaultYes: true });
+    const launchChat = await confirm(zh ? `现在就和 ${agentName} 聊聊？` : `Chat with ${agentName} now?`, { defaultYes: false });
     return { agentId: record.agentId, agentName, presetId, launchChat };
   } finally {
     closePrompts();

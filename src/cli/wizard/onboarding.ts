@@ -473,10 +473,10 @@ export async function runStep(
             : '   Decline with n to start later from a regular (non-elevated) terminal.',
         );
       }
-      // needsAck 时默认答 n：特权部署的知情同意必须显式（与 serve 确认闸同口径，
-      // 回车 ≠ 同意——上方文案也写明「选 y 启动即表示接受」）；非特权场景保留默认 y
+      // 默认 y（大哥 2026-12-26 拍板）：高权限场景同样默认答 y——回车即启动服务，
+      // needsAck 时同时写入 privilegedAck；不接受须显式选 n
       const go = await confirm(zh ? '现在启动服务？（gateway + webui）' : 'Start services now? (gateway + webui)', {
-        defaultYes: !needsAck,
+        defaultYes: true,
       });
       if (!go) {
         // serve start 会一并联动启动 Web UI——不再教用户重复起 webui
@@ -540,7 +540,7 @@ export async function runStep(
       );
       // 收尾亮钥：新用户未必找得到配置文件——直接展示 + 指路登录页
       printConsoleAccessInfo(opts.octopiHome, zh);
-      const launch = await confirm(zh ? '现在就在终端里聊几句？' : 'Chat in the terminal now?', { defaultYes: true });
+      const launch = await confirm(zh ? '现在就在终端里聊几句？' : 'Chat in the terminal now?', { defaultYes: false });
       return { event: { kind: 'next' }, launchChat: launch };
     }
   }

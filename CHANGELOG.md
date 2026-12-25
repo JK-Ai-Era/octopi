@@ -6,6 +6,21 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.161.6 (2026-12-26)
+
+### fix(cli): wizard prompt defaults — start-services defaults y, terminal chat defaults n
+
+- **Start services** (「现在启动服务？（gateway + webui）」): Enter now means y in every case,
+  including the elevated / `needsAck` branch (Enter starts services and, when `needsAck` holds,
+  writes `effectPolicy.privilegedAck`); declining now requires an explicit `n`. Previously the
+  elevated branch defaulted to `n` as an explicit-consent gate — the boss's call (2026-12-26)
+  overrides it.
+- **Terminal chat** defaults flipped to `n`: init's closing「现在就在终端里聊几句？」and
+  `octopi agent new`'s「现在就和 X 聊聊？」— finishing init no longer drops into chat on Enter.
+- **Verification**: related suites (`privileged-ack`, `init`, `onboarding-core`,
+  `onboarding-cli-mode`, `onboarding-access-key`, `wizard-prompt-lifecycle`) 6 files / 77 tests
+  green; eslint + root `tsc` clean.
+
 ## v0.161.5 (2026-12-26)
 
 ### fix(engine): onboarding probe resolves factory provider plugins — plugin-backed presets stop reporting a false "server error"
