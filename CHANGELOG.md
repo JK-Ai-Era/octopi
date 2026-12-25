@@ -6,6 +6,29 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.161.2 (2026-12-25)
+
+### fix(gateway): path segments are decoded exactly once on /api/v1 (double-decode removed)
+
+`handle` decodes the whole relative path once at entry (single decode point);
+seven downstream call sites re-decoded their segment values a second time
+(`/skills/submissions/:id`, `/archives/:id/export`, four channel-instance
+routes, channel conversations). For ids containing a literal `%` the second
+`decodeURIComponent` either folded the value (`%XX` collapsed) or threw
+`URIError` → 500. Encoding side (`encodeURIComponent`) encodes once, so the
+decode must happen exactly once — the seven redundant decodes are removed and
+the contract is documented at the decode point.
+
+`/debug/run/:sessionId/*` deliberately keeps its own decode: it is a raw
+`url.pathname` entry outside `/api/v1` and never passes through the router's
+decode point (first-hand decode, symmetric contract — covered by a regression
+test so nobody removes it as "redundant").
+
+Regression tests (in `tests/tenancy-session-gate.test.ts`, real Gateway chain):
+ids with `%` round-trip to downstream as single-decoded values on the two `/api/v1`
+surfaces (pre-fix those requests 500'd), and the debug surface delivers its
+single-decoded sessionId.
+
 ## v0.161.1 (2026-12-25)
 
 ### feat(webui): tenant management plane M2 — admin UI (members / registry agents / bindings / mounts)

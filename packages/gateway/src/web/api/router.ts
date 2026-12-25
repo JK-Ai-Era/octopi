@@ -194,6 +194,10 @@ export class WebApiRouter {
       return false;
     }
 
+    // ── /api/v1 面的路径解码单点（约定，勿破坏）──
+    // 此处一次解码后，下游所有正则/切段拿到的段值即最终值，禁止再 decodeURIComponent
+    //（二次解码会把含 `%` 的 id 折叠值或抛 URIError——编码侧 encodeURIComponent 只编一次）。
+    // raw pathname 入口（如 handleDebugRun 的 url.pathname）不经此处，须自行解码一次。
     const relativePath = decodeURIComponent(path.slice(this.basePath.length) || '/');
     const method = req.method?.toUpperCase() ?? 'GET';
 
@@ -299,7 +303,8 @@ export class WebApiRouter {
         }
       }
       if (relativePath.startsWith('/skills/submissions/') && method === 'GET') {
-        const submissionId = decodeURIComponent(relativePath.slice('/skills/submissions/'.length));
+        // relativePath 已在入口解码（单点解码约定）——段值即最终值
+        const submissionId = relativePath.slice('/skills/submissions/'.length);
         const agentId = url.searchParams.get('agentId');
         if (!submissionId || !agentId) {
           return this.json(res, 400, {
@@ -1146,7 +1151,7 @@ export class WebApiRouter {
         }
         try {
           const record = await this.gateway.getArchiveExport(
-            decodeURIComponent(archiveExportMatch[1]!),
+            archiveExportMatch[1]!,
           );
           if (!record) {
             return this.json(res, 404, { ok: false, error: 'archive entry not found' });
@@ -1646,7 +1651,7 @@ export class WebApiRouter {
         }
         try {
           const conversations = await this.gateway.listChannelConversations(
-            decodeURIComponent(channelConversationsMatch[1]),
+            channelConversationsMatch[1],
           );
           return this.json(res, 200, { ok: true, data: { conversations } });
         } catch (err) {
@@ -1661,7 +1666,7 @@ export class WebApiRouter {
         if (this.endpointWriteGate(res)) return true;
         try {
           const paired = await this.gateway.pairChannelInstance(
-            decodeURIComponent(channelPairMatch[1]),
+            channelPairMatch[1],
           );
           return this.json(res, 200, { ok: true, data: paired });
         } catch (err) {
@@ -1682,7 +1687,7 @@ export class WebApiRouter {
           }
           const { expectedHash, ...input } = (body ?? {}) as Record<string, unknown>;
           const updated = await this.configApply.updateChannelInstance(
-            decodeURIComponent(channelInstanceMatch[1]),
+            channelInstanceMatch[1],
             input as Parameters<NonNullable<typeof this.configApply>['updateChannelInstance']>[1],
             typeof expectedHash === 'string' ? expectedHash : undefined,
           );
@@ -1701,7 +1706,7 @@ export class WebApiRouter {
             });
           }
           const deleted = await this.configApply.deleteChannelInstance(
-            decodeURIComponent(channelInstanceMatch[1]),
+            channelInstanceMatch[1],
             typeof url.searchParams.get('expectedHash') === 'string' &&
               url.searchParams.get('expectedHash') !== ''
               ? (url.searchParams.get('expectedHash') as string)
@@ -1726,7 +1731,7 @@ export class WebApiRouter {
           return this.json(res, 200, {
             ok: true,
             data: await this.configApply.checkChannelInstance(
-              decodeURIComponent(channelCheckMatch[1]),
+              channelCheckMatch[1],
             ),
           });
         } catch (err) {

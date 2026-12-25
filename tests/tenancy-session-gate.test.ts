@@ -5,7 +5,7 @@
  * stub gateway 会把「闸建在恒返 undefined 的 getSession stub 上」这类断裂
  * 抹绿（评审 MAJ-1）。本文件全部经真链路断言。
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -324,5 +324,42 @@ describe('T4b 单会话端点租户闸（真实 Gateway 链路）', () => {
     expect(created.status).toBe(201);
     const stored = await gateway['store'].load('sess-agent-a');
     expect(stored!.meta.tenantId).toBe(alice.tenantId);
+  });
+
+  // ── 路径段单点解码回归（双解码修复锚）──
+  // id 产生侧 encodeURIComponent 编一次 → /api/v1 面在 handle 入口解一次（单点解码约定），
+  // 切段值即最终值。含 `%` 的 id 是双解码的照妖镜：二次 decodeURIComponent 要么
+  // 折叠值要么抛 URIError 落 500。debug 面走 raw url.pathname，自行解一次（对称锚）。
+
+  it('/api/v1 面单解回归：含 % 的 id 抵达下游为单解值（archives export）', async () => {
+    const spy = vi.spyOn(gateway, 'getArchiveExport').mockResolvedValue(null as never);
+    // id 原值 'a%b'；客户端 encodeURIComponent → 路径态 'a%25b'
+    const res = await call(router, { method: 'GET', url: '/api/v1/archives/a%25b/export' });
+    // 修复前：切段值 'a%b' 被二次 decodeURIComponent 抛 URIError → 500 且 spy 不被调
+    expect(res.status).toBe(404);
+    expect(spy.mock.calls[0]![0]).toBe('a%b');
+    spy.mockRestore();
+  });
+
+  it('/api/v1 面单解回归：含 % 的 id 抵达下游为单解值（skills submissions）', async () => {
+    const spy = vi.spyOn(gateway, 'skillPreview').mockResolvedValue(null as never);
+    const res = await call(router, {
+      method: 'GET',
+      url: '/api/v1/skills/submissions/a%25b?agentId=host-agent',
+      token: rootToken,
+    });
+    expect(res.status).toBe(404);
+    expect(spy.mock.calls[0]).toEqual(['host-agent', 'a%b']);
+    spy.mockRestore();
+  });
+
+  it('debug 面（raw pathname）保留自解码：含 % 的 sessionId 抵达下游为单解值', async () => {
+    // 用非 admin 身份：会话闸必须查归属（admin 豁免会短路不查 getSession）
+    const spy = vi.spyOn(gateway, 'getSession').mockResolvedValue(undefined as never);
+    const res = await call(router, { method: 'GET', url: '/debug/run/a%25b/scope', token: aliceToken });
+    expect(res.status).toBe(404);
+    // :2988 的 decodeURIComponent 是 raw 入口的第一手解码——与 /api/v1 面约定对称，不得删除
+    expect(spy.mock.calls[0]![0]).toBe('a%b');
+    spy.mockRestore();
   });
 });
