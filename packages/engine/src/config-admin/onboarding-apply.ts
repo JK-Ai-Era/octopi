@@ -21,6 +21,7 @@ import { expandEnvValues } from './env.js';
 import { classifyErrorKind, type ProbeErrorKind } from './error-copy.js';
 import { discoverProviderModels } from './discover.js';
 import { createProviderFromConfig } from '../config.js';
+import type { PluginProviderRecord } from '../harness/extension/plugin-ecosystem/plugins/contribution-registry.js';
 
 /**
  * 探针错误归并（§5 映射）。
@@ -218,12 +219,47 @@ export async function seedDeploymentRegistry(
 }
 
 /**
+ * 出厂插件 Provider 工厂解析器（预设带 `plugin` 的厂商：deepseek / volcengine-ark…）。
+ *
+ * `createProviderFromConfig` 在 `providerCfg.plugin` 非空时必须拿到
+ * `resolvePluginProvider`，否则直接抛 `PluginProviderUnavailableError`——探针连
+ * 请求都发不出去，还会被分类器折叠成 `server`（「服务端异常，请稍后重试」）。
+ * 运行时（gateway / daemon）早已接线这道解析；探针此前漏接，插件型预设恒失败。
+ *
+ * @param factoryRoot - 出厂插件目录覆盖（缺省 `factoryPluginsRoot()`；测试可注入）
+ * @returns 解析器；源码直跑无出厂插件目录时 undefined
+ */
+async function resolveFactoryProviderPlugin(
+  factoryRoot?: string | null,
+): Promise<((ref: string) => PluginProviderRecord | undefined) | undefined> {
+  const { factoryPluginsRoot } = await import(
+    '../harness/extension/plugin-ecosystem/plugins/loader.js'
+  );
+  const root = factoryRoot === undefined ? factoryPluginsRoot() : factoryRoot;
+  if (root === null) return undefined;
+  const { PluginManager } = await import('../harness/extension/plugin-ecosystem/plugins/manager.js');
+  const manager = new PluginManager({ loadPaths: [], factoryRoot: root });
+  await manager.discover();
+  return (ref: string) => manager.resolveProviderFactory(ref);
+}
+
+/** 探针注入点（测试用；生产缺省） */
+export interface ProbeProviderDeps {
+  /** 出厂插件目录覆盖（缺省 `factoryPluginsRoot()`） */
+  factoryRoot?: string | null;
+}
+
+/**
  * 探针（§5 测通内核）：expandEnvValues 展开后建 provider 做一次可用性检查（B1）。
  *
  * @param choices - 当前选择
+ * @param deps - 探针注入点（缺省）
  * @returns 'ok' 或错误归并（ProbeErrorKind 七类码）
  */
-export async function probeProvider(choices: OnboardingChoices): Promise<'ok' | ProbeErrorKind> {
+export async function probeProvider(
+  choices: OnboardingChoices,
+  deps?: ProbeProviderDeps,
+): Promise<'ok' | ProbeErrorKind> {
   const envVar = apiKeyEnvVar(choices.providerId, choices.accessModeId);
   const prevEnv = envVar ? process.env[envVar] : undefined;
   try {
@@ -232,7 +268,15 @@ export async function probeProvider(choices: OnboardingChoices): Promise<'ok' | 
     // B1：createProviderFromConfig 不做 env 展开——必须先展开，否则 ${VAR} 字面量进 Authorization 头恒 401
     const providerCfg = expandEnvValues(Object.values(configFragment.providers)[0] as Record<string, unknown>);
     try {
-      const provider = await createProviderFromConfig(choices.providerId, providerCfg as never, {});
+      const resolvePluginProvider =
+        typeof providerCfg.plugin === 'string'
+          ? await resolveFactoryProviderPlugin(deps?.factoryRoot)
+          : undefined;
+      const provider = await createProviderFromConfig(
+        choices.providerId,
+        providerCfg as never,
+        resolvePluginProvider ? { resolvePluginProvider } : {},
+      );
       const ok = await provider.isAvailable();
       if (ok) return 'ok';
       return await diagnoseProbeFailure(providerCfg as Record<string, unknown>, choices.modelId);

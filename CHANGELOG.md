@@ -6,6 +6,28 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.161.5 (2026-12-26)
+
+### fix(engine): onboarding probe resolves factory provider plugins — plugin-backed presets stop reporting a false "server error"
+
+- **Symptom**: the init wizard probe (「测通」) failed for every plugin-backed preset — DeepSeek
+  (standard API and Anthropic-compatible modes) and Doubao `agent-plan` / `coding-plan`
+  (`plugin: 'volcengine-ark'`) — with「模型服务出错 —— 服务端异常，请稍后重试」regardless of the API
+  key; retry and re-entering the key could never succeed. `probeProvider` called
+  `createProviderFromConfig` without `resolvePluginProvider`, so provider construction threw
+  `PluginProviderUnavailableError` before any HTTP request was sent, and `classifyProbeError`
+  has no bucket for it and fell through to `server`.
+- **Fix**: `probeProvider` now resolves factory plugin providers (`PluginManager` over
+  `factoryPluginsRoot()` → `resolveProviderFactory`) when the assembled provider config carries
+  `plugin`, and passes `resolvePluginProvider` to `createProviderFromConfig` — the probe reaches
+  the real endpoint like the runtime path (which already wired the resolver: `config-bridge`,
+  `run-serve-child`, `daemon`, `config-apply`). `ProbeProviderDeps.factoryRoot` is the test
+  injection point (source-run has no `dist/plugins`).
+- **Verification**: `tests/onboarding-probe.test.ts` adds a deepseek regression case (probe sends
+  a real request with `Authorization: Bearer`, asserted against a fake endpoint) and an
+  all-presets × all-access-modes invariant (every preset/mode must probe to `ok`); related
+  suites 6 files / 121 tests green, engine `tsc` + eslint clean.
+
 ## v0.161.4 (2026-12-26)
 
 ### feat(audit): tenant management plane M3 — ops ledger tenant keys, registry admin audit, session index tenant gate
