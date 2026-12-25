@@ -118,7 +118,12 @@ export interface DelegationRuntime {
   /** 已挂载的 agentId */
   readonly attached: readonly string[];
   /**
-   * 挂载一个 agent（幂等：同 agentId 重复调用只生效一次）。
+   * 挂载一个 agent。
+   *
+   * 幂等按 **Agent 实例身份**（`agent.agent`）判定：同一 Agent 实例重复 attach
+   * 只生效一次；同 agentId 的**新实例**（配置热重建 / reloadAgent 产生的新
+   * Agent + 新 runner）重新登记并重挂 `delegate_*` 工具与状态提示。
+   * 旧实例由调用方退役（attach 不撤销旧实例的 ack/steering/工具）。
    *
    * 只有 `delegation.canDelegate` 的 agent 才挂 `delegate_*` 工具与状态提示；
    * 其余 agent 仅登记进 Registry 供被委派。
@@ -228,7 +233,13 @@ export function createDelegationRuntime(
       return [...attached];
     },
     attach(agent: DelegatableAgent): void {
-      if (attached.has(agent.agentId)) return;
+      // 幂等按**Agent 实例身份**（`agent.agent`）判定：包装对象每次构建都是新字面量，
+      // 不能拿包装对象或 agentId 当键。同 agentId 的新 Agent 实例 = 热重建
+      // （reloadAgent → 新 Agent/新 runner，旧实例由调用方退役）：若按 agentId 短路，
+      // 新实例的 registerTools 永不调用，delegate_* 工具整体丢失。
+      // 旧实例的 ack/steering 不在此撤销——退役旧实例是调用方（RunHost.reloadAgent）的职责。
+      const prev = byId.get(agent.agentId);
+      if (prev && prev.agent === agent.agent) return;
       attached.add(agent.agentId);
       byId.set(agent.agentId, agent);
 

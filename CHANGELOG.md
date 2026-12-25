@@ -6,6 +6,33 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.161.3 (2026-12-26)
+
+### fix(engine): delegation attach keys on agent instance — hot-rebuilt agents keep delegate_* tools
+
+- **Symptom**: after any config hot reload (`reloadAgent`: agent edit, `effectPolicy`/`traits`
+  update, invalidate), the rebuilt agent lost `delegate_dispatch/list/get/cancel` from its
+  tool face until the gateway / run child restarted. `tools.allow: ["*"]` was not the cause
+  (the tool policy permits them); the wiring never registered them on the new Agent instance.
+- **Root cause**: `createDelegationRuntime().attach()` deduplicated by `agentId`
+  (`attached.has(agent.agentId)`), while `reloadAgent` retires the old body and builds a new
+  Agent + runner (with a fresh `registerTools`). Re-attach short-circuited on the id, so
+  `registerTools(delegateTools)` was never called on the new instance and `byId` kept the
+  retired runner. The `[RunServe] Delegation wired for agent "…"` log sits after `attach()`
+  and printed regardless — it masked the skip. Both gateway paths (in-process buildAgent and
+  run-serve-child onBuilt) share the same attach.
+- **Fix**: idempotency is now by **Agent instance identity** (`prev.agent === agent.agent` — wrapper objects are fresh literals on every build);
+  re-attaching a new instance re-registers the registry entry, rebinds delivery ack and
+  steering provider on the new runner, and re-registers `delegate_*` tools when
+  `canDelegate`. Same-instance repeat attach still no-ops. A rebuilt instance with
+  `canDelegate: false` receives no tools and the registry reflects the new policy.
+- **Verification**: `tests/harness/delegation-notify.test.ts` — three regression tests
+  (same-agentId new-instance re-attach re-registers the four tools and binds steering/ack;
+  a new wrapper around the same Agent instance stays idempotent; re-attach with
+  `canDelegate: false` drops tools and updates the registry).
+
+---
+
 ## v0.161.2 (2026-12-25)
 
 ### fix(gateway): path segments are decoded exactly once on /api/v1 (double-decode removed)

@@ -665,6 +665,62 @@ describe('wireDelegation', () => {
     expect(runtime.registry.get('worker')?.delegation?.callable).toBe(true);
     expect(runtime.registry.get('worker')?.delegation?.canDelegate).toBe(false);
   });
+
+  it('re-attaches a rebuilt agent instance (same agentId, new Agent + runner) and re-registers delegate tools', () => {
+    const runtime = createDelegationRuntime({ events: new DefaultEventBus() });
+    const first = fakeAgent('ocshop', { callable: true, canDelegate: true, maxDepth: 1 });
+    runtime.attach(first as never);
+    expect(first.registered).toHaveLength(4);
+
+    // 配置热重建：同 agentId，新 Agent + 新 runner 实例（旧实例随 reloadAgent 退役）
+    const rebuilt = fakeAgent('ocshop', { callable: true, canDelegate: true, maxDepth: 1 });
+    runtime.attach(rebuilt as never);
+
+    expect(runtime.attached).toEqual(['ocshop']);
+    expect(rebuilt.registered.sort()).toEqual([
+      'delegate_cancel',
+      'delegate_dispatch',
+      'delegate_get',
+      'delegate_list',
+    ]);
+    expect(typeof rebuilt.steering).toBe('function');
+    expect(typeof rebuilt.deliveryAck).toBe('function');
+
+    // 同实例再次 attach 仍幂等（不重复挂工具）
+    runtime.attach(rebuilt as never);
+    expect(rebuilt.registered).toHaveLength(4);
+  });
+
+  it('treats a new wrapper around the same Agent instance as already attached (identity is the Agent, not the wrapper)', () => {
+    const runtime = createDelegationRuntime({});
+    const first = fakeAgent('boss', { callable: true, canDelegate: true, maxDepth: 1 });
+    runtime.attach(first as never);
+
+    // 同 agentId、同 agent 对象，仅包装对象不同（各调用点每次都新建包装字面量）
+    const wrapper = {
+      ...first,
+      registered: [] as string[],
+      registerTools(tools: Array<{ definition: { name: string } }>) {
+        for (const t of tools) wrapper.registered.push(t.definition.name);
+      },
+    };
+    runtime.attach(wrapper as never);
+    expect(wrapper.registered).toEqual([]);
+    expect(runtime.attached).toEqual(['boss']);
+  });
+
+  it('rebuilt instance with canDelegate=false gets no delegate tools and registry reflects the new policy', () => {
+    const runtime = createDelegationRuntime({});
+    const first = fakeAgent('ocshop', { callable: true, canDelegate: true, maxDepth: 1 });
+    runtime.attach(first as never);
+
+    const rebuilt = fakeAgent('ocshop', { callable: true, canDelegate: false, maxDepth: 1 });
+    runtime.attach(rebuilt as never);
+
+    expect(rebuilt.registered).toEqual([]);
+    expect(rebuilt.steering).toBeUndefined();
+    expect(runtime.registry.get('ocshop')?.delegation?.canDelegate).toBe(false);
+  });
 });
 
 // ── 状态提示渲染（§7.3） ──
