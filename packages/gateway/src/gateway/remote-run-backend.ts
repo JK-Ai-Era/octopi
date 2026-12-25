@@ -66,6 +66,10 @@ export function writeRunServeBoot(bootPath: string, payload: string): void {
  *
  * 拿到 2xx 之后流上的静默是正常业务态（工具执行中），不设上限——见
  * {@link RemoteRunBackend.startRun}。
+ *
+ * 对端（run-serve-child 的 `/runs`）在 `writeHead` 后立即 `flushHeaders()`，所以本预算
+ * 只衡量「接上并回响应头」，不涵盖 run 的首个事件之前那段（长会话上下文装配）——
+ * 否则装配 >30s 会被误判成传输失败。
  */
 const RUN_STREAM_HEADERS_TIMEOUT_MS = 30_000;
 

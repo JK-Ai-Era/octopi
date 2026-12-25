@@ -772,6 +772,12 @@ async function main(): Promise<void> {
             return;
           }
           res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+          // 必须立即刷头：Node 在首次 res.write 前不会把响应头发上 socket，而首个流内
+          // 事件（engine.start）要等上下文装配完成——长会话装配可超过网关的 headersTimeout
+          // （RUN_STREAM_HEADERS_TIMEOUT_MS 30s，remote-run-backend.ts），网关会把「装配
+          // 还在跑」误判成传输失败（run_remote: startRun transport failed (fetch failed)）
+          // 并断连→clientGone.abort 中止 run。刷头后该预算只衡量「接上并回响应头」。
+          res.flushHeaders();
           // NDJSON 写线程尊重背压（m7）：write false → 等 drain/close；断连后跳过写
           const writeEntry = async (entry: RunStreamEntry): Promise<void> => {
             if (res.destroyed || res.writableEnded) return;

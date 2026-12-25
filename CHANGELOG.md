@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.161.7 (2026-12-26)
+
+### fix(gateway): run-serve-child flushes `/runs` response headers — slow context assembly no longer misreported as `startRun transport failed`
+
+- **Symptom**: long sessions failed with `[Gateway Error] run_remote: startRun transport failed (fetch failed)` — e.g. session `default-web-1798190865827` at 2026-12-26 03:02 CST: the user message was recorded (`<turn_start id="t14">`) and ~33.5s later the run ended `reason=aborted` with no `engine.start` / LLM event ever emitted (no reply). Gateway log had three occurrences in the same process, each ~34–38s followed by an aborted run.
+- **Root cause**: the gateway arms `RUN_STREAM_HEADERS_TIMEOUT_MS` (30s, `remote-run-backend.ts` `createStreamDispatcher` `headersTimeout`) for `POST /runs`, but `run-serve-child` only called `res.writeHead(200, …)` and never `res.flushHeaders()` — Node does not put the response headers on the socket until the first `res.write`. The first *streamed* event is `engine.start`, which only arrives after context assembly (`context.layers.assembled` is an observed-only event over IPC notify, not the HTTP stream). For that session assembly took ~26s + ~7s setup = ~33s > 30s, so undici threw `HeadersTimeoutError` (wrapped as `TypeError: fetch failed`), the gateway dropped the stream, the child saw the socket close and aborted the run (`clientGone.abort`).
+- **Fix**: `res.flushHeaders()` right after `writeHead(200)` in the `/runs` handler, so the transport budget measures only connect + response headers, not pre-first-event build time. Doc note updated on the gateway-side constant.
+- **Verification**: new `tests/run-stream-headers-flush.test.ts` — control group (no flush → 500ms header budget trips on a 2s delayed first event), fixed group (flush → 200 headers arrive immediately and the delayed event still streams), plus a source guard on the `/runs` handler ordering. Related suites (`run-stream-idle-silence`, `provider-http-timeout`, protocol e2e `run-remote-backend` with rebuilt gateway dist) 12 + 12 tests green; eslint clean.
+
 ## v0.161.6 (2026-12-26)
 
 ### fix(cli): wizard prompt defaults — start-services defaults y, terminal chat defaults n
