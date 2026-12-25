@@ -1,5 +1,5 @@
 /**
- * SettingsWorkspace — 设置页二层 IA 壳（arch/settings-face.md §2：七大组 → 27 子页）。
+ * SettingsWorkspace — 设置页二层 IA 壳（arch/settings-face.md §2：七大组 → 31 子页）。
  *
  * 左导航两层（图标 + 子页项）+ 顶部搜索过滤框；大组名只做组标题（不可点），
  * 小分组子页为可点项；右侧单子页卡片流。子页清单 SUBGROUPS 是渲染与对账测试
@@ -23,6 +23,10 @@ import { BrowserSettingsPanel } from './BrowserSettingsPanel';
 import { SkillReviewPanel } from './SkillReviewPanel';
 import { PluginsPanel } from './PluginsPanel';
 import { IntegrationsWorkspace } from './IntegrationsWorkspace';
+import { TenantMembersPanel } from './TenantMembersPanel';
+import { RegistryAgentsPanel } from './RegistryAgentsPanel';
+import { ChannelBindingsPanel } from './ChannelBindingsPanel';
+import { RegistryMountsPanel } from './RegistryMountsPanel';
 import { SchemaSectionCard } from './SectionCards';
 import { UnknownKeysCard } from './UnknownKeysCard';
 import { NavIcon, type SettingsIconName } from './SettingsNavIcons';
@@ -44,7 +48,7 @@ export type SettingsNavTarget = 'playground' | 'jobs' | 'knowledge' | 'archives'
 /**
  * 面板注册（穷尽性由 Record 保证；对账测试断言「面板恰好出现一次」）：
  * 定制面板（模型/Agents/浏览器/插件/技能/外观）+ 非注册表面板（集成/服务/关于/
- * 未知键/备份/归档入口）。
+ * 未知键/备份/归档入口）+ 租户管理面（成员/registry agents/渠道绑定/知识挂载，M2）。
  */
 export const PANEL_IDS = [
   'modelSettings',
@@ -59,6 +63,10 @@ export const PANEL_IDS = [
   'unknownKeys',
   'configBackup',
   'archivesEntry',
+  'tenantMembers',
+  'registryAgents',
+  'channelBindings',
+  'registryMounts',
 ] as const;
 export type SettingsPanelId = (typeof PANEL_IDS)[number];
 
@@ -87,7 +95,7 @@ export interface SettingsWorkspaceProps {
 }
 
 /**
- * 27 子页清单（顺序 = 左导航顺序；页内 items 顺序 = 展示顺序）。
+ * 31 子页清单（顺序 = 左导航顺序；页内 items 顺序 = 展示顺序）。
  * 拆分与排序按功能逻辑：每组内「核心对象 → 参数调优 → 边界治理」，
  * danger 段垫在所属功能尾部。
  */
@@ -97,6 +105,8 @@ export const SUBGROUPS: readonly SettingsSubgroup[] = [
   { id: 'models.call', group: 'models', label: 'settingsFace.subModelCall', desc: 'settingsFace.subModelCallDesc', icon: 'call', items: [{ kind: 'section', name: 'modelCall' }, { kind: 'section', name: 'defaults' }] },
   // ── 组2 Agents 与协作 ──
   { id: 'agents.agents', group: 'agents', label: 'settingsFace.subAgentsManage', desc: 'settingsFace.subAgentsManageDesc', icon: 'agents', items: [{ kind: 'panel', id: 'agentSettings' }] },
+  { id: 'agents.registry', group: 'agents', label: 'settingsFace.subRegistryAgents', desc: 'settingsFace.subRegistryAgentsDesc', icon: 'registry', items: [{ kind: 'panel', id: 'registryAgents' }] },
+  { id: 'agents.bindings', group: 'agents', label: 'settingsFace.subBindings', desc: 'settingsFace.subBindingsDesc', icon: 'route', items: [{ kind: 'panel', id: 'channelBindings' }] },
   { id: 'agents.session', group: 'agents', label: 'settingsFace.subSession', desc: 'settingsFace.subSessionDesc', icon: 'session', items: [{ kind: 'section', name: 'session' }, { kind: 'section', name: 'sessionAcl' }] },
   { id: 'agents.delegation', group: 'agents', label: 'settingsFace.subDelegation', desc: 'settingsFace.subDelegationDesc', icon: 'delegation', items: [{ kind: 'section', name: 'delegation' }] },
   // ── 组3 能力与工具 ──
@@ -109,6 +119,7 @@ export const SUBGROUPS: readonly SettingsSubgroup[] = [
   { id: 'capabilities.integrations', group: 'capabilities', label: 'settingsFace.subIntegrations', desc: 'settingsFace.subIntegrationsDesc', icon: 'integrations', items: [{ kind: 'panel', id: 'integrations' }] },
   // ── 组4 知识与记忆 ──
   { id: 'knowledge.knowledge', group: 'knowledge', label: 'settingsFace.subKnowledge', desc: 'settingsFace.subKnowledgeDesc', icon: 'knowledge', items: [{ kind: 'section', name: 'knowledge' }] },
+  { id: 'knowledge.mounts', group: 'knowledge', label: 'settingsFace.subMounts', desc: 'settingsFace.subMountsDesc', icon: 'mounts', items: [{ kind: 'panel', id: 'registryMounts' }] },
   { id: 'knowledge.distillation', group: 'knowledge', label: 'settingsFace.subDistillation', desc: 'settingsFace.subDistillationDesc', icon: 'distillation', items: [{ kind: 'section', name: 'memory' }, { kind: 'section', name: 'cognition' }, { kind: 'section', name: 'wisdom' }] },
   // ── 组5 上下文与质量 ──
   { id: 'context.assembly', group: 'context', label: 'settingsFace.subContextAssembly', desc: 'settingsFace.subContextAssemblyDesc', icon: 'assembly', items: [{ kind: 'section', name: 'contextEngine' }, { kind: 'section', name: 'context' }] },
@@ -121,7 +132,8 @@ export const SUBGROUPS: readonly SettingsSubgroup[] = [
   { id: 'runtime.fleet', group: 'runtime', label: 'settingsFace.subFleet', desc: 'settingsFace.subFleetDesc', icon: 'fleet', items: [{ kind: 'section', name: 'fleet' }] },
   // ── 组7 系统与治理 ──
   { id: 'system.observability', group: 'system', label: 'settingsFace.subObservability', desc: 'settingsFace.subObservabilityDesc', icon: 'observability', items: [{ kind: 'section', name: 'observer' }, { kind: 'section', name: 'observability' }] },
-  { id: 'system.access', group: 'system', label: 'settingsFace.subAccess', desc: 'settingsFace.subAccessDesc', icon: 'access', items: [{ kind: 'section', name: 'security' }, { kind: 'section', name: 'credentials' }, { kind: 'section', name: 'tenancy' }] },
+  { id: 'system.access', group: 'system', label: 'settingsFace.subAccess', desc: 'settingsFace.subAccessDesc', icon: 'access', items: [{ kind: 'section', name: 'security' }, { kind: 'section', name: 'credentials' }] },
+  { id: 'system.tenancy', group: 'system', label: 'settingsFace.subTenancy', desc: 'settingsFace.subTenancyDesc', icon: 'members', items: [{ kind: 'panel', id: 'tenantMembers' }, { kind: 'section', name: 'tenancy' }] },
   { id: 'system.toolsafety', group: 'system', label: 'settingsFace.subToolSafety', desc: 'settingsFace.subToolSafetyDesc', icon: 'toolsafety', items: [{ kind: 'section', name: 'toolIsolation' }, { kind: 'section', name: 'effectPolicy' }] },
   { id: 'system.appearance', group: 'system', label: 'settingsFace.subAppearance', desc: 'settingsFace.subAppearanceDesc', icon: 'appearance', items: [{ kind: 'panel', id: 'appearance' }] },
   { id: 'system.services', group: 'system', label: 'settingsFace.subServices', desc: 'settingsFace.subServicesDesc', icon: 'services', items: [{ kind: 'panel', id: 'service' }, { kind: 'section', name: 'web' }, { kind: 'section', name: 'gateway' }, { kind: 'section', name: 'channels' }, { kind: 'panel', id: 'about' }] },
@@ -235,6 +247,10 @@ function renderPanel(id: SettingsPanelId, onNavigate: SettingsWorkspaceProps['on
     unknownKeys: () => <UnknownKeysCard />,
     configBackup: () => <ConfigBackupPanel />,
     archivesEntry: () => <ArchivesEntryCard onOpen={() => onNavigate?.('archives')} />,
+    tenantMembers: () => <TenantMembersPanel />,
+    registryAgents: () => <RegistryAgentsPanel />,
+    channelBindings: () => <ChannelBindingsPanel />,
+    registryMounts: () => <RegistryMountsPanel />,
   };
   return renderers[id]();
 }

@@ -47,11 +47,11 @@ describe('setUserPassword / authenticate', () => {
   it('(tenant, name) 二元组定位：跨租户同名消歧', async () => {
     const t1 = registry.ensureTenant('org-a');
     const t2 = registry.ensureTenant('org-b');
-    const u1 = await registry.createUserInTenant({ tenantId: t1.tenantId, name: 'admin', password: 'pw-a' });
-    await registry.createUserInTenant({ tenantId: t2.tenantId, name: 'adminX', password: 'pw-b' });
+    const u1 = await registry.createUserInTenant({ tenantId: t1.tenantId, name: 'admin', password: 'pw-alpha' });
+    await registry.createUserInTenant({ tenantId: t2.tenantId, name: 'adminX', password: 'pw-bravo' });
     // 二元组只认 org-a 的 admin
-    expect((await registry.authenticate({ tenant: 'org-a', name: 'admin', password: 'pw-a' }))?.userId).toBe(u1.userId);
-    expect(await registry.authenticate({ tenant: 'org-b', name: 'admin', password: 'pw-a' })).toBeNull();
+    expect((await registry.authenticate({ tenant: 'org-a', name: 'admin', password: 'pw-alpha' }))?.userId).toBe(u1.userId);
+    expect(await registry.authenticate({ tenant: 'org-b', name: 'admin', password: 'pw-alpha' })).toBeNull();
   });
 
   it('setUserPassword：空密码拒绝、未知用户 fail-loud', async () => {
@@ -62,10 +62,14 @@ describe('setUserPassword / authenticate', () => {
 });
 
 describe('createUserInTenant / ensureTenant', () => {
-  it('成员创建带密码即刻可登录；缺租户 fail-loud', async () => {
+  it('成员创建带密码即刻可登录；短密码走策略拒；缺租户 fail-loud', async () => {
     const t = registry.ensureTenant('org');
-    const u = await registry.createUserInTenant({ tenantId: t.tenantId, name: 'carol', password: 'pw' });
-    expect((await registry.authenticate({ name: 'carol', password: 'pw' }))?.userId).toBe(u.userId);
+    const u = await registry.createUserInTenant({ tenantId: t.tenantId, name: 'carol', password: 'pw-carol-secure' });
+    expect((await registry.authenticate({ name: 'carol', password: 'pw-carol-secure' }))?.userId).toBe(u.userId);
+    // 密码策略与 onboarding 同源（MIN_ADMIN_PASSWORD_LENGTH=8）：加人路径不放行弱密码
+    await expect(
+      registry.createUserInTenant({ tenantId: t.tenantId, name: 'dave', password: 'pw' }),
+    ).rejects.toThrow(/registry_invalid_password/);
     await expect(
       registry.createUserInTenant({ tenantId: 'ghost-tenant' as never, name: 'x' }),
     ).rejects.toThrow(/registry_tenant_not_found/);

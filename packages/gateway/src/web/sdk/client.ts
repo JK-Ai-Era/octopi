@@ -3952,4 +3952,286 @@ export class OctopiClient {
     }
     return body.data.token;
   }
+
+  // ── Registry 管理面（arch/tenant-management-plane.md M2 消费面）──
+  // wire DTO 为 JSON 形状（brand 在传输层退化为 string）；鉴权走 buildHeaders 双头。
+
+  /** 当前登录身份（「我」标记与权限提示用） */
+  async registryMe(): Promise<RegistryUserDto> {
+    const res = await this.getJson<{ ok: boolean; data: { user: RegistryUserDto } }>('/registry/me');
+    return res.data.user;
+  }
+
+  /** 本租户详情 + 成员列表（租户面） */
+  async registryTenantSelf(): Promise<{ tenant: RegistryTenantDto; members: RegistryUserDto[] }> {
+    const res = await this.getJson<{ ok: boolean; data: { tenant: RegistryTenantDto; members: RegistryUserDto[] } }>(
+      '/registry/tenants/self',
+    );
+    return res.data;
+  }
+
+  /** 租户全量列表（平台 admin 专属；非平台身份服务端 403） */
+  async registryListTenants(): Promise<RegistryTenantDto[]> {
+    const res = await this.getJson<{ ok: boolean; data: RegistryTenantDto[] }>('/registry/tenants');
+    return res.data;
+  }
+
+  /** 加人（租户 admin / 平台 admin） */
+  async registryAddMember(payload: {
+    name: string;
+    password?: string;
+    role?: RegistryUserRoleDto;
+  }): Promise<RegistryUserDto> {
+    const res = await this.postJson<{ ok: boolean; data: RegistryUserDto }>('/registry/tenants/self/users', payload);
+    return res.data;
+  }
+
+  /** 角色任命/降级（service 护栏：最后 admin 不可降、平台 admin 归平台管） */
+  async registrySetUserRole(userId: string, role: RegistryUserRoleDto): Promise<RegistryUserDto> {
+    const res = await this.patchJson<{ ok: boolean; data: RegistryUserDto }>(
+      `/registry/tenants/self/users/${encodeURIComponent(userId)}`,
+      { role },
+    );
+    return res.data;
+  }
+
+  /** 移除成员（级联撤 token；名下有 agent 时 409） */
+  async registryRemoveMember(userId: string): Promise<{ removed: boolean }> {
+    const res = await this.deleteJson<{ ok: boolean; data: { removed: boolean } }>(
+      `/registry/tenants/self/users/${encodeURIComponent(userId)}`,
+    );
+    return res.data;
+  }
+
+  /** admin 重置成员密码（重置即撤销旧会话 token） */
+  async registryResetMemberPassword(userId: string, password: string): Promise<{ updated: boolean }> {
+    const res = await this.postJson<{ ok: boolean; data: { updated: boolean } }>(
+      `/registry/tenants/self/users/${encodeURIComponent(userId)}/password`,
+      { password },
+    );
+    return res.data;
+  }
+
+  /** 可见 registry agents（租户内按可见性收窄） */
+  async registryListAgents(): Promise<RegistryAgentDto[]> {
+    const res = await this.getJson<{ ok: boolean; data: RegistryAgentDto[] }>('/registry/agents');
+    return res.data;
+  }
+
+  /** 建 registry agent（definition 白名单由服务端裁决） */
+  async registryCreateAgent(payload: {
+    name: string;
+    definition?: string;
+    visibility?: RegistryAgentVisibilityDto;
+    homeRef?: string;
+  }): Promise<RegistryAgentDto & RegistryAttachDto> {
+    const res = await this.postJson<{ ok: boolean; data: RegistryAgentDto & RegistryAttachDto }>(
+      '/registry/agents',
+      payload,
+    );
+    return res.data;
+  }
+
+  /** 改 registry agent（内容字段 owner 可改；ownerUserId 转移 = 管理闸） */
+  async registryUpdateAgent(
+    agentId: string,
+    patch: {
+      name?: string;
+      definition?: string;
+      visibility?: RegistryAgentVisibilityDto;
+      homeRef?: string | null;
+      ownerUserId?: string;
+    },
+  ): Promise<RegistryAgentDto & Partial<RegistryAttachDto>> {
+    const res = await this.patchJson<{ ok: boolean; data: RegistryAgentDto & Partial<RegistryAttachDto> }>(
+      `/registry/agents/${encodeURIComponent(agentId)}`,
+      patch,
+    );
+    return res.data;
+  }
+
+  /** 删 registry agent（级联 bindings/mounts；家当缺省保留，purge=true 显式回收） */
+  async registryDeleteAgent(agentId: string, opts?: { purge?: boolean }): Promise<{ deleted: boolean; purged?: boolean; purgeError?: string }> {
+    const qs = opts?.purge ? '?purge=true' : '';
+    const res = await this.deleteJson<{ ok: boolean; data: { deleted: boolean; purged?: boolean; purgeError?: string } }>(
+      `/registry/agents/${encodeURIComponent(agentId)}${qs}`,
+    );
+    return res.data;
+  }
+
+  /** 渠道绑定列表（租户域） */
+  async registryListBindings(): Promise<RegistryBindingDto[]> {
+    const res = await this.getJson<{ ok: boolean; data: RegistryBindingDto[] }>('/registry/bindings');
+    return res.data;
+  }
+
+  /** 建渠道绑定（写闸 = 目标 agent owner / 租户 admin / 平台 admin） */
+  async registryCreateBinding(payload: {
+    platform: string;
+    identity: string;
+    agentId: string;
+    sessionPolicy?: RegistrySessionPolicyDto;
+  }): Promise<RegistryBindingDto> {
+    const res = await this.postJson<{ ok: boolean; data: RegistryBindingDto }>('/registry/bindings', payload);
+    return res.data;
+  }
+
+  /** 改渠道绑定（换目标 agent / sessionPolicy；双向闸） */
+  async registryUpdateBinding(
+    bindingId: string,
+    patch: { agentId?: string; sessionPolicy?: RegistrySessionPolicyDto },
+  ): Promise<RegistryBindingDto> {
+    const res = await this.patchJson<{ ok: boolean; data: RegistryBindingDto }>(
+      `/registry/bindings/${encodeURIComponent(bindingId)}`,
+      patch,
+    );
+    return res.data;
+  }
+
+  /** 删渠道绑定 */
+  async registryDeleteBinding(bindingId: string): Promise<{ deleted: boolean }> {
+    const res = await this.deleteJson<{ ok: boolean; data: { deleted: boolean } }>(
+      `/registry/bindings/${encodeURIComponent(bindingId)}`,
+    );
+    return res.data;
+  }
+
+  /** 挂载列表（可按消费者/源过滤） */
+  async registryListMounts(filter?: {
+    consumerType?: RegistryMountConsumerTypeDto;
+    consumerId?: string;
+    sourceId?: string;
+  }): Promise<RegistryMountDto[]> {
+    const qs = new URLSearchParams();
+    if (filter?.consumerType) qs.set('consumerType', filter.consumerType);
+    if (filter?.consumerId) qs.set('consumerId', filter.consumerId);
+    if (filter?.sourceId) qs.set('sourceId', filter.sourceId);
+    const suffix = qs.size > 0 ? `?${qs.toString()}` : '';
+    const res = await this.getJson<{ ok: boolean; data: RegistryMountDto[] }>(`/registry/mounts${suffix}`);
+    return res.data;
+  }
+
+  /** 建挂载（session 挂载需 agentId 物化锚；project 挂载服务端 501 未实装） */
+  async registryCreateMount(payload: {
+    consumerType: RegistryMountConsumerTypeDto;
+    consumerId: string;
+    sourceId: string;
+    sourceType?: RegistryMountSourceTypeDto;
+    agentId?: string;
+  }): Promise<RegistryMountDto> {
+    const res = await this.postJson<{ ok: boolean; data: RegistryMountDto }>('/registry/mounts', payload);
+    return res.data;
+  }
+
+  /** 删挂载（先撤知识面执法行再删定义记录） */
+  async registryDeleteMount(mountId: string): Promise<{ deleted: boolean }> {
+    const res = await this.deleteJson<{ ok: boolean; data: { deleted: boolean } }>(
+      `/registry/mounts/${encodeURIComponent(mountId)}`,
+    );
+    return res.data;
+  }
+
+  /** 知识源列表（platform 公共 + 本租户） */
+  async registryListKnowledgeSources(): Promise<RegistryKnowledgeSourceDto[]> {
+    const res = await this.getJson<{ ok: boolean; data: RegistryKnowledgeSourceDto[] }>(
+      '/registry/knowledge-sources',
+    );
+    return res.data;
+  }
+
+  /** 建知识源（location 围栏由服务端裁决；platform scope 仅平台 admin） */
+  async registryCreateKnowledgeSource(payload: {
+    name: string;
+    location: string;
+    kind?: string;
+    scope?: RegistrySourceScopeDto;
+    description?: string;
+  }): Promise<RegistryKnowledgeSourceDto> {
+    const res = await this.postJson<{ ok: boolean; data: RegistryKnowledgeSourceDto }>(
+      '/registry/knowledge-sources',
+      payload,
+    );
+    return res.data;
+  }
+
+  /** 删知识源（先撤执法行再删定义记录） */
+  async registryDeleteKnowledgeSource(sourceId: string): Promise<{ deleted: boolean }> {
+    const res = await this.deleteJson<{ ok: boolean; data: { deleted: boolean } }>(
+      `/registry/knowledge-sources/${encodeURIComponent(sourceId)}`,
+    );
+    return res.data;
+  }
+}
+
+// ── Registry wire DTO（JSON 形状；brand 传输层退化为 string）──
+
+export type RegistryUserRoleDto = 'admin' | 'member';
+export type RegistryAgentVisibilityDto = 'private' | 'tenant';
+export type RegistrySessionPolicyDto = 'per-user' | 'per-chat' | 'per-message';
+export type RegistryMountConsumerTypeDto = 'agent' | 'project' | 'session';
+export type RegistryMountSourceTypeDto = 'knowledge' | 'project';
+export type RegistrySourceScopeDto = 'platform' | 'tenant';
+
+export interface RegistryTenantDto {
+  tenantId: string;
+  name: string;
+  createdAt: number;
+}
+
+export interface RegistryUserDto {
+  userId: string;
+  tenantId: string;
+  name: string;
+  isPlatformAdmin: boolean;
+  role: RegistryUserRoleDto;
+  createdAt: number;
+}
+
+export interface RegistryAgentDto {
+  agentId: string;
+  tenantId: string;
+  ownerUserId: string;
+  visibility: RegistryAgentVisibilityDto;
+  name: string;
+  definition: string;
+  homeRef: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** agent 创建/定义变更后的运行时挂载回执（显式降级，不装成功） */
+export interface RegistryAttachDto {
+  runtimeAttached: boolean;
+  runtimeAttachError?: string;
+}
+
+export interface RegistryBindingDto {
+  bindingId: string;
+  tenantId: string;
+  platform: string;
+  identity: string;
+  agentId: string;
+  sessionPolicy: RegistrySessionPolicyDto;
+  createdAt: number;
+}
+
+export interface RegistryMountDto {
+  mountId: string;
+  tenantId: string;
+  consumerType: RegistryMountConsumerTypeDto;
+  consumerId: string;
+  sourceType: RegistryMountSourceTypeDto;
+  sourceId: string;
+  /** session 挂载的反物化锚（消费会话所属 agent）；agent/project 挂载为 null */
+  agentRef: string | null;
+  createdAt: number;
+}
+
+export interface RegistryKnowledgeSourceDto {
+  sourceId: string;
+  scope: RegistrySourceScopeDto;
+  /** platform 库为 null */
+  tenantId: string | null;
+  name: string;
+  createdAt: number;
 }

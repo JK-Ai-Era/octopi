@@ -6,6 +6,58 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.161.1 (2026-12-25)
+
+### feat(webui): tenant management plane M2 — admin UI (members / registry agents / bindings / mounts)
+
+WebUI face for the registry admin API (M1, v0.161.0), per `arch/tenant-management-plane.md` M2.
+Rides the settings-face two-level IA (7 groups → 31 subpages).
+
+- **Registry admin SDK** (`OctopiClient`): 21 thin methods over `/registry/*` plus
+  wire DTOs (`Registry*Dto`) — tenant self/list, member add/role/remove/password
+  reset, agent CRUD + owner transfer + `?purge=true`, binding CRUD, mount CRUD,
+  knowledge-source CRUD. Paths/bodies/response shapes verified against
+  `handleRegistry` route-by-route (path segments are decoded once at dispatch —
+  the single decode point already covers the SDK's `encodeURIComponent`).
+- **Four admin panels** (new subpages `system.tenancy` / `agents.registry` /
+  `agents.bindings` / `knowledge.mounts`; the `tenancy` config section moved to
+  the new tenancy subpage): member management with two-tier roles; registry
+  agents (definition whitelist editing, visibility, owner transfer, delete) kept
+  strictly separate from config agents; channel bindings (identity → agent route
+  + sessionPolicy); knowledge mounts + sources (registry definition plane,
+  separate from the KnowledgeAdminPanel enforcement plane).
+- **Identity gate**: without a tenant identity (`X-Registry-Token`) the panels
+  render a guidance empty state and issue **zero** requests — the gate is a
+  wrapper component, so the inner panels' hooks never mount (no fetch at all,
+  not even one that errors). `auth-guard` now treats an empty credential being
+  rejected as authorization-missing, not a stale credential (closes a
+  personal-mode reload loop on the new subpages).
+- **Explicit degradation kept in view**: create/update/delete receipts
+  (`runtimeAttachError` / `purgeError`) are sticky action notices surviving list
+  refreshes; auxiliary load failures (members/agents for dropdowns) surface
+  instead of silently degrading to empty.
+- **Purge semantics**: the delete confirmation branches on the purge checkbox —
+  irreversible home reclamation is explicitly stated, never the "home is kept"
+  text; structural no-ops (platform-admin demote, platform-source delete without
+  platform admin) are display-disabled with tooltips (server gates remain the
+  real authorization).
+- **Password policy surfaced**: add/reset forms show the minimum-length hint and
+  pre-check; the router's duplicate length check is removed in favor of the
+  service-side `checkAdminPassword` single source (`registry_invalid_password`).
+- **i18n**: new `tenant-admin` message shard (zh/en parity enforced), subpage
+  labels in `settings.ts`, 4 new nav icons; settings-groups reconciliation tests
+  green (id prefix, panel uniqueness, icon registration, bilingual copy).
+- Also lands `tests/registry-password.test.ts` from the M1 password-policy round
+  (short-password fixtures aligned + `createUserInTenant` policy-rejection
+  assertion) — was left uncommitted by M1.
+- Reviewed independently twice (3 MAJOR / 7 MINOR / 6 NIT first pass; 1 MAJOR /
+  4 MINOR / 2 NIT on the fix delta — the identity gate was initially a runtime
+  check after hooks and still fetched; now a wrapper component). All findings
+  addressed except noted: `registryListTenants` ships as complete contract
+  without a UI consumer yet (platform-admin tenant list is M3 territory); the
+  first pass's path-decoding suggestion was reverted on re-review (the router
+  already decodes once at dispatch — double decoding was harmful).
+
 ## v0.161.0 (2026-12-25)
 
 ### feat(registry): tenant management plane M1 — admin face, role gates, WS enumeration close

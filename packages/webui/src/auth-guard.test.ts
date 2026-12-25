@@ -113,6 +113,20 @@ describe('auth-guard 凭据失效处置', () => {
     expect(getCredentialGate()).toBe('login');
   });
 
+  it('空凭据被拒（personal 无 token 打 /registry/* 401）→ 不动作，绝不 reload（评审 M2 循环锚）', () => {
+    // 「陈旧」= 非空凭据已不被接受；空对空不构成陈旧凭据，是授权缺失——
+    // 若误处置会 setRegistryToken('') + reload：personal 模式点开管理面即整页循环刷新
+    const { reload } = stubReload();
+    setConsoleKey('k');
+    setRegistryToken('');
+    handleAuthFailure(
+      failure({ reason: 'registryToken', failedApiKey: 'k', failedRegistryToken: '' }),
+    );
+    expect(reload).not.toHaveBeenCalled();
+    expect(getCredentialGate()).toBe('none');
+    expect(getRegistryToken()).toBe('');
+  });
+
   it('apiKey 被拒的客户端未携带 registryToken（如 WS 连接）→ 仍处置不失漏', () => {
     setDeploymentMode('organization');
     setConsoleKey('stale-key');

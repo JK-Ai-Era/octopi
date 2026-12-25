@@ -128,9 +128,12 @@ export function handleAuthFailure(info: AuthFailureInfo): void {
   // 只认「当前在用凭据被拒」：揣着旧凭据的残留实例/试验中的新钥失败不动作。
   // 比对只看被拒的那一种凭据——失败客户端未必携带另一层凭据（如 WS 连接只带 apiKey），
   // 把没携带的也算进不匹配会把真实失效漏成「不动作」。
+  // 空凭据被拒不是「凭据失效」而是「授权缺失」，同样不动作（评审 M2）：personal 模式
+  // 无 token 的 /registry/* 401 若被当成陈旧 registryToken，会走 reload 循环——
+  // 「陈旧」的定义是非空凭据已不被接受，空对空永远不构成陈旧。
   if (reason === 'apiKey') {
-    if (failedKey !== getConsoleKey()) return;
-  } else if (failedToken !== getRegistryToken()) {
+    if (!failedKey || failedKey !== getConsoleKey()) return;
+  } else if (!failedToken || failedToken !== getRegistryToken()) {
     return;
   }
 

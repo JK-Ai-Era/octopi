@@ -13,7 +13,6 @@ import { assertSafeConfigName } from '@octopi-agent/engine/config-admin/name-gua
 import { getConfigSection } from '@octopi-agent/engine/config-admin/section-registry.js';
 import { makeDiagnosticId } from '@octopi-agent/engine/config-admin/error-copy.js';
 import { listProviderAccessModes, listProviderPresets } from '@octopi-agent/engine/config-admin/model-presets.js';
-import { MIN_ADMIN_PASSWORD_LENGTH } from '@octopi-agent/engine/config-admin/password-policy.js';
 import { KNOWLEDGE_SOURCE_KINDS } from '@octopi-agent/engine/harness/knowledge/location.js';
 import type { AgentId, BindingId, SessionPolicy, User, UserId } from '@octopi-agent/engine/harness/governance/registry/types.js';
 import { DEFAULT_TENANT_ID, PLATFORM_TENANT_ID } from '@octopi-agent/core/types.js';
@@ -4071,14 +4070,9 @@ export class WebApiRouter {
       if (typeof body?.password !== 'string' || !body.password) {
         return this.json(res, 400, { ok: false, error: 'password is a required string' });
       }
-      if (body.password.length < MIN_ADMIN_PASSWORD_LENGTH) {
-        return this.json(res, 400, {
-          ok: false,
-          error: `password must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters`,
-        });
-      }
       try {
-        // resetUserPassword 带闸（平台 admin 目标仅平台 admin 可重置）+ 重置即撤销旧会话
+        // 密码策略单源 = service 内 checkAdminPassword（registry_invalid_password: too short → 400）；
+        // 路由不再做第二份长度检查（评审 m6：两套文案漂移）——resetUserPassword 撤销旧会话 + 带闸
         await registry.resetUserPassword({
           userId: targetUserId,
           password: body.password,
