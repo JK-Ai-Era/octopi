@@ -80,6 +80,7 @@ export class RegistryDatabase {
         tenant_id         TEXT NOT NULL,
         name              TEXT NOT NULL UNIQUE,
         is_platform_admin INTEGER NOT NULL DEFAULT 0,
+        role              TEXT NOT NULL DEFAULT 'member',
         created_at        INTEGER NOT NULL
       );
 
@@ -148,6 +149,13 @@ export class RegistryDatabase {
     }
     if (!userCols.some((c) => c.name === 'password_salt')) {
       this.db.exec('ALTER TABLE users ADD COLUMN password_salt TEXT');
+    }
+    // fork 1b（2026-12-25）：租户内两级角色。存量行回填 'admin'——此前无角色区分、
+    // 成员本就持有完整租户内管理权（MIN-5 口径），回填 member 会静默削权；新成员
+    // 由 createUserInTenant 显式落 'member'（列缺省同值，fail-safe）。
+    if (!userCols.some((c) => c.name === 'role')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member'");
+      this.db.exec("UPDATE users SET role = 'admin'");
     }
     const tokenCols = this.db.prepare('PRAGMA table_info(auth_tokens)').all() as Array<{ name: string }>;
     if (!tokenCols.some((c) => c.name === 'expires_at')) {

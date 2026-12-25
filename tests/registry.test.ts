@@ -136,6 +136,7 @@ describe('RegistryService — 渠道绑定（路由真相源）', () => {
         platform: 'feishu',
         identity: 'ou_x',
         agentId: agent.agentId,
+        viewerUserId: alice.userId,
       }),
     ).toThrow(/cross_tenant_binding/);
   });
@@ -147,6 +148,7 @@ describe('RegistryService — 渠道绑定（路由真相源）', () => {
       platform: 'feishu',
       identity: 'ou_x',
       agentId: agent.agentId,
+      viewerUserId: alice.userId,
       sessionPolicy: 'per-chat',
     });
     expect(registry.resolveBinding({ tenantId: alice.tenantId, platform: 'feishu', identity: 'ou_x' })).toEqual(binding);
@@ -156,6 +158,7 @@ describe('RegistryService — 渠道绑定（路由真相源）', () => {
         platform: 'feishu',
         identity: 'ou_x',
         agentId: agent.agentId,
+        viewerUserId: alice.userId,
       }),
     ).toThrow();
   });
@@ -163,9 +166,9 @@ describe('RegistryService — 渠道绑定（路由真相源）', () => {
   it('同一 identity 在不同租户可各自绑定（租户锚=凭证归属）', () => {
     const agentA = registry.createAgent({ tenantId: alice.tenantId, ownerUserId: alice.userId, name: 'a' });
     const agentB = registry.createAgent({ tenantId: bob.tenantId, ownerUserId: bob.userId, name: 'b' });
-    registry.createBinding({ tenantId: alice.tenantId, platform: 'wechat', identity: 'openid-1', agentId: agentA.agentId });
+    registry.createBinding({ tenantId: alice.tenantId, platform: 'wechat', identity: 'openid-1', agentId: agentA.agentId, viewerUserId: alice.userId });
     expect(() =>
-      registry.createBinding({ tenantId: bob.tenantId, platform: 'wechat', identity: 'openid-1', agentId: agentB.agentId }),
+      registry.createBinding({ tenantId: bob.tenantId, platform: 'wechat', identity: 'openid-1', agentId: agentB.agentId, viewerUserId: bob.userId }),
     ).not.toThrow();
   });
 });

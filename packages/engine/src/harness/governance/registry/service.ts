@@ -17,6 +17,7 @@ const scryptAsync = promisify(scryptCb) as (password: string, salt: string, keyl
 const DUMMY_SALT = 'octopi-dummy-salt-for-constant-time-auth';
 import { RegistryDatabase } from './db.js';
 import type { RegistryDatabaseOptions } from './db.js';
+import { checkAdminPassword } from '../../../config-admin/password-policy.js';
 import type {
   AgentId,
   AuthToken,
@@ -35,6 +36,7 @@ import type {
   TenantId,
   User,
   UserId,
+  UserRole,
 } from './types.js';
 
 const VISIBILITIES: readonly AgentVisibility[] = ['private', 'tenant'];
@@ -79,6 +81,8 @@ export interface UpdateAgentInput {
     definition?: string;
     visibility?: AgentVisibility;
     homeRef?: string | null;
+    /** owner 转移（M1）：仅平台 admin 或租户 admin；新 owner 须同租户 */
+    ownerUserId?: UserId;
   };
 }
 
@@ -88,6 +92,8 @@ export interface CreateBindingInput {
   identity: string;
   agentId: AgentId;
   sessionPolicy?: SessionPolicy;
+  /** 操作者（fork 2b 写闸）：目标 agent 的 owner / 本租户 admin / 平台 admin */
+  viewerUserId: UserId;
 }
 
 export interface CreateMountInput {
@@ -156,11 +162,12 @@ export class RegistryService {
       raw
         .prepare('INSERT INTO tenants (tenant_id, name, created_at) VALUES (?, ?, ?)')
         .run(tenantId, name, now);
+      // 注册者=事实租户 admin（fork 1b 显式化）；首个用户另挂平台 admin（Q13）
       raw
         .prepare(
-          'INSERT INTO users (user_id, tenant_id, name, is_platform_admin, created_at) VALUES (?, ?, ?, ?, ?)',
+          'INSERT INTO users (user_id, tenant_id, name, is_platform_admin, role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         )
-        .run(userId, tenantId, name, isFirst ? 1 : 0, now);
+        .run(userId, tenantId, name, isFirst ? 1 : 0, 'admin', now);
       raw.exec('COMMIT');
     } catch (err) {
       raw.exec('ROLLBACK');
@@ -169,7 +176,7 @@ export class RegistryService {
 
     return {
       tenant: { tenantId, name, createdAt: now },
-      user: { userId, tenantId, name, isPlatformAdmin: isFirst, createdAt: now },
+      user: { userId, tenantId, name, isPlatformAdmin: isFirst, role: 'admin', createdAt: now },
     };
   }
 
@@ -179,19 +186,10 @@ export class RegistryService {
    * @param userId - 用户 id
    */
   getUser(userId: UserId): User | null {
-    const row = this.db.raw
-      .prepare('SELECT user_id, tenant_id, name, is_platform_admin, created_at FROM users WHERE user_id = ?')
-      .get(userId) as
-      | { user_id: string; tenant_id: string; name: string; is_platform_admin: number; created_at: number }
+    const row = this.db.raw.prepare('SELECT * FROM users WHERE user_id = ?').get(userId) as
+      | Record<string, unknown>
       | undefined;
-    if (!row) return null;
-    return {
-      userId: row.user_id as UserId,
-      tenantId: row.tenant_id as TenantId,
-      name: row.name,
-      isPlatformAdmin: row.is_platform_admin === 1,
-      createdAt: row.created_at,
-    };
+    return row ? rowToUser(row) : null;
   }
 
   /**
@@ -200,19 +198,10 @@ export class RegistryService {
    * @param name - 用户名（全局唯一）
    */
   getUserByName(name: string): User | null {
-    const row = this.db.raw
-      .prepare('SELECT user_id, tenant_id, name, is_platform_admin, created_at FROM users WHERE name = ?')
-      .get(name) as
-      | { user_id: string; tenant_id: string; name: string; is_platform_admin: number; created_at: number }
+    const row = this.db.raw.prepare('SELECT * FROM users WHERE name = ?').get(name) as
+      | Record<string, unknown>
       | undefined;
-    if (!row) return null;
-    return {
-      userId: row.user_id as UserId,
-      tenantId: row.tenant_id as TenantId,
-      name: row.name,
-      isPlatformAdmin: row.is_platform_admin === 1,
-      createdAt: row.created_at,
-    };
+    return row ? rowToUser(row) : null;
   }
 
   /**
@@ -368,20 +357,93 @@ export class RegistryService {
   }
 
   /**
-   * 更新 agent（写权限：owner 或平台 admin）。
+   * 查租户（M1 管理面）。
+   *
+   * @param tenantId - 租户 id
+   */
+  getTenant(tenantId: TenantId): Tenant | null {
+    const row = this.db.raw.prepare('SELECT * FROM tenants WHERE tenant_id = ?').get(tenantId) as
+      | Record<string, unknown>
+      | undefined;
+    return row
+      ? { tenantId: row.tenant_id as TenantId, name: row.name as string, createdAt: row.created_at as number }
+      : null;
+  }
+
+  /**
+   * 列全部租户（M1 管理面）。鉴权在调用方（路由面限定平台 admin）。
+   */
+  listTenants(): Tenant[] {
+    const rows = this.db.raw.prepare('SELECT * FROM tenants ORDER BY created_at').all() as Record<string, unknown>[];
+    return rows.map((row) => ({
+      tenantId: row.tenant_id as TenantId,
+      name: row.name as string,
+      createdAt: row.created_at as number,
+    }));
+  }
+
+  /**
+   * agent 管理权断言（M1）：暴露单源闸供路由在副作用（物化撤销）前预检——
+   * 防「先动副作用后拒权」。
+   *
+   * @param input - agentId + 操作者
+   * @returns agent 记录
+   * @throws registry_agent_not_found / registry_forbidden / registry_user_not_found
+   */
+  assertAgentManageAuth(input: { agentId: AgentId; viewerUserId: UserId }): AgentRecord {
+    const record = this.requireAgent(input.agentId);
+    this.requireManageAuth(record, input.viewerUserId);
+    return record;
+  }
+
+  /**
+   * 更新 agent。两类变更、两道闸（评审 m1 拆分）：
+   * - 内容字段（name/definition/visibility/homeRef）：owner 或平台 admin（既有口径）；
+   * - 归属转移（ownerUserId）：平台 admin 或租户 admin（fork 2b，R2 ownerUserId 语义），
+   *   新 owner 须同租户。混合 patch 两闸都要过；空 patch fail-loud 400。
    *
    * @param input - agentId + viewerUserId + 变更补丁
+   * @throws registry_invalid_patch 空补丁 / registry_forbidden 闸不过
    */
   updateAgent(input: UpdateAgentInput): AgentRecord {
     const record = this.requireAgent(input.agentId);
-    this.requireManageAuth(record, input.viewerUserId);
     const patch = input.patch;
+    const touchesContent =
+      patch.name !== undefined ||
+      patch.definition !== undefined ||
+      patch.visibility !== undefined ||
+      patch.homeRef !== undefined;
+    const isTransfer = patch.ownerUserId !== undefined && patch.ownerUserId !== record.ownerUserId;
+    if (!touchesContent && !isTransfer) {
+      // 空补丁、或仅含与现状相同的 ownerUserId：无事可做，明示而非静默 200 假成功
+      throw new Error('registry_invalid_patch: nothing to change');
+    }
+    if (touchesContent) {
+      this.requireManageAuth(record, input.viewerUserId);
+    }
     if (patch.definition !== undefined) requireJson(patch.definition);
     if (patch.visibility !== undefined && !VISIBILITIES.includes(patch.visibility)) {
       throw new Error(`registry_invalid_visibility: ${patch.visibility}`);
     }
+    let ownerUserId = record.ownerUserId;
+    if (isTransfer) {
+      // 归属转移 = 管理面操作（不是内容编辑）：租户 admin / 平台 admin 专属
+      const viewer = this.requireUser(input.viewerUserId);
+      const isTenantAdmin = viewer.tenantId === record.tenantId && viewer.role === 'admin';
+      if (!viewer.isPlatformAdmin && !isTenantAdmin) {
+        throw new Error(
+          'registry_forbidden: ownership transfer requires a tenant admin or a platform admin',
+        );
+      }
+      const newOwner = this.requireUser(patch.ownerUserId!);
+      if (newOwner.tenantId !== record.tenantId) {
+        throw new Error('registry_cross_tenant_owner: new owner must belong to the agent tenant');
+      }
+      ownerUserId = patch.ownerUserId!;
+    }
     const updated: AgentRecord = {
       ...record,
+      ownerUserId,
       name: patch.name !== undefined ? requireNonEmpty(patch.name, 'agent name') : record.name,
       definition: patch.definition ?? record.definition,
       visibility: patch.visibility ?? record.visibility,
@@ -390,13 +452,14 @@ export class RegistryService {
     };
     this.db.raw
       .prepare(
-        'UPDATE agents SET name = ?, definition = ?, visibility = ?, home_ref = ?, updated_at = ? WHERE agent_id = ?',
+        'UPDATE agents SET name = ?, definition = ?, visibility = ?, home_ref = ?, owner_user_id = ?, updated_at = ? WHERE agent_id = ?',
       )
       .run(
         updated.name,
         updated.definition,
         updated.visibility,
         updated.homeRef,
+        updated.ownerUserId,
         updated.updatedAt,
         updated.agentId,
       );
@@ -404,7 +467,9 @@ export class RegistryService {
   }
 
   /**
-   * 删除 agent（写权限：owner 或平台 admin）。
+   * 删除 agent（写权限：owner 或平台 admin）。级联清 bindings（MIN-12）与
+   * mounts（T3b 遗留①）——家当不回收（MIN-8 拍板 fork 3a：undo/取证优先，
+   * 显式 purge 参数才回收，见路由面）。挂载的执法行由路由层先撤（物化纪律）。
    *
    * @param input - agentId + viewerUserId
    * @returns 是否删除了记录
@@ -415,14 +480,19 @@ export class RegistryService {
     // 幽灵绑定防线（评审 MIN-12）：agent 消失后 bindings 行若留存，命中者会永久走
     // 「绑定指向不可跑 agent」的弃收路径——删除时一并清掉，不留配置漂移
     this.db.raw.prepare('DELETE FROM bindings WHERE agent_id = ?').run(record.agentId);
+    // mounts 级联（T3b 遗留①）：agent 挂载 + 反物化锚为本 agent 的 session 挂载
+    this.db.raw
+      .prepare('DELETE FROM mounts WHERE (consumer_type = ? AND consumer_id = ?) OR agent_ref = ?')
+      .run('agent', record.agentId, record.agentId);
     const res = this.db.raw.prepare('DELETE FROM agents WHERE agent_id = ?').run(record.agentId);
     return res.changes > 0;
   }
 
   /**
    * 创建渠道绑定（路由真相源）。agent 须属于同租户（挂载/绑定不出租户）。
+   * 写闸（fork 2b，MIN-5 收紧）：目标 agent 的 owner / 本租户 admin / 平台 admin。
    *
-   * @param input - 租户/平台/身份/agent/会话策略
+   * @param input - 租户/平台/身份/agent/会话策略/操作者
    */
   createBinding(input: CreateBindingInput): Binding {
     const platform = requireNonEmpty(input.platform, 'platform');
@@ -431,15 +501,19 @@ export class RegistryService {
     if (!SESSION_POLICIES.includes(sessionPolicy)) {
       throw new Error(`registry_invalid_session_policy: ${sessionPolicy}`);
     }
+    const agent = this.requireAgent(input.agentId);
+    if (agent.tenantId !== input.tenantId) {
+      throw new Error('registry_cross_tenant_binding: binding must stay within one tenant');
+    }
+    // 写闸先于冲突预检（评审 m9）：无管理权者不得借 409 文案探测「该身份已绑定到谁」。
+    // 已知残留（复审 NIT-2）：requireAgent/跨租户判定仍在鉴权前，404/400 差异可区分
+    // agentId 存在性——读 agent 才能判 owner 是固有顺序，且 agentId 为 UUID，接受
+    this.requireBindingManageAuth(agent, input.viewerUserId);
     // UNIQUE(tenant_id, platform, identity) 撞约束前先出干净错误（裸 SQLite 错不可读；
     // 换目标走 updateBinding，不走删了重建）
     const existing = this.resolveBinding({ tenantId: input.tenantId, platform, identity });
     if (existing) {
       throw new Error(`registry_binding_exists: ${platform}:${identity} already bound to ${existing.agentId}`);
-    }
-    const agent = this.requireAgent(input.agentId);
-    if (agent.tenantId !== input.tenantId) {
-      throw new Error('registry_cross_tenant_binding: binding must stay within one tenant');
     }
     const binding: Binding = {
       bindingId: randomUUID() as BindingId,
@@ -724,6 +798,37 @@ export class RegistryService {
   }
 
   /**
+   * 管理面重置他人密码（M1 修复评审 MAJOR-1）：闸同 setUserRole/removeUser——
+   * 租户 admin / 平台 admin，且**目标为平台 admin 时操作者必须平台 admin**
+   * （否则租户 admin 可重置本租户平台 admin 的密码 → 登录拿平台面权限）。
+   * 重置后撤销目标全部会话 token（评审 m6：账号疑似泄漏的典型动作，旧会话不得续命）。
+   *
+   * @param input - 目标用户 + 新密码 + 操作者
+   * @throws registry_forbidden / registry_user_not_found
+   */
+  async resetUserPassword(input: {
+    userId: UserId;
+    password: string;
+    viewerUserId: UserId;
+  }): Promise<void> {
+    const target = this.requireUser(input.userId);
+    this.assertTenantAdmin(input.viewerUserId, target.tenantId);
+    const viewer = this.requireUser(input.viewerUserId);
+    if (target.isPlatformAdmin && !viewer.isPlatformAdmin) {
+      throw new Error('registry_forbidden: platform admins are managed by a platform admin');
+    }
+    // 密码策略与 onboarding 同源（复审 MINOR-3）：管理面设密不留强度绕过口
+    const bad = checkAdminPassword(input.password);
+    if (bad === 'too_short') throw new Error('registry_invalid_password: too short');
+    if (bad) throw new Error('registry_password_required');
+    await this.setUserPassword(input.userId, input.password);
+    // 撤销目标全部 HTTP 会话 token（评审 m6：账号疑似泄漏的典型动作）。
+    // 注意边界：已建立的 WS 连接持有缓存 identity，不受此撤销影响（复审 MINOR-2）——
+    // 会话踢除随 WS 管理面补，此处只承诺 token 面
+    this.db.raw.prepare('DELETE FROM auth_tokens WHERE user_id = ?').run(input.userId);
+  }
+
+  /**
    * 用户是否已设密码（路由层据此决定是否强制验密）。
    *
    * @param userId - 用户 id
@@ -777,26 +882,45 @@ export class RegistryService {
    * 在既有租户内创建用户（②③部署模式的成员面；registerUser「一用户一租户」之外的补充入口）。
    *
    * 插入 + 设密同事务（m7 对称 registerUser）：设密失败不留「无密码半用户」。
+   * 角色缺省 member（fork 1b）：加人不自动授管理权，admin 任命显式走 setUserRole。
+   * 不变量（评审 M2）：平台 admin 必为所在租户 admin——isPlatformAdmin=true 时
+   * role 缺省升 admin，显式传 member 属矛盾输入 fail-loud。
    *
-   * @param input - tenantId + name + 可选 password / isPlatformAdmin
+   * @param input - tenantId + name + 可选 password / isPlatformAdmin / role
    * @returns 新建用户
-   * @throws registry_tenant_not_found / registry_password 相关
+   * @throws registry_tenant_not_found / registry_invalid_role / registry_password 相关
    */
   async createUserInTenant(input: {
     tenantId: TenantId;
     name: string;
     password?: string;
     isPlatformAdmin?: boolean;
+    role?: UserRole;
   }): Promise<User> {
     const name = requireNonEmpty(input.name, 'user name');
+    const role = input.role ?? (input.isPlatformAdmin ? 'admin' : 'member');
+    if (role !== 'admin' && role !== 'member') {
+      throw new Error(`registry_invalid_role: ${role}`);
+    }
+    if (input.isPlatformAdmin && role !== 'admin') {
+      throw new Error('registry_invalid_role: platform admin must be a tenant admin');
+    }
     if (!this.hasTenant(input.tenantId)) throw new Error(`registry_tenant_not_found: ${input.tenantId}`);
+    // 密码策略与 onboarding/重置同源（复审 MINOR-3）：加人带密码时不留强度绕过口
+    if (input.password) {
+      const bad = checkAdminPassword(input.password);
+      if (bad === 'too_short') throw new Error('registry_invalid_password: too short');
+      if (bad) throw new Error('registry_password_required');
+    }
     const now = Date.now();
     const userId = randomUUID() as UserId;
     this.db.raw.exec('BEGIN');
     try {
       this.db.raw
-        .prepare('INSERT INTO users (user_id, tenant_id, name, is_platform_admin, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(userId, input.tenantId, name, input.isPlatformAdmin ? 1 : 0, now);
+        .prepare(
+          'INSERT INTO users (user_id, tenant_id, name, is_platform_admin, role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run(userId, input.tenantId, name, input.isPlatformAdmin ? 1 : 0, role, now);
       if (input.password) await this.setUserPassword(userId, input.password);
       this.db.raw.exec('COMMIT');
     } catch (err) {
@@ -808,6 +932,7 @@ export class RegistryService {
       tenantId: input.tenantId,
       name,
       isPlatformAdmin: Boolean(input.isPlatformAdmin),
+      role,
       createdAt: now,
     };
   }
@@ -823,6 +948,95 @@ export class RegistryService {
       .prepare('SELECT user_id FROM users WHERE tenant_id = ? AND name = ?')
       .get(tenantId, name) as { user_id: string } | undefined;
     return row ? this.getUser(row.user_id as UserId) : null;
+  }
+
+  /**
+   * 列租户成员（M1 管理面）。同租户成员可见（租户内是引用）；平台 admin 任意租户。
+   *
+   * @param input - 目标租户 + 操作者
+   * @throws registry_cross_tenant 非本租户成员且非平台 admin
+   */
+  listUsersInTenant(input: { tenantId: TenantId; viewerUserId: UserId }): User[] {
+    const viewer = this.requireUser(input.viewerUserId);
+    if (!viewer.isPlatformAdmin && viewer.tenantId !== input.tenantId) {
+      throw new Error('registry_cross_tenant: member list is tenant-internal');
+    }
+    const rows = this.db.raw
+      .prepare('SELECT * FROM users WHERE tenant_id = ? ORDER BY created_at')
+      .all(input.tenantId) as Record<string, unknown>[];
+    return rows.map(rowToUser);
+  }
+
+  /**
+   * 任命/降级成员角色（fork 1b 两级）。闸：平台 admin / 本租户 admin。
+   * 护栏：非平台 admin 操作者不得动平台 admin；租户最后一个 admin 不可降级（防锁死）。
+   *
+   * @param input - 目标用户 + 新角色 + 操作者
+   * @returns 更新后的用户
+   * @throws registry_forbidden / registry_invalid_role / registry_last_admin
+   */
+  setUserRole(input: { userId: UserId; role: UserRole; viewerUserId: UserId }): User {
+    const target = this.requireUser(input.userId);
+    if (input.role !== 'admin' && input.role !== 'member') {
+      throw new Error(`registry_invalid_role: ${input.role}`);
+    }
+    // 不变量（复审 MINOR-1，与 createUserInTenant 同口径）：平台 admin 必为租户 admin——
+    // 降级平台 admin 会产出 role/is_platform_admin 非法组合
+    if (target.isPlatformAdmin && input.role === 'member') {
+      throw new Error('registry_invalid_role: platform admin must remain a tenant admin');
+    }
+    this.assertTenantAdmin(input.viewerUserId, target.tenantId);
+    const viewer = this.requireUser(input.viewerUserId);
+    if (target.isPlatformAdmin && !viewer.isPlatformAdmin) {
+      throw new Error('registry_forbidden: platform admins are managed by a platform admin');
+    }
+    if (target.role === 'admin' && input.role === 'member' && this.countAdminsInTenant(target.tenantId) <= 1) {
+      throw new Error('registry_last_admin: tenant must keep at least one admin');
+    }
+    this.db.raw.prepare('UPDATE users SET role = ? WHERE user_id = ?').run(input.role, input.userId);
+    return { ...target, role: input.role };
+  }
+
+  /**
+   * 移除成员（M1 管理面）。闸同 setUserRole；护栏：
+   * 最后一个 admin 不可移（防锁死）；名下仍有 agent 不可移（先转移/删除——
+   * ownerUserId 是管理归属锚，不造无主 agent）；级联撤该用户全部会话 token。
+   *
+   * @param input - 目标用户 + 操作者
+   * @returns 是否删除了记录
+   * @throws registry_forbidden / registry_last_admin / registry_user_owns_agents
+   */
+  removeUser(input: { userId: UserId; viewerUserId: UserId }): boolean {
+    const target = this.requireUser(input.userId);
+    this.assertTenantAdmin(input.viewerUserId, target.tenantId);
+    const viewer = this.requireUser(input.viewerUserId);
+    if (target.isPlatformAdmin && !viewer.isPlatformAdmin) {
+      throw new Error('registry_forbidden: platform admins are managed by a platform admin');
+    }
+    if (target.role === 'admin' && this.countAdminsInTenant(target.tenantId) <= 1) {
+      throw new Error('registry_last_admin: tenant must keep at least one admin');
+    }
+    if (target.isPlatformAdmin && this.countPlatformAdmins() <= 1) {
+      // 防平台面锁死（评审 m7）：最后一个平台 admin 不可移除
+      throw new Error('registry_last_admin: platform must keep at least one platform admin');
+    }
+    const owned = this.db.raw
+      .prepare('SELECT COUNT(*) AS n FROM agents WHERE owner_user_id = ?')
+      .get(input.userId) as { n: number };
+    if (owned.n > 0) {
+      // fail-loud 而非静默转无主：ownerUserId 悬空会让管理断言（R2）失去归属
+      throw new Error(`registry_user_owns_agents: transfer or delete the user's ${owned.n} agent(s) first`);
+    }
+    this.db.raw.exec('BEGIN');
+    try {
+      this.db.raw.prepare('DELETE FROM auth_tokens WHERE user_id = ?').run(input.userId);
+      const res = this.db.raw.prepare('DELETE FROM users WHERE user_id = ?').run(input.userId);
+      this.db.raw.exec('COMMIT');
+      return Number(res.changes ?? 0) > 0;
+    } catch (err) {
+      this.db.raw.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   /**
@@ -886,12 +1100,15 @@ export class RegistryService {
   /**
    * 更新绑定（换目标 agent / 会话策略）。绑定是租户资产：tenantId 域内可管；
    * 换目标 agent 时重验租户内约束（与 createBinding 同闸）。
+   * 写闸（fork 2b）：对绑定当前目标与新目标（若有）均须持有管理权——
+   * 防「劫持他人绑定改道」与「把渠道身份指到他人 private agent」双向。
    *
-   * @param input - bindingId + 租户域 + 变更补丁
+   * @param input - bindingId + 租户域 + 操作者 + 变更补丁
    */
   updateBinding(input: {
     bindingId: BindingId;
     tenantId: TenantId;
+    viewerUserId: UserId;
     patch: { agentId?: AgentId; sessionPolicy?: SessionPolicy };
   }): Binding {
     const binding = this.requireBinding(input.bindingId, input.tenantId);
@@ -899,10 +1116,21 @@ export class RegistryService {
     if (patch.sessionPolicy !== undefined && !SESSION_POLICIES.includes(patch.sessionPolicy)) {
       throw new Error(`registry_invalid_session_policy: ${patch.sessionPolicy}`);
     }
+    // m8：当前目标 agent 行缺失（悬挂绑定）→ 只许 admin 清理/改道，否则谁也动不了
+    const currentAgent = this.getAgent(binding.agentId);
+    if (currentAgent) {
+      this.requireBindingManageAuth(currentAgent, input.viewerUserId);
+    } else {
+      this.requireBindingGhostAdmin(binding.tenantId, input.viewerUserId);
+    }
     if (patch.agentId !== undefined) {
       const agent = this.requireAgent(patch.agentId);
       if (agent.tenantId !== binding.tenantId) {
         throw new Error('registry_cross_tenant_binding: binding must stay within one tenant');
+      }
+      if (patch.agentId !== binding.agentId) {
+        // 换道目标也要持权：否则 owner 可把自家绑定指到他人 private agent 的会话面
+        this.requireBindingManageAuth(agent, input.viewerUserId);
       }
     }
     const nextAgent = patch.agentId ?? binding.agentId;
@@ -915,13 +1143,21 @@ export class RegistryService {
 
   /**
    * 删除绑定（租户域内）。行不存在或不属本租户 = false（幂等重试不炸）。
+   * 写闸（fork 2b）：目标 agent 的 owner / 本租户 admin / 平台 admin；
+   * 悬挂绑定（agent 行缺失，评审 m8）仅 admin 可清理。
    *
-   * @param input - bindingId + 租户域
+   * @param input - bindingId + 租户域 + 操作者
    * @returns 是否删除了记录
    */
-  deleteBinding(input: { bindingId: BindingId; tenantId: TenantId }): boolean {
+  deleteBinding(input: { bindingId: BindingId; tenantId: TenantId; viewerUserId: UserId }): boolean {
     const binding = this.getBinding(input.bindingId);
     if (!binding || binding.tenantId !== input.tenantId) return false;
+    const agent = this.getAgent(binding.agentId);
+    if (agent) {
+      this.requireBindingManageAuth(agent, input.viewerUserId);
+    } else {
+      this.requireBindingGhostAdmin(binding.tenantId, input.viewerUserId);
+    }
     this.db.raw.prepare('DELETE FROM bindings WHERE binding_id = ?').run(input.bindingId);
     return true;
   }
@@ -987,6 +1223,79 @@ export class RegistryService {
       throw new Error('registry_forbidden: only the owner or a platform admin may manage this agent');
     }
   }
+
+  /** 取用户（不存在 fail-loud） */
+  private requireUser(userId: UserId): User {
+    const user = this.getUser(userId);
+    if (!user) throw new Error(`registry_user_not_found: ${userId}`);
+    return user;
+  }
+
+  /**
+   * 租户管理闸（fork 1b）：平台 admin 或目标租户的 admin 角色。
+   *
+   * @param viewerUserId - 操作者
+   * @param tenantId - 目标租户
+   * @throws registry_forbidden 非租户 admin 且非平台 admin
+   */
+  assertTenantAdmin(viewerUserId: UserId, tenantId: TenantId): void {
+    const viewer = this.requireUser(viewerUserId);
+    if (viewer.isPlatformAdmin) return;
+    if (viewer.tenantId !== tenantId || viewer.role !== 'admin') {
+      throw new Error('registry_forbidden: tenant admin role required');
+    }
+  }
+
+  /** 租户内 admin 数（最后 admin 护栏用） */
+  private countAdminsInTenant(tenantId: TenantId): number {
+    const row = this.db.raw
+      .prepare("SELECT COUNT(*) AS n FROM users WHERE tenant_id = ? AND role = 'admin'")
+      .get(tenantId) as { n: number };
+    return row.n;
+  }
+
+  /** 平台 admin 数（最后平台 admin 护栏用，评审 m7） */
+  private countPlatformAdmins(): number {
+    const row = this.db.raw.prepare('SELECT COUNT(*) AS n FROM users WHERE is_platform_admin = 1').get() as {
+      n: number;
+    };
+    return row.n;
+  }
+
+  /**
+   * binding 写闸（fork 2b 收紧 MIN-5）：目标 agent 的 owner / 本租户 admin / 平台 admin。
+   * 防「把渠道身份指到他人 private agent 的会话面」与「劫持他人绑定改道」。
+   *
+   * @param agent - 绑定目标 agent
+   * @param viewerUserId - 操作者
+   * @throws registry_forbidden 不满足管理权
+   */
+  private requireBindingManageAuth(agent: AgentRecord, viewerUserId: UserId): void {
+    const viewer = this.requireUser(viewerUserId);
+    if (viewer.isPlatformAdmin) return;
+    if (viewer.tenantId !== agent.tenantId) {
+      throw new Error('registry_forbidden: binding management stays within one tenant');
+    }
+    if (viewer.role === 'admin' || viewer.userId === agent.ownerUserId) return;
+    throw new Error(
+      'registry_forbidden: only the target agent owner, a tenant admin or a platform admin may manage bindings',
+    );
+  }
+
+  /**
+   * 悬挂 binding 清理闸（评审 m8）：绑定指向的 agent 行已不存在时，任何 owner 都
+   * 无从谈起——只许平台 admin / 本租户 admin 清理幽灵行，否则谁也删不掉。
+   *
+   * @param tenantId - binding 所属租户
+   * @param viewerUserId - 操作者
+   * @throws registry_forbidden 非 admin
+   */
+  private requireBindingGhostAdmin(tenantId: TenantId, viewerUserId: UserId): void {
+    const viewer = this.requireUser(viewerUserId);
+    if (viewer.isPlatformAdmin) return;
+    if (viewer.tenantId === tenantId && viewer.role === 'admin') return;
+    throw new Error('registry_forbidden: dangling bindings are cleaned by a tenant admin');
+  }
 }
 
 function requireNonEmpty(value: string, label: string): string {
@@ -1001,6 +1310,17 @@ function requireJson(value: string): void {
   } catch {
     throw new Error('registry_invalid_definition: must be valid JSON text');
   }
+}
+
+function rowToUser(row: Record<string, unknown>): User {
+  return {
+    userId: row.user_id as UserId,
+    tenantId: row.tenant_id as TenantId,
+    name: row.name as string,
+    isPlatformAdmin: row.is_platform_admin === 1,
+    role: row.role === 'admin' ? 'admin' : 'member',
+    createdAt: row.created_at as number,
+  };
 }
 
 function rowToAgent(row: Record<string, unknown>): AgentRecord {

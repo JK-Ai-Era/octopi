@@ -13,8 +13,9 @@ import { assertSafeConfigName } from '@octopi-agent/engine/config-admin/name-gua
 import { getConfigSection } from '@octopi-agent/engine/config-admin/section-registry.js';
 import { makeDiagnosticId } from '@octopi-agent/engine/config-admin/error-copy.js';
 import { listProviderAccessModes, listProviderPresets } from '@octopi-agent/engine/config-admin/model-presets.js';
+import { MIN_ADMIN_PASSWORD_LENGTH } from '@octopi-agent/engine/config-admin/password-policy.js';
 import { KNOWLEDGE_SOURCE_KINDS } from '@octopi-agent/engine/harness/knowledge/location.js';
-import type { AgentId, BindingId, SessionPolicy, User } from '@octopi-agent/engine/harness/governance/registry/types.js';
+import type { AgentId, BindingId, SessionPolicy, User, UserId } from '@octopi-agent/engine/harness/governance/registry/types.js';
 import { DEFAULT_TENANT_ID, PLATFORM_TENANT_ID } from '@octopi-agent/core/types.js';
 import { isKnowledgeLocationAllowed } from '@octopi-agent/engine/harness/knowledge/location.js';
 import { OnboardingService, OnboardingStepInvalidError } from './onboarding.js';
@@ -3905,7 +3906,10 @@ export class WebApiRouter {
               msg.includes('_required') ||
               msg.startsWith('registry_empty')
             ? 400
-            : msg.includes('UNIQUE constraint failed') || msg.includes('_exists')
+            : msg.includes('UNIQUE constraint failed') ||
+                msg.includes('_exists') ||
+                msg.startsWith('registry_last_admin') ||
+                msg.startsWith('registry_user_owns_agents')
               ? 409
               : 500;
       return this.json(res, status, { ok: false, error: msg });
@@ -3982,6 +3986,110 @@ export class WebApiRouter {
       return this.json(res, 200, { ok: true, data: { revoked: true } });
     }
 
+    // ── 租户成员面（M1 管理面，fork 1b 轻量两级角色）：成员列表/加人/角色/移除/重置密码 ──
+    if (relativePath === '/registry/tenants' && method === 'GET') {
+      // 平台 admin 专属全量列表（规划 M1）；成员看本租户走 /registry/tenants/self
+      if (!user.isPlatformAdmin) {
+        return this.json(res, 403, {
+          ok: false,
+          error: 'registry_forbidden: platform admins list tenants',
+        });
+      }
+      return this.json(res, 200, { ok: true, data: registry.listTenants() });
+    }
+    if (relativePath === '/registry/tenants/self' && method === 'GET') {
+      const tenant = registry.getTenant(user.tenantId);
+      if (!tenant) {
+        // 用户所在租户行缺失属异常态（挂库损坏/迁移残缺）：fail-loud 而非静默 {tenant: null}
+        return this.json(res, 404, {
+          ok: false,
+          error: `registry_tenant_not_found: ${user.tenantId}`,
+        });
+      }
+      const members = registry.listUsersInTenant({
+        tenantId: user.tenantId,
+        viewerUserId: user.userId,
+      });
+      return this.json(res, 200, { ok: true, data: { tenant, members } });
+    }
+    if (relativePath === '/registry/tenants/self/users' && method === 'POST') {
+      // 加人（createUserInTenant 路由接出）：仅租户 admin / 平台 admin
+      const body = await this.readBody(req);
+      if (typeof body?.name !== 'string') {
+        return this.json(res, 400, { ok: false, error: 'name is a required string' });
+      }
+      if (body.role !== undefined && body.role !== 'admin' && body.role !== 'member') {
+        return this.json(res, 400, { ok: false, error: `registry_invalid_role: ${String(body.role)}` });
+      }
+      try {
+        registry.assertTenantAdmin(user.userId, user.tenantId);
+        const created = await registry.createUserInTenant({
+          tenantId: user.tenantId,
+          name: body.name,
+          ...(typeof body.password === 'string' && body.password ? { password: body.password } : {}),
+          ...(body.role === 'admin' || body.role === 'member' ? { role: body.role } : {}),
+        });
+        return this.json(res, 201, { ok: true, data: created });
+      } catch (err) {
+        return sendError(err);
+      }
+    }
+    const memberMatch = /^\/registry\/tenants\/self\/users\/([^/]+)$/.exec(relativePath);
+    if (memberMatch) {
+      const targetUserId = memberMatch[1] as UserId;
+      try {
+        if (method === 'PATCH') {
+          // 角色任命/降级（service 内护栏：最后 admin 不可降、平台 admin 归平台管）
+          const body = await this.readBody(req);
+          if (body?.role !== 'admin' && body?.role !== 'member') {
+            return this.json(res, 400, {
+              ok: false,
+              error: `registry_invalid_role: ${String(body?.role)}`,
+            });
+          }
+          const updated = registry.setUserRole({
+            userId: targetUserId,
+            role: body.role,
+            viewerUserId: user.userId,
+          });
+          return this.json(res, 200, { ok: true, data: updated });
+        }
+        if (method === 'DELETE') {
+          const removed = registry.removeUser({ userId: targetUserId, viewerUserId: user.userId });
+          return this.json(res, 200, { ok: true, data: { removed } });
+        }
+        return this.json(res, 405, { ok: false, error: `method ${method} not allowed` });
+      } catch (err) {
+        return sendError(err);
+      }
+    }
+    const memberPasswordMatch = /^\/registry\/tenants\/self\/users\/([^/]+)\/password$/.exec(relativePath);
+    if (memberPasswordMatch && method === 'POST') {
+      // admin 重置密码（MVP：无自助改密端点——那需要旧密码校验，随认证面升级）
+      const targetUserId = memberPasswordMatch[1] as UserId;
+      const body = await this.readBody(req);
+      if (typeof body?.password !== 'string' || !body.password) {
+        return this.json(res, 400, { ok: false, error: 'password is a required string' });
+      }
+      if (body.password.length < MIN_ADMIN_PASSWORD_LENGTH) {
+        return this.json(res, 400, {
+          ok: false,
+          error: `password must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters`,
+        });
+      }
+      try {
+        // resetUserPassword 带闸（平台 admin 目标仅平台 admin 可重置）+ 重置即撤销旧会话
+        await registry.resetUserPassword({
+          userId: targetUserId,
+          password: body.password,
+          viewerUserId: user.userId,
+        });
+        return this.json(res, 200, { ok: true, data: { updated: true } });
+      } catch (err) {
+        return sendError(err);
+      }
+    }
+
     if (relativePath === '/registry/agents' && method === 'GET') {
       return this.json(res, 200, {
         ok: true,
@@ -4029,13 +4137,21 @@ export class WebApiRouter {
             definition?: string;
             visibility?: 'private' | 'tenant';
             homeRef?: string | null;
+            ownerUserId?: UserId;
           } = {};
           if (typeof body.name === 'string') patch.name = body.name;
           if (typeof body.definition === 'string') patch.definition = body.definition;
           if (body.visibility === 'private' || body.visibility === 'tenant') patch.visibility = body.visibility;
           if (body.homeRef === null || typeof body.homeRef === 'string') patch.homeRef = body.homeRef;
+          // owner 转移（M1）：service 内闸 = 平台 admin / 租户 admin；新 owner 同租户校验
+          if (body.ownerUserId !== undefined) {
+            if (typeof body.ownerUserId !== 'string' || !body.ownerUserId) {
+              return this.json(res, 400, { ok: false, error: 'ownerUserId must be a non-empty string' });
+            }
+            patch.ownerUserId = body.ownerUserId as UserId;
+          }
           const updated = registry.updateAgent({ agentId, viewerUserId: user.userId, patch });
-          // 定义变更才重物化 + 重注册（评审 MIN-5：name/visibility 更新不动运行时）
+          // 定义变更才重物化 + 重注册（评审 MIN-5：name/visibility/owner 更新不动运行时）
           if (patch.definition === undefined) {
             return this.json(res, 200, { ok: true, data: updated });
           }
@@ -4050,11 +4166,58 @@ export class WebApiRouter {
           });
         }
         if (method === 'DELETE') {
+          // fork 3a（MIN-8）：家当缺省保留（undo/取证优先）；purge=true 显式回收
+          const url = new URL(req.url ?? '/', 'http://local');
+          const purge = url.searchParams.get('purge') === 'true';
+          // 管理闸前置（单源）：反物化是副作用，不得先动副作用再拒权
+          const record = registry.assertAgentManageAuth({ agentId, viewerUserId: user.userId });
+          // 物化纪律：先撤执法行（少可见方向）再删定义记录——级联 mounts 的反物化
+          // 与 DELETE /registry/mounts/:id 同一序列；fail-loud，不吞（否则 include 行
+          // 永久留在知识面 = MAJ-2 的越权可见）
+          const mounts = registry
+            .listMounts({ tenantId: record.tenantId })
+            .filter((m) => (m.consumerType === 'agent' && m.consumerId === agentId) || m.agentRef === agentId);
+          if (mounts.length > 0) {
+            const client = await this.gateway.getKnowledgeClient();
+            for (const mount of mounts) {
+              if (mount.consumerType === 'agent') {
+                await client.setAgentVisibility(mount.consumerId, 'unmount', mount.sourceId, {
+                  tenantId: record.tenantId,
+                });
+              } else if (mount.consumerType === 'session') {
+                // session 挂载经 agentRef === agentId 入选（见上 filter），锚必在——
+                // 无锚（agent_ref 为空）的 session 行不归属本 agent，不在此处置
+                await client.clearSessionVisibility(
+                  mount.agentRef!,
+                  mount.consumerId,
+                  { targetType: 'source', targetId: mount.sourceId },
+                  { tenantId: record.tenantId },
+                  'include',
+                );
+              }
+              // project 挂载（501 未实装）：无执法行可撤，随级联删记录即可
+            }
+          }
           const deleted = registry.deleteAgent({ agentId, viewerUserId: user.userId });
           if (deleted) {
             this.gateway.detachRegistryAgent(agentId as string);
           }
-          return this.json(res, 200, { ok: true, data: { deleted } });
+          let purged = false;
+          if (deleted && purge) {
+            purged = await this.gateway.purgeRegistryAgentHome(record);
+            if (!purged) {
+              // 显式降级：家当路径知识在桥侧；桥未接/未实现 purge 时不装成功
+              return this.json(res, 200, {
+                ok: true,
+                data: {
+                  deleted,
+                  purged,
+                  purgeError: 'runtime bridge has no purge capability; home kept',
+                },
+              });
+            }
+          }
+          return this.json(res, 200, { ok: true, data: { deleted, ...(purge ? { purged } : {}) } });
         }
         return this.json(res, 405, { ok: false, error: `method ${method} not allowed` });
       } catch (err) {
@@ -4091,6 +4254,7 @@ export class WebApiRouter {
           platform: body.platform,
           identity: body.identity,
           agentId: body.agentId as AgentId,
+          viewerUserId: user.userId,
           ...(body.sessionPolicy === 'per-user' || body.sessionPolicy === 'per-chat' || body.sessionPolicy === 'per-message'
             ? { sessionPolicy: body.sessionPolicy }
             : {}),
@@ -4386,7 +4550,12 @@ export class WebApiRouter {
           if (!existing || (existing.tenantId !== user.tenantId && !user.isPlatformAdmin)) {
             return this.json(res, 404, { ok: false, error: 'registry_binding_not_found' });
           }
-          const updated = registry.updateBinding({ bindingId, tenantId: existing.tenantId, patch });
+          const updated = registry.updateBinding({
+            bindingId,
+            tenantId: existing.tenantId,
+            viewerUserId: user.userId,
+            patch,
+          });
           return this.json(res, 200, { ok: true, data: updated });
         }
         if (method === 'DELETE') {
@@ -4394,7 +4563,11 @@ export class WebApiRouter {
           if (!existing || (existing.tenantId !== user.tenantId && !user.isPlatformAdmin)) {
             return this.json(res, 404, { ok: false, error: 'registry_binding_not_found' });
           }
-          const deleted = registry.deleteBinding({ bindingId, tenantId: existing.tenantId });
+          const deleted = registry.deleteBinding({
+            bindingId,
+            tenantId: existing.tenantId,
+            viewerUserId: user.userId,
+          });
           return this.json(res, 200, { ok: true, data: { deleted } });
         }
       } catch (err) {

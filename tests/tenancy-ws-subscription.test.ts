@@ -45,7 +45,8 @@ describe('WS 订阅租户闸（§9.1-3）', () => {
 
   function makeAdapter(): HttpChannelAdapter {
     const hooks = createWsIdentityHooks({
-      resolveToken: (token) => (token === 'tok-alice' ? { tenantId: 'tA', isPlatformAdmin: false } : null),
+      resolveToken: (token) =>
+        token === 'tok-alice' ? { tenantId: 'tA', isPlatformAdmin: false, userId: 'u-alice' } : null,
       getSessionTenant: async (sessionId) => sessionTenants[sessionId],
       getAgentTenant: (agentId) => agentTenants[agentId],
       // A2 host 认证面闸判据（本测试无 host agent）

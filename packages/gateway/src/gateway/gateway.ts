@@ -804,6 +804,10 @@ export class Gateway {
     materialize(
       record: import('@octopi-agent/engine/harness/governance/registry/types.js').AgentRecord,
     ): Promise<AgentDefinition>;
+    /** 显式家当回收（fork 3a purge 口）；旧桥实现可不带（未接 = 不支持 purge） */
+    purge?(
+      record: import('@octopi-agent/engine/harness/governance/registry/types.js').AgentRecord,
+    ): Promise<void>;
   };
   /** 会话标题更新去重（同 session 并发只跑一次） */
   private titleUpdatePromises = new Map<string, Promise<void>>();
@@ -1913,8 +1917,26 @@ export class Gateway {
     materialize(
       record: import('@octopi-agent/engine/harness/governance/registry/types.js').AgentRecord,
     ): Promise<AgentDefinition>;
+    purge?(
+      record: import('@octopi-agent/engine/harness/governance/registry/types.js').AgentRecord,
+    ): Promise<void>;
   }): void {
     this.registryAgentBridge = bridge;
+  }
+
+  /**
+   * registry 托管 agent 家当显式回收（fork 3a purge 口；缺省删除不调用——undo/取证优先）。
+   *
+   * @param record - registry agent 记录（路径派生身份锚）
+   * @returns 是否回收（false = 桥未接或未实现 purge，显式降级不装成功）
+   */
+  async purgeRegistryAgentHome(
+    record: import('@octopi-agent/engine/harness/governance/registry/types.js').AgentRecord,
+  ): Promise<boolean> {
+    const purge = this.registryAgentBridge?.purge;
+    if (!purge) return false;
+    await purge(record);
+    return true;
   }
 
   /**
@@ -3529,17 +3551,44 @@ export class Gateway {
     if ('onAbort' in adapter) {
       (adapter as any).onAbort = (sessionId: string) => this.abortSession(sessionId);
     }
-    // 注册欢迎消息扩展（agent 信息 + 命令目录 + open issues）
+    // 注册欢迎消息扩展（agent 信息 + 命令目录 + open issues）。
+    // 未认证枚举收口（§9.1）：扩展随 auth_ok 按连接身份下发——宿主面全量；
+    // 租户身份收窄为可见集。可见性与 canSubscribe 同口径（ws-identity-hooks 单源语义）：
+    // registry agent 走 listAgents（private=仅 owner / tenant=租户共享）；config agent
+    // （registry 无记录）= DEFAULT 域资产，仅 DEFAULT 租户身份可见。
+    // 收窄范围钉死（评审 m5）：agents 过滤见上；commands=命令面板（纯 UI 亲和项，
+    // 不含宿主状态）对全部身份下发；issues=宿主运维面（provider/配置问题清单）
+    // 只对宿主面/平台 admin 下发，租户身份置空。
     if ('onWelcome' in adapter) {
-      (adapter as any).onWelcome = () => {
-        const agents = Array.from(this.agents.entries()).map(([id, agent]) => ({
-          id,
-          model: agent.model,
-        }));
+      (adapter as any).onWelcome = (identity?: import('../protocols/http.js').WsTenantIdentity) => {
+        type AgentKey = import('@octopi-agent/engine/harness/governance/registry/types.js').AgentId;
+        type UserKey = import('@octopi-agent/engine/harness/governance/registry/types.js').UserId;
+        let visibleIds: Set<string> | null = null;
+        if (identity && !identity.isPlatformAdmin) {
+          visibleIds = new Set(
+            this.registry
+              ?.listAgents({
+                tenantId: identity.tenantId as TenantId,
+                viewerUserId: identity.userId as UserKey,
+              })
+              .map((a) => a.agentId as string) ?? [],
+          );
+        }
+        const agents = Array.from(this.agents.entries())
+          .filter(([id]) => {
+            if (!visibleIds) return true;
+            const record = this.registry?.getAgent(id as AgentKey);
+            // config agent（registry 无记录）= DEFAULT 域资产（canSubscribe 同口径）
+            return record ? visibleIds.has(id) : identity!.tenantId === DEFAULT_TENANT_ID;
+          })
+          .map(([id, agent]) => ({
+            id,
+            model: agent.model,
+          }));
         return {
           agents,
           commands: this.getCommandCatalog(),
-          issues: this.listSystemIssues('open'),
+          issues: visibleIds ? [] : this.listSystemIssues('open'),
         };
       };
     }

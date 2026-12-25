@@ -13,6 +13,8 @@ export interface GatewayClientOptions {
   url: string;
   /** Gateway apiKey（channels.http.apiKey）；配置后连接须先发 auth 消息 */
   apiKey?: string;
+  /** 租户身份（/registry/login 签发）；随 auth 帧带出，服务端据此收窄 welcome 扩展 */
+  registryToken?: string;
 }
 
 export interface GatewayClientCallbacks {
@@ -60,6 +62,7 @@ export interface GatewayInfo {
 export class GatewayChatClient {
   private url: string;
   private apiKey?: string;
+  private registryToken?: string;
   private ws: WebSocket | null = null;
   private callbacks: GatewayClientCallbacks = {};
   private _connected = false;
@@ -72,6 +75,7 @@ export class GatewayChatClient {
     // 去掉末尾斜杠
     this.url = options.url.replace(/\/$/, '');
     this.apiKey = options.apiKey;
+    this.registryToken = options.registryToken;
   }
 
   get connected(): boolean {
@@ -97,9 +101,16 @@ export class GatewayChatClient {
         this.ws = new WebSocket(wsUrl);
 
         this.ws.on('open', () => {
-          // 与 WebUI SDK 同一协议：首条消息送 auth（不进 URL，防泄漏）
-          if (this.apiKey) {
-            this.ws?.send(JSON.stringify({ type: 'auth', token: this.apiKey }));
+          // 与 WebUI SDK 同一协议：首条消息送 auth（不进 URL，防泄漏）；
+          // registryToken 随帧带出（评审 MAJOR-3）：否则租户收窄不生效
+          if (this.apiKey || this.registryToken) {
+            this.ws?.send(
+              JSON.stringify({
+                type: 'auth',
+                ...(this.apiKey ? { token: this.apiKey } : {}),
+                ...(this.registryToken ? { registryToken: this.registryToken } : {}),
+              }),
+            );
           }
           this._connected = true;
           this.callbacks.onConnected?.();
@@ -212,7 +223,10 @@ export class GatewayChatClient {
   private handleMessage(msg: any): void {
     switch (msg.type) {
       case 'connected':
-        // Welcome message from server — 提取 Gateway 信息
+      case 'auth_ok':
+      case 'welcome_ext':
+        // 欢迎扩展两段式（未认证枚举收口）：`connected` 骨架帧不带 agents；
+        // 扩展随 `auth_ok` / `welcome_ext` 到达，同字段同语义一并消费
         if (msg.agents) {
           this._gatewayInfo = { agents: msg.agents };
           this.callbacks.onGatewayInfo?.(this._gatewayInfo);

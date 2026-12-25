@@ -78,6 +78,7 @@ describe('RegistryService binding CRUD', () => {
       platform: 'weixin',
       identity: 'user-1',
       agentId: agentA,
+      viewerUserId: uA,
     });
     expect(created.sessionPolicy).toBe('per-user');
     const resolved = registry.resolveBinding({ tenantId: tA, platform: 'weixin', identity: 'user-1' });
@@ -87,14 +88,14 @@ describe('RegistryService binding CRUD', () => {
 
   it('createBinding：目标 agent 跨租户拒（绑定不出租户）', () => {
     expect(() =>
-      registry.createBinding({ tenantId: tA, platform: 'weixin', identity: 'u', agentId: agentB }),
+      registry.createBinding({ tenantId: tA, platform: 'weixin', identity: 'u', agentId: agentB, viewerUserId: uA }),
     ).toThrow(/registry_cross_tenant_binding/);
   });
 
   it('createBinding：重复 (tenant, platform, identity) 出干净错误，不裸抛 SQLite', () => {
-    registry.createBinding({ tenantId: tA, platform: 'weixin', identity: 'dup', agentId: agentA });
+    registry.createBinding({ tenantId: tA, platform: 'weixin', identity: 'dup', agentId: agentA, viewerUserId: uA });
     expect(() =>
-      registry.createBinding({ tenantId: tA, platform: 'weixin', identity: 'dup', agentId: agentA }),
+      registry.createBinding({ tenantId: tA, platform: 'weixin', identity: 'dup', agentId: agentA, viewerUserId: uA }),
     ).toThrow(/registry_binding_exists/);
   });
 
@@ -105,6 +106,7 @@ describe('RegistryService binding CRUD', () => {
         platform: 'weixin',
         identity: 'u',
         agentId: agentA,
+        viewerUserId: uA,
         sessionPolicy: 'per-room' as never,
       }),
     ).toThrow(/registry_invalid_session_policy/);
@@ -116,11 +118,13 @@ describe('RegistryService binding CRUD', () => {
       platform: 'weixin',
       identity: 'u',
       agentId: agentA,
+      viewerUserId: uA,
     });
     const agentA2 = registry.createAgent({ tenantId: tA, ownerUserId: uA, name: 'agent-a2' }).agentId;
     const updated = registry.updateBinding({
       bindingId: created.bindingId,
       tenantId: tA,
+      viewerUserId: uA,
       patch: { agentId: agentA2, sessionPolicy: 'per-chat' },
     });
     expect(updated.agentId).toBe(agentA2);
@@ -129,6 +133,7 @@ describe('RegistryService binding CRUD', () => {
       registry.updateBinding({
         bindingId: created.bindingId,
         tenantId: tA,
+        viewerUserId: uA,
         patch: { agentId: agentB },
       }),
     ).toThrow(/registry_cross_tenant_binding/);
@@ -140,11 +145,13 @@ describe('RegistryService binding CRUD', () => {
       platform: 'weixin',
       identity: 'u',
       agentId: agentA,
+      viewerUserId: uA,
     });
     expect(() =>
       registry.updateBinding({
         bindingId: created.bindingId,
         tenantId: tB,
+        viewerUserId: uB,
         patch: { sessionPolicy: 'per-chat' },
       }),
     ).toThrow(/registry_binding_not_found/);
@@ -152,6 +159,7 @@ describe('RegistryService binding CRUD', () => {
       registry.updateBinding({
         bindingId: 'nope' as BindingId,
         tenantId: tA,
+        viewerUserId: uA,
         patch: { sessionPolicy: 'per-chat' },
       }),
     ).toThrow(/registry_binding_not_found/);
@@ -163,11 +171,12 @@ describe('RegistryService binding CRUD', () => {
       platform: 'weixin',
       identity: 'u',
       agentId: agentA,
+      viewerUserId: uA,
     });
-    expect(registry.deleteBinding({ bindingId: created.bindingId, tenantId: tB })).toBe(false);
+    expect(registry.deleteBinding({ bindingId: created.bindingId, tenantId: tB, viewerUserId: uB })).toBe(false);
     expect(registry.getBinding(created.bindingId)).not.toBeNull();
-    expect(registry.deleteBinding({ bindingId: created.bindingId, tenantId: tA })).toBe(true);
-    expect(registry.deleteBinding({ bindingId: created.bindingId, tenantId: tA })).toBe(false);
+    expect(registry.deleteBinding({ bindingId: created.bindingId, tenantId: tA, viewerUserId: uA })).toBe(true);
+    expect(registry.deleteBinding({ bindingId: created.bindingId, tenantId: tA, viewerUserId: uA })).toBe(false);
   });
 });
 

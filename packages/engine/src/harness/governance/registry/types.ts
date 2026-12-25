@@ -18,6 +18,10 @@ export type AuthToken = Branded<string, 'AuthToken'>;
 /** agent 在租户内的可见性：private=仅 owner；tenant=租户共享 */
 export type AgentVisibility = 'private' | 'tenant';
 
+/** 租户内成员角色（fork 1b 轻量两级，2026-12-25 拍板）：admin=租户管理面 / member=普通成员。
+ * 不是 RBAC：角色表/权限矩阵属 P3；这里只显式化「注册者=事实 admin」。 */
+export type UserRole = 'admin' | 'member';
+
 /** 渠道会话策略：per-user 常驻 / per-chat 群会话 / per-message 单发 */
 export type SessionPolicy = 'per-user' | 'per-chat' | 'per-message';
 
@@ -42,6 +46,8 @@ export interface User {
   name: string;
   /** 平台 admin（Q13：首个注册用户；管理 platform 公共资产） */
   isPlatformAdmin: boolean;
+  /** 租户内角色（fork 1b）：admin=租户管理面（成员/绑定/所有权）；member=普通成员 */
+  role: UserRole;
   createdAt: number;
 }
 

@@ -94,6 +94,8 @@ function definitionEntry(systemMarker: string): string {
 
 class TestChannel implements ChannelAdapter {
   readonly sent: ChannelReply[] = [];
+  /** welcome 扩展（gateway.registerChannel 以 `in` 检测注册；测试直调断言过滤） */
+  onWelcome?: (identity?: unknown) => Record<string, unknown>;
   constructor(readonly name: string) {}
   async start(): Promise<void> {}
   async send(reply: ChannelReply): Promise<void> {
@@ -204,8 +206,8 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
   it('binding 命中：各租户 bot 各路由到自己的 agent（判据主锚）', async () => {
     const h = await makeHarness();
     const registry = h.gateway.getRegistry()!;
-    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId });
-    registry.createBinding({ tenantId: h.tB, platform: 'chan-b', identity: 'u1', agentId: h.agentB.agentId });
+    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId, viewerUserId: h.agentA.ownerUserId });
+    registry.createBinding({ tenantId: h.tB, platform: 'chan-b', identity: 'u1', agentId: h.agentB.agentId, viewerUserId: h.agentB.ownerUserId });
 
     await h.gateway.send(msg('chan-a', 'u1', 'hi', 'm1'));
     await h.gateway.send(msg('chan-b', 'u1', 'hi', 'm2'));
@@ -224,8 +226,8 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
     const h = await makeHarness();
     const registry = h.gateway.getRegistry()!;
     // u1 在两个租户各有一条同名绑定——路由由 bot 归属定域，各查各的（不串域）
-    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId });
-    registry.createBinding({ tenantId: h.tB, platform: 'chan-a', identity: 'u1', agentId: h.agentB.agentId });
+    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId, viewerUserId: h.agentA.ownerUserId });
+    registry.createBinding({ tenantId: h.tB, platform: 'chan-a', identity: 'u1', agentId: h.agentB.agentId, viewerUserId: h.agentB.ownerUserId });
 
     await h.gateway.send(msg('chan-a', 'u1', 'hi', 'm1'));
     expect(h.chanA.sent.map((r) => r.content)).toEqual(['AGENT_A_SYS']);
@@ -239,6 +241,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
       platform: 'chan-b',
       identity: 'chatter',
       agentId: h.agentB.agentId,
+      viewerUserId: h.agentB.ownerUserId,
       sessionPolicy: 'per-chat',
     });
     registry.createBinding({
@@ -246,6 +249,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
       platform: 'chan-a',
       identity: 'oneshot',
       agentId: h.agentA.agentId,
+      viewerUserId: h.agentA.ownerUserId,
       sessionPolicy: 'per-message',
     });
 
@@ -314,7 +318,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
   it('未绑定流量 reject（可配）：拒收不进任何 agent、不建会话', async () => {
     const h = await makeHarness({ unboundPolicy: 'reject' });
     const registry = h.gateway.getRegistry()!;
-    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId });
+    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId, viewerUserId: h.agentA.ownerUserId });
 
     await h.gateway.send(msg('chan-a', 'u1', 'hi', 'm1'));
     await h.gateway.send(msg('chan-a', 'stranger', 'hi', 'm2'));
@@ -347,7 +351,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
   it('显式 id 未命中 fall-through 到绑定：会话键以解析结果为准（不嵌陈旧 id）', async () => {
     const h = await makeHarness();
     const registry = h.gateway.getRegistry()!;
-    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId });
+    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId, viewerUserId: h.agentA.ownerUserId });
 
     await h.gateway.send({
       ...msg('chan-a', 'u1', 'hi', 'm1'),
@@ -365,6 +369,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
       platform: 'chan-a',
       identity: 'chatter',
       agentId: h.agentA.agentId,
+      viewerUserId: h.agentA.ownerUserId,
       sessionPolicy: 'per-chat',
     });
 
@@ -377,6 +382,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
       platform: 'ws',
       identity: 'chatter',
       agentId: h.agentA.agentId,
+      viewerUserId: h.agentA.ownerUserId,
       sessionPolicy: 'per-chat',
     });
     await h.gateway.send({ ...msg('ws', 'chatter', 'a', 'm1'), conversationId: 'default' });
@@ -403,7 +409,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
     h.gateway.registerChannel(chanWs);
     h.gateway.setChannelTenant('http', h.tA);
     h.gateway.setChannelTenant('ws', h.tA);
-    registry.createBinding({ tenantId: h.tA, platform: 'http', identity: 'u1', agentId: h.agentA.agentId });
+    registry.createBinding({ tenantId: h.tA, platform: 'http', identity: 'u1', agentId: h.agentA.agentId, viewerUserId: h.agentA.ownerUserId });
 
     await h.gateway.send(msg('ws', 'u1', 'hi', 'm1'));
     expect(chanWs.sent.map((r) => r.content)).toEqual(['AGENT_A_SYS']);
@@ -419,7 +425,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
       definition: definitionEntry('ORPHAN_SYS'),
     });
     // 绑定合法（registry 里有定义），但运行时未挂载（attach 未做）——不得降级未绑定落兜底
-    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u9', agentId: orphan.agentId });
+    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u9', agentId: orphan.agentId, viewerUserId: h.agentA.ownerUserId });
 
     await h.gateway.send(msg('chan-a', 'u9', 'hi', 'm1'));
     expect(h.chanA.sent).toEqual([]);
@@ -434,6 +440,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
       platform: 'chan-a',
       identity: 'oneshot',
       agentId: h.agentA.agentId,
+      viewerUserId: h.agentA.ownerUserId,
       sessionPolicy: 'per-message',
     });
 
@@ -448,7 +455,7 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
   it('客户端 sessionId 归属闸：指向他会话一律拒（MAJ-2-B，跨 agent=跨租户）', async () => {
     const h = await makeHarness();
     const registry = h.gateway.getRegistry()!;
-    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId });
+    registry.createBinding({ tenantId: h.tA, platform: 'chan-a', identity: 'u1', agentId: h.agentA.agentId, viewerUserId: h.agentA.ownerUserId });
 
     // 先给 agentB 建一个会话（B 租户资产），再让 A 的流量自报该会话 id
     const victim = 'victim-session';
@@ -474,5 +481,57 @@ describe('T4a 判据：两租户各自 bot 各路由到自己的 agent', () => {
     });
     expect(h.chanA.sent.map((r) => r.content)).toEqual(['AGENT_A_SYS']);
     expect((await h.store.load('own-session'))?.messages?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it('onWelcome 按连接身份过滤（M4）：租户收窄 / 平台 admin 全量 / config agent 归 DEFAULT 域', async () => {
+    const h = await makeHarness();
+    const registry = h.gateway.getRegistry()!;
+    // 注入一条系统 issue（断言 issues 按身份收窄有真实数据可比）
+    (h.gateway as unknown as { issueRegistry: { report: (i: unknown) => void } }).issueRegistry.report({
+      id: 'test:issue:1',
+      domain: 'other',
+      code: 'test_issue',
+      severity: 'warning',
+      status: 'open',
+    });
+
+    // ① 租户 A 成员（非平台 admin）：只见本租户 agent；config agent（host-agent，DEFAULT 域）不给他
+    const extA = h.chanA.onWelcome!({
+      tenantId: h.tA,
+      isPlatformAdmin: false,
+      userId: h.agentA.ownerUserId,
+    }) as { agents: Array<{ id: string }>; commands: unknown[]; issues: unknown[] };
+    const idsA = extA.agents.map((a) => a.id);
+    expect(idsA).toContain(h.agentA.agentId);
+    expect(idsA).not.toContain(h.agentB.agentId);
+    expect(idsA).not.toContain('host-agent');
+    // issues 是宿主运维面：租户身份收窄为 []
+    expect(extA.issues).toEqual([]);
+    // commands 是 UI 亲和项：照常下发（数据源在就有）
+    expect(Array.isArray(extA.commands)).toBe(true);
+
+    // ② 平台 admin：全量放行（含他租户 agent 与 config agent），issues 全量
+    const extAdmin = h.chanA.onWelcome!({
+      tenantId: h.tA,
+      isPlatformAdmin: true,
+      userId: h.agentA.ownerUserId,
+    }) as { agents: Array<{ id: string }>; issues: unknown[] };
+    const idsAdmin = extAdmin.agents.map((a) => a.id);
+    expect(idsAdmin).toEqual(expect.arrayContaining([h.agentA.agentId, h.agentB.agentId, 'host-agent']));
+    expect(extAdmin.issues.length).toBeGreaterThan(0);
+
+    // ③ DEFAULT 租户身份：config agent 可见（canSubscribe 同口径）
+    const extDefault = h.chanA.onWelcome!({
+      tenantId: 'default',
+      isPlatformAdmin: false,
+      userId: 'u-default',
+    }) as { agents: Array<{ id: string }> };
+    expect(extDefault.agents.map((a) => a.id)).toContain('host-agent');
+
+    // ④ 宿主面（identity=undefined）：全量
+    const extHost = h.chanA.onWelcome!() as { agents: Array<{ id: string }> };
+    expect(extHost.agents.map((a) => a.id)).toEqual(
+      expect.arrayContaining([h.agentA.agentId, h.agentB.agentId, 'host-agent']),
+    );
   });
 });

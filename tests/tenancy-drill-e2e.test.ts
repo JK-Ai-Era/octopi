@@ -402,8 +402,8 @@ describe('T5 双租户全流程演练（arch/multi-tenancy.md T5，站站相扣�
     // bot 凭证归属锚（Q11）：start 后补锚真实租户 id
     gateway.setChannelTenant('chan-a', tA);
     gateway.setChannelTenant('chan-b', tB);
-    registry.createBinding({ tenantId: tA, platform: 'chan-a', identity: 'u1', agentId: agentA.agentId });
-    registry.createBinding({ tenantId: tB, platform: 'chan-b', identity: 'u1', agentId: agentB.agentId });
+    registry.createBinding({ tenantId: tA, platform: 'chan-a', identity: 'u1', agentId: agentA.agentId, viewerUserId: userAId });
+    registry.createBinding({ tenantId: tB, platform: 'chan-b', identity: 'u1', agentId: agentB.agentId, viewerUserId: userBId });
 
     await gateway.send(msg('chan-a', 'u1', 'hi', 'm1'));
     await gateway.send(msg('chan-b', 'u1', 'hi', 'm2'));

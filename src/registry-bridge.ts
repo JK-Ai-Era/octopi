@@ -21,6 +21,7 @@
 import type { AgentRecord } from '@octopi-agent/engine/harness/governance/registry/types.js';
 import type { AgentDefinition } from '@octopi-agent/engine/harness/shared/types/agent-definition.js';
 import { agentHomeDir, agentWorkspaceDir } from '@octopi-agent/engine/paths.js';
+import { rm } from 'node:fs/promises';
 import { normalizeConfigRaw, resolveAgentDefinition } from './config.js';
 import { ensureAgentDirs, getOctopiHome } from './init.js';
 
@@ -47,6 +48,14 @@ export interface RegistryAgentBridge {
    * @throws definition 非法 JSON / 含禁用键 / 含 env 引用 / 配置校验失败（fail-loud）
    */
   materialize(record: AgentRecord): Promise<AgentDefinition>;
+
+  /**
+   * 回收家当（fork 3a 显式 purge 口）：删 `agents/<id>/` 与 `workspace/<tenant>/<id>/`。
+   * 缺省删除不调用（undo/取证优先，MIN-8）；仅 DELETE 携 purge=true 时触发。
+   *
+   * @param record - registry agent 记录（路径派生所需的身份锚）
+   */
+  purge(record: AgentRecord): Promise<void>;
 }
 
 /** 递归收集字符串值（env 引用扫描用） */
@@ -130,6 +139,15 @@ export function createRegistryAgentBridge(options: RegistryAgentBridgeOptions): 
       // 姿态。仅此宿主派生路径置位：`resolveAgentDefinition` 显式挑字段，definition JSON
       // （白名单）与 config 写入（字段面）都无法伪造。
       return { ...def, tenantId: record.tenantId, effectPolicyStandalone: true };
+    },
+
+    async purge(record: AgentRecord): Promise<void> {
+      // 显式回收（fork 3a）：只删记录派生的两个家当路径；路径由 engine/paths 单源
+      // 派生（不手拼），id 来自 registry 记录（非用户可控路径串）
+      const home = agentHomeDir(homeDir, record.agentId);
+      const workspace = agentWorkspaceDir(homeDir, record.tenantId, record.agentId);
+      await rm(home, { recursive: true, force: true });
+      await rm(workspace, { recursive: true, force: true });
     },
   };
 }

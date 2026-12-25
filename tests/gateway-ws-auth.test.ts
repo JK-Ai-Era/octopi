@@ -174,3 +174,121 @@ describe('WS chat host 认证面（A2 扩围，2026-11-27）', () => {
     ws.close();
   }, 15_000);
 });
+
+describe('WS welcome 未认证枚举收口（缺口账 §9.1）', () => {
+  let adapter: HttpChannelAdapter | undefined;
+
+  afterEach(async () => {
+    await adapter?.stop();
+    adapter = undefined;
+  });
+
+  it('apiKey 闸在场：welcome 骨架帧不带 agents/commands/issues 三键；auth_ok 后带扩展', async () => {
+    adapter = new HttpChannelAdapter({
+      port: 19194,
+      host: '127.0.0.1',
+      path: '/messages',
+      apiKey: 'k-test',
+      enableWebSocket: true,
+    });
+    // 与 gateway.registerChannel 注册的扩展同形（agents/commands/issues）
+    adapter.onWelcome = () => ({
+      agents: [{ id: 'a-1', model: 'm' }],
+      commands: [{ id: 'cmd-1' }],
+      issues: [{ id: 'iss-1' }],
+    });
+    await adapter.start(async () => {});
+
+    const ws = new WebSocket('ws://127.0.0.1:19194/ws');
+    const got: string[] = [];
+    ws.on('message', (d) => got.push(String(d)));
+    await new Promise<void>((resolve) => ws.on('open', () => resolve()));
+    await new Promise((r) => setTimeout(r, 150));
+
+    // 未认证时：connected 骨架帧不得含三键中任一（未认证枚举面）
+    const welcome = got.find((m) => m.includes('"connected"'));
+    expect(welcome).toBeTruthy();
+    const parsed = JSON.parse(welcome!) as Record<string, unknown>;
+    expect(parsed).not.toHaveProperty('agents');
+    expect(parsed).not.toHaveProperty('commands');
+    expect(parsed).not.toHaveProperty('issues');
+    expect(welcome).not.toContain('a-1');
+    expect(welcome).not.toContain('cmd-1');
+    expect(welcome).not.toContain('iss-1');
+
+    // auth 后：auth_ok 携带按身份的扩展
+    ws.send(JSON.stringify({ type: 'auth', token: 'k-test' }));
+    await new Promise((r) => setTimeout(r, 150));
+    const authOk = got.find((m) => m.includes('"auth_ok"'));
+    expect(authOk).toBeTruthy();
+    expect(authOk).toContain('a-1');
+    expect(authOk).toContain('cmd-1');
+    expect(authOk).toContain('iss-1');
+
+    ws.close();
+  }, 15_000);
+
+  it('无 apiKey 部署收到 registryToken：补发 welcome_ext 收窄（M4 welcome_ext 分支）', async () => {
+    const seen: Array<string | undefined> = [];
+    adapter = new HttpChannelAdapter({
+      port: 19196,
+      host: '127.0.0.1',
+      path: '/messages',
+      enableWebSocket: true,
+      resolveWsIdentity: (token) =>
+        token === 'tok-x' ? { tenantId: 't-x', isPlatformAdmin: false, userId: 'u-x' } : null,
+    });
+    adapter.onWelcome = (identity) => {
+      seen.push(identity?.tenantId);
+      return { agents: [{ id: identity ? 'narrowed' : 'host-face', model: 'm' }] };
+    };
+    await adapter.start(async () => {});
+
+    const ws = new WebSocket('ws://127.0.0.1:19196/ws');
+    const got: string[] = [];
+    ws.on('message', (d) => got.push(String(d)));
+    await new Promise<void>((resolve) => ws.on('open', () => resolve()));
+    await new Promise((r) => setTimeout(r, 150));
+
+    // 连接即已认证（宿主面）：connected 带全量扩展（§9.1 无准入闸语义）
+    const welcome = got.find((m) => m.includes('"connected"'));
+    expect(welcome).toContain('host-face');
+
+    // registryToken 收窄补发 welcome_ext（客户端以最新一次为准）
+    ws.send(JSON.stringify({ type: 'auth', registryToken: 'tok-x' }));
+    await new Promise((r) => setTimeout(r, 150));
+    const ext = got.find((m) => m.includes('"welcome_ext"'));
+    expect(ext).toBeTruthy();
+    expect(ext).toContain('narrowed');
+    expect(seen).toContain('t-x');
+
+    ws.close();
+  }, 15_000);
+
+  it('onWelcome 收到连接身份（auth_ok 下发时按身份收窄由 gateway 过滤）', async () => {
+    const seen: Array<string | undefined> = [];
+    adapter = new HttpChannelAdapter({
+      port: 19195,
+      host: '127.0.0.1',
+      path: '/messages',
+      apiKey: 'k-test',
+      enableWebSocket: true,
+      resolveWsIdentity: (token) =>
+        token === 'tok-x' ? { tenantId: 't-x', isPlatformAdmin: false, userId: 'u-x' } : null,
+    });
+    adapter.onWelcome = (identity) => {
+      seen.push(identity?.tenantId);
+      return { agents: [] };
+    };
+    await adapter.start(async () => {});
+
+    const ws = new WebSocket('ws://127.0.0.1:19195/ws');
+    ws.on('message', () => {});
+    await new Promise<void>((resolve) => ws.on('open', () => resolve()));
+    ws.send(JSON.stringify({ type: 'auth', token: 'k-test', registryToken: 'tok-x' }));
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect(seen).toContain('t-x');
+    ws.close();
+  }, 15_000);
+});

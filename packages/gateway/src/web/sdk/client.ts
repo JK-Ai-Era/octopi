@@ -3310,8 +3310,14 @@ export class OctopiClient {
     socket.addEventListener('open', () => {
       this.reconnectAttempt = 0;
       // Send auth via message instead of URL query parameter to avoid leaking credentials
-      if (this.options.apiKey) {
-        this.send({ type: 'auth', token: this.options.apiKey });
+      // registryToken 随 auth 帧带出（评审 MAJOR-3）：否则服务端只认 apiKey=宿主面，
+      // 租户收窄在真实客户端上不生效，auth_ok 会把全量 agent 列表发给租户用户
+      if (this.options.apiKey || this.options.registryToken) {
+        this.send({
+          type: 'auth',
+          ...(this.options.apiKey ? { token: this.options.apiKey } : {}),
+          ...(this.options.registryToken ? { registryToken: this.options.registryToken } : {}),
+        });
       }
       this.setConnectionState('connected');
     });
@@ -3401,8 +3407,15 @@ export class OctopiClient {
     }
     switch (envelope.type) {
       case 'connected':
-        this.lastWelcomeAgents = envelope.agents ?? [];
-        this.listeners.onWelcome?.(this.lastWelcomeAgents);
+      case 'auth_ok':
+      case 'welcome_ext':
+        // 欢迎扩展两段式（未认证枚举收口）：骨架帧 `connected` 不带 agents；
+        // 扩展随 `auth_ok`（认证后，按连接身份收窄）/ `welcome_ext`（无 apiKey 部署
+        // 的身份收窄补发）到达——同字段同语义，一并消费
+        if (envelope.agents) {
+          this.lastWelcomeAgents = envelope.agents;
+          this.listeners.onWelcome?.(this.lastWelcomeAgents);
+        }
         break;
       case 'accepted':
         this.listeners.onAccepted?.(envelope.sessionId, envelope.messageId, envelope.delivery);

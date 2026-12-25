@@ -98,6 +98,8 @@ export type HttpCustomRequestHandler = (req: IncomingMessage, res: ServerRespons
 export interface WsTenantIdentity {
   tenantId: string;
   isPlatformAdmin: boolean;
+  /** 身份主体（welcome 扩展的可见性收窄用；与 listAgents 的 owner 语义同口径） */
+  userId: string;
 }
 
 interface WsSession {
@@ -191,8 +193,9 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
   private wsSessions = new Set<WsSession>();
   /** 中止回调（由 Gateway 注册） */
   onAbort?: (sessionId: string) => void;
-  /** 欢迎消息扩展（由 Gateway 注册，返回额外数据合并到欢迎消息） */
-  onWelcome?: () => Record<string, unknown>;
+  /** 欢迎消息扩展（由 Gateway 注册，返回额外数据合并到欢迎消息）。
+   * 入参 = 本次下发时的连接身份：undefined=宿主面（全量），租户身份=按可见性收窄。 */
+  onWelcome?: (identity?: WsTenantIdentity) => Record<string, unknown>;
   /** 租户身份解析（auth.registryToken → 身份，§9.1-3） */
   private readonly resolveWsIdentity?: HttpAdapterOptions['resolveWsIdentity'];
   /** 订阅授权（租户身份连接的 session/agent 订阅校验） */
@@ -508,15 +511,24 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
       this.wsSessions.delete(session);
     });
 
-    // Send welcome
+    // Send welcome（WS 未认证枚举收口，缺口账 §9.1）：扩展（agents/commands/issues）
+    // 只随「已认证」下发——apiKey 闸在场时连接初始未认证，welcome 只发骨架帧，
+    // 扩展在 auth_ok 后按连接身份（宿主面全量 / 租户身份收窄）补发。
+    // 无 apiKey 部署连接即已认证（宿主面全量是其正确语义，§9.1）；此后 registryToken
+    // 收窄无法撤回已下发内容——该形态本身无准入闸，与 REST 宿主面同语义。
     const welcome: Record<string, unknown> = {
       type: 'connected',
       message: 'Octopi Gateway WebSocket connected',
       timestamp: Date.now(),
     };
-    // 合并 Gateway 提供的额外信息
-    if (this.onWelcome) {
-      try { Object.assign(welcome, this.onWelcome()); } catch { /* ignore */ }
+    if (session.authenticated && this.onWelcome) {
+      // 降级显式（评审 m3）：扩展构造失败不阻断连接，但要留排查入口——
+      // 静默吞会让「查询异常」与「该身份本就看不到 agent」不可区分
+      try {
+        Object.assign(welcome, this.onWelcome());
+      } catch (err) {
+        console.warn('[WS] welcome extension failed:', err);
+      }
     }
     ws.send(JSON.stringify(welcome));
   }
@@ -539,10 +551,31 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
       }
       if (this.apiKey && typeof msg.token === 'string' && safeEqual(msg.token, this.apiKey)) {
         session.authenticated = true;
-        session.ws.send(JSON.stringify({ type: 'auth_ok', ...(session.identity ? { tenantScoped: true } : {}) }));
+        const authOk: Record<string, unknown> = {
+          type: 'auth_ok',
+          ...(session.identity ? { tenantScoped: true } : {}),
+        };
+        // 认证完成后补发欢迎扩展（未认证枚举收口）：按连接身份收窄——
+        // 宿主面全量 / 租户身份按 listAgents 可见性（gateway 侧过滤）
+        if (this.onWelcome) {
+          try {
+            Object.assign(authOk, this.onWelcome(session.identity));
+          } catch (err) {
+            console.warn('[WS] welcome extension failed:', err);
+          }
+        }
+        session.ws.send(JSON.stringify(authOk));
       } else if (this.apiKey) {
         session.ws.send(JSON.stringify({ type: 'error', message: 'Unauthorized: invalid token', credential: 'apiKey' }));
         session.ws.close(4001, 'Unauthorized');
+      } else if (session.identity && this.onWelcome) {
+        // 无 apiKey 部署收到 registryToken 收窄：连接时已按宿主面发过扩展，
+        // 此处补发收窄后的（客户端以最新一次为准；宿主面语义本就全量可见）
+        try {
+          session.ws.send(JSON.stringify({ type: 'welcome_ext', ...this.onWelcome(session.identity) }));
+        } catch (err) {
+          console.warn('[WS] welcome extension failed:', err);
+        }
       }
       return;
     }

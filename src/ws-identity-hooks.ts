@@ -11,7 +11,7 @@ import { DEFAULT_TENANT_ID } from '@octopi-agent/core/types.js';
 
 /** 钩子依赖：gateway 的 registry 与会话读口（只读） */
 export interface WsIdentityHookDeps {
-  resolveToken: (token: string) => { tenantId: string; isPlatformAdmin: boolean } | null;
+  resolveToken: (token: string) => { tenantId: string; isPlatformAdmin: boolean; userId: string } | null;
   getSessionTenant: (sessionId: string) => Promise<string | undefined>;
   getAgentTenant: (agentId: string) => string | undefined;
   /** agent 的生效 effectPolicy.mode（A2 host 认证面闸；gateway.getAgentEffectiveMode） */
@@ -34,7 +34,13 @@ export function createWsIdentityHooks(deps: WsIdentityHookDeps): {
   return {
     resolveWsIdentity: (registryToken) => {
       const user = deps.resolveToken(registryToken);
-      return user ? { tenantId: user.tenantId, isPlatformAdmin: user.isPlatformAdmin } : null;
+      return user
+        ? {
+            tenantId: user.tenantId,
+            isPlatformAdmin: user.isPlatformAdmin,
+            userId: user.userId,
+          }
+        : null;
     },
     canSubscribe: async (target, identity) => {
       if (identity.isPlatformAdmin) return true;

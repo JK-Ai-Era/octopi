@@ -228,3 +228,52 @@ describe('OctopiClient HTTP 鉴权失败', () => {
     expect(failures[0]).toMatchObject({ reason: 'apiKey', source: 'http', baseUrl: 'http://gateway.test' });
   });
 });
+
+describe('OctopiClient WS auth 帧携带 registryToken（评审 MAJOR-3）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakeWebSocket.instances = [];
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setAuthFailureHandler(null);
+  });
+
+  it('双凭据时 auth 帧带 token + registryToken（否则租户收窄不生效、收口只在手写客户端成立）', () => {
+    const { client } = makeClient({ apiKey: 'k-1', registryToken: 'rt-1' });
+    client.connect();
+    const ws = FakeWebSocket.instances[0]!;
+    ws.simulateOpen();
+
+    const frames = ws.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+    const auth = frames.find((f) => f.type === 'auth');
+    expect(auth).toBeTruthy();
+    expect(auth!.token).toBe('k-1');
+    expect(auth!.registryToken).toBe('rt-1');
+  });
+
+  it('仅 registryToken（无 apiKey）也发 auth 帧（无 apiKey 部署的身份收窄入口）', () => {
+    const { client } = makeClient({ registryToken: 'rt-2' });
+    client.connect();
+    const ws = FakeWebSocket.instances[0]!;
+    ws.simulateOpen();
+
+    const frames = ws.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+    const auth = frames.find((f) => f.type === 'auth');
+    expect(auth).toBeTruthy();
+    expect(auth!.registryToken).toBe('rt-2');
+    expect(auth!.token).toBeUndefined();
+  });
+
+  it('无凭据不发 auth 帧（宿主面无闸连接）', () => {
+    const { client } = makeClient();
+    client.connect();
+    const ws = FakeWebSocket.instances[0]!;
+    ws.simulateOpen();
+
+    const frames = ws.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+    expect(frames.find((f) => f.type === 'auth')).toBeUndefined();
+  });
+});
