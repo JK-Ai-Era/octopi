@@ -38,6 +38,11 @@ export interface SessionHistoryQuery {
   roles?: MessageRole[];
   includeToolIo?: boolean;
   agentId?: string;
+  /**
+   * 调用方租户归属（MIN-4/M3）：在场则候选硬过滤 meta.tenantId 相等（检索不出界）；
+   * 缺省 = 宿主面全量语义。索引层预筛同步收口（性能面），安全面在 Port 候选/可见层。
+   */
+  tenantId?: string;
   sessionIds?: string[];
   since?: number;
   until?: number;
@@ -84,6 +89,8 @@ export interface SessionHistoryOpenRequest {
   sessionId: string;
   /** 当前 agent（ACL / participated 过滤） */
   agentId?: string;
+  /** 调用方租户归属（M3）：在场则租户硬闸（跨租户会话按不存在处理）；缺省 = 宿主面语义 */
+  tenantId?: string;
   aroundIndex?: number;
   aroundRef?: string;
   before?: number;
@@ -116,6 +123,9 @@ export interface SessionHistoryListFilter {
   agentId?: string;
   lifecycle?: string;
   limit?: number;
+  /** M3（评审 m2）：调用方租户（在场则按候选层口径预筛——meta 缺键 = 未知放行；
+   *  brief 面无全量 SessionData 可终判，硬闸语义在 loadSession（search/open）） */
+  tenantId?: string;
 }
 
 export interface SessionHistoryBrief {
@@ -147,6 +157,8 @@ export interface SessionIndexPrefilterQuery {
   mode: 'keyword' | 'phrase' | 'regex';
   roles?: string[];
   agentId?: string;
+  /** M3（MIN-4）：租户收口（在场则按 COALESCE(tenant_id,'default') 相等缩候选） */
+  tenantId?: string;
   sessionIds?: string[];
   since?: number;
   until?: number;

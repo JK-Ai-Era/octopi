@@ -1637,7 +1637,24 @@ export class Gateway {
       );
       const { getOctopiHome } = await import('@octopi-agent/engine/paths.js');
       const { join } = await import('node:path');
-      this.registry = await RegistryService.create({ dbPath: join(getOctopiHome(), 'registry.db') });
+      // M3 管理操作审计（缺口「谁改了谁的」）：registry 管理动作落专用 hash 链账本
+      // `audit/ops.registry.jsonl`（管理动作非 agent run 事件，不进 ops.<agentId>.jsonl；
+      // 同一 OpsAuditJournal 机制，gateway 进程 = 单写者）。单写者是**进程级约定**而非
+      // 强制（评审 m3）：同 OCTOPI_HOME 起第二个 gateway 会撞 seq——受 CLI pid 文件
+      // advisory 防护，多进程共写不在本账本保证内。sink 抛错由 service 降级申报，
+      // 不回滚管理动作。actorUserId 无主操作如实记 null（见 RegistryAuditRecord）。
+      const { OpsAuditJournal } = await import(
+        '@octopi-agent/engine/harness/extension/execution-environment/ops-audit.js'
+      );
+      const registryJournal = new OpsAuditJournal({
+        path: join(getOctopiHome(), 'audit', 'ops.registry.jsonl'),
+      });
+      this.registry = await RegistryService.create({
+        dbPath: join(getOctopiHome(), 'registry.db'),
+        auditSink: (record) => {
+          registryJournal.append('ops.registry.admin_action', { ...record });
+        },
+      });
       console.log('[Gateway] RegistryService ready (registry.db)');
       // 渠道锚校验（评审 MIN-9）：拼错的 tenantId 不静默降级 DEFAULT——启动期点名
       for (const [label, anchor] of this.channelTenants) {

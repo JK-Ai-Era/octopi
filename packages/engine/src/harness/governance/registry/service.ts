@@ -102,6 +102,8 @@ export interface CreateMountInput {
   consumerId: string;
   sourceType: MountSourceType;
   sourceId: string;
+  /** M3（评审 M5）：已知操作者（路由面传入）；缺省 null = 真无主（不编造） */
+  actorUserId?: UserId;
   /** session 挂载必填：反物化锚（消费会话所属 agent） */
   agentRef?: string;
 }
@@ -117,16 +119,62 @@ export interface CreateKnowledgeSourceInput {
    * 缺省自生成（纯定义面登记，暂无知识面行）。
    */
   sourceId?: string;
+  /** M3（评审 M5）：已知操作者（路由面传入）；缺省 null = 真无主（不编造） */
+  actorUserId?: UserId;
 }
 
 /** 保留字：platform 域哨兵不是真实租户（arch/multi-tenancy.md §6）——不得注册为租户 id */
 const RESERVED_TENANT_IDS = new Set(['platform']);
 
+/**
+ * 管理操作审计记录（M3「谁改了谁的」）。
+ *
+ * 词表 = 16 种**成员/资产管理写**（user_*、agent_*、binding_*、mount_*、knowledge_source_* 五族）。
+ * 边界（如实声明，勿读成全量写审计）：支撑原语 `ensureTenant`（装配播种）/`issueToken` /
+ * `revokeToken` / `setUserPassword`（被 user_created/reset 内部调用，动作级已覆盖）不在
+ * 词表——token 生命周期与装配写随 P2-5 audit 聚合面一并收编。
+ *
+ * actorUserId 为 null = 操作者真不可知（自注册/宿主面直调）或调用面未传——如实记
+ * null，不编造；路由面已知操作者的创建/删除入口经 input.actorUserId 传入。
+ */
+export interface RegistryAuditRecord {
+  action:
+    | 'user_registered'
+    | 'user_created'
+    | 'user_role_set'
+    | 'user_removed'
+    | 'user_password_reset'
+    | 'agent_created'
+    | 'agent_updated'
+    | 'agent_owner_transferred'
+    | 'agent_deleted'
+    | 'binding_created'
+    | 'binding_updated'
+    | 'binding_deleted'
+    | 'mount_created'
+    | 'mount_deleted'
+    | 'knowledge_source_created'
+    | 'knowledge_source_deleted';
+  /** 操作者（null = 无主/自注册） */
+  actorUserId: string | null;
+  /** 目标归属租户 */
+  tenantId: string;
+  targetType: 'user' | 'agent' | 'binding' | 'mount' | 'knowledge_source';
+  targetId: string;
+  /** 动作关键字段（如 role 旧→新、purge 标志） */
+  detail?: Record<string, unknown>;
+}
+
+/** 审计 sink（M3）：service 管理动作成功后回调；归属调用方（gateway 接 ops 账本） */
+export type RegistryAuditSink = (record: RegistryAuditRecord) => void;
+
 export class RegistryService {
   private db: RegistryDatabase;
+  private auditSink: RegistryAuditSink | undefined;
 
-  private constructor(db: RegistryDatabase) {
+  private constructor(db: RegistryDatabase, auditSink?: RegistryAuditSink) {
     this.db = db;
+    this.auditSink = auditSink;
   }
 
   /**
@@ -134,8 +182,34 @@ export class RegistryService {
    *
    * @param options - 透传 RegistryDatabase 选项（dbPath/wal/busyTimeoutMs）
    */
-  static async create(options?: RegistryDatabaseOptions): Promise<RegistryService> {
-    return new RegistryService(await RegistryDatabase.create(options));
+  static async create(
+    options?: RegistryDatabaseOptions & { auditSink?: RegistryAuditSink },
+  ): Promise<RegistryService> {
+    const { auditSink, ...dbOptions } = options ?? {};
+    return new RegistryService(await RegistryDatabase.create(dbOptions), auditSink);
+  }
+
+  /**
+   * 管理操作入账（M3）。边界如实声明：
+   * - **无 sink = 不自审计**（嵌入式/独立使用）：由装配方决定接不接——gateway 面
+   *   已接 `audit/ops.registry.jsonl`；CLI/onboarding 面未接 = 无管理审计（登记边界，
+   *   多进程共写同一 hash 链账本会撞 seq，单写者纪律优先于覆盖广度）。
+   * - sink 抛错不回滚管理操作（已生效）：降级形态 = 每次 console.warn 显式申报
+   *   （服务层没有 run 账本的 securityDegraded 通道；缺口要露出，不许静默）。
+   *
+   * @param record - 审计记录（谁改了谁的什么）
+   */
+  private recordAudit(record: RegistryAuditRecord): void {
+    if (!this.auditSink) return;
+    try {
+      this.auditSink(record);
+    } catch (err) {
+      // 显式降级申报：管理动作已生效但审计缺失——取证时本条目是空洞，必须可见
+      console.warn(
+        `[registry] admin audit DEGRADED (sink write failed, action "${record.action}" still applied):`,
+        err,
+      );
+    }
   }
 
   close(): void {
@@ -174,6 +248,14 @@ export class RegistryService {
       throw err;
     }
 
+    this.recordAudit({
+      action: 'user_registered',
+      actorUserId: null, // 自注册无操作者——如实记 null
+      tenantId,
+      targetType: 'user',
+      targetId: userId,
+      detail: { isPlatformAdmin: isFirst },
+    });
     return {
       tenant: { tenantId, name, createdAt: now },
       user: { userId, tenantId, name, isPlatformAdmin: isFirst, role: 'admin', createdAt: now },
@@ -253,6 +335,14 @@ export class RegistryService {
         record.createdAt,
         record.updatedAt,
       );
+    this.recordAudit({
+      action: 'agent_created',
+      actorUserId: input.ownerUserId,
+      tenantId: input.tenantId,
+      targetType: 'agent',
+      targetId: record.agentId,
+      detail: { name, visibility },
+    });
     return record;
   }
 
@@ -463,6 +553,22 @@ export class RegistryService {
         updated.updatedAt,
         updated.agentId,
       );
+    this.recordAudit({
+      action: isTransfer ? 'agent_owner_transferred' : 'agent_updated',
+      actorUserId: input.viewerUserId,
+      tenantId: record.tenantId,
+      targetType: 'agent',
+      targetId: record.agentId,
+      // 评审 m1：混改（转移+内容）只落一条记录——detail 携带全部变更面；
+      // definition/homeRef 变更（最有安全含义的改写）显式留痕，不再空 detail
+      detail: {
+        ...(isTransfer ? { ownerFrom: record.ownerUserId, ownerTo: ownerUserId } : {}),
+        ...(patch.visibility !== undefined ? { visibility: patch.visibility } : {}),
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.definition !== undefined ? { definitionChanged: true } : {}),
+        ...(patch.homeRef !== undefined ? { homeRefSet: patch.homeRef !== null } : {}),
+      },
+    });
     return updated;
   }
 
@@ -477,15 +583,31 @@ export class RegistryService {
   deleteAgent(input: { agentId: AgentId; viewerUserId: UserId }): boolean {
     const record = this.requireAgent(input.agentId);
     this.requireManageAuth(record, input.viewerUserId);
-    // 幽灵绑定防线（评审 MIN-12）：agent 消失后 bindings 行若留存，命中者会永久走
-    // 「绑定指向不可跑 agent」的弃收路径——删除时一并清掉，不留配置漂移
-    this.db.raw.prepare('DELETE FROM bindings WHERE agent_id = ?').run(record.agentId);
-    // mounts 级联（T3b 遗留①）：agent 挂载 + 反物化锚为本 agent 的 session 挂载
-    this.db.raw
-      .prepare('DELETE FROM mounts WHERE (consumer_type = ? AND consumer_id = ?) OR agent_ref = ?')
-      .run('agent', record.agentId, record.agentId);
-    const res = this.db.raw.prepare('DELETE FROM agents WHERE agent_id = ?').run(record.agentId);
-    return res.changes > 0;
+    // 事务包裹（评审 m4）：三级联删中途抛错不留「已删行 + 未落审计」的半状态
+    this.db.raw.exec('BEGIN');
+    let res: { changes?: number | bigint };
+    try {
+      // 幽灵绑定防线（评审 MIN-12）：agent 消失后 bindings 行若留存，命中者会永久走
+      // 「绑定指向不可跑 agent」的弃收路径——删除时一并清掉，不留配置漂移
+      this.db.raw.prepare('DELETE FROM bindings WHERE agent_id = ?').run(record.agentId);
+      // mounts 级联（T3b 遗留①）：agent 挂载 + 反物化锚为本 agent 的 session 挂载
+      this.db.raw
+        .prepare('DELETE FROM mounts WHERE (consumer_type = ? AND consumer_id = ?) OR agent_ref = ?')
+        .run('agent', record.agentId, record.agentId);
+      res = this.db.raw.prepare('DELETE FROM agents WHERE agent_id = ?').run(record.agentId);
+      this.db.raw.exec('COMMIT');
+    } catch (err) {
+      this.db.raw.exec('ROLLBACK');
+      throw err;
+    }
+    this.recordAudit({
+      action: 'agent_deleted',
+      actorUserId: input.viewerUserId,
+      tenantId: record.tenantId,
+      targetType: 'agent',
+      targetId: record.agentId,
+    });
+    return Number(res.changes ?? 0) > 0;
   }
 
   /**
@@ -546,6 +668,14 @@ export class RegistryService {
       }
       throw err;
     }
+    this.recordAudit({
+      action: 'binding_created',
+      actorUserId: input.viewerUserId,
+      tenantId: input.tenantId,
+      targetType: 'binding',
+      targetId: binding.bindingId,
+      detail: { platform, identity, agentId: input.agentId, sessionPolicy },
+    });
     return binding;
   }
 
@@ -598,6 +728,15 @@ export class RegistryService {
         mount.agentRef,
         mount.createdAt,
       );
+    this.recordAudit({
+      action: 'mount_created',
+      // M3（评审 M5）：路由面已知操作者则传入；缺省 null = 真无主（不编造）
+      actorUserId: input.actorUserId ?? null,
+      tenantId: input.tenantId,
+      targetType: 'mount',
+      targetId: mount.mountId,
+      detail: { consumerType: mount.consumerType, consumerId: mount.consumerId, sourceId: mount.sourceId },
+    });
     return mount;
   }
 
@@ -652,6 +791,16 @@ export class RegistryService {
     this.db.raw
       .prepare('INSERT INTO knowledge_sources (source_id, scope, tenant_id, name, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(source.sourceId, source.scope, source.tenantId, source.name, source.createdAt);
+    this.recordAudit({
+      action: 'knowledge_source_created',
+      // M3（评审 M5）：路由面已知操作者则传入；缺省 null = 真无主（不编造）
+      actorUserId: input.actorUserId ?? null,
+      // n5：platform 源落保留哨兵域（非真实租户）——按租户取证聚合时归 platform 切面
+      tenantId: source.tenantId ?? 'platform',
+      targetType: 'knowledge_source',
+      targetId: source.sourceId,
+      detail: { scope: source.scope, name },
+    });
     return source;
   }
 
@@ -665,10 +814,28 @@ export class RegistryService {
     sourceId: string;
     viewerTenantId: TenantId;
     isPlatformAdmin: boolean;
+    /** M3（评审 M5）：已知操作者（路由面传入）；缺省 null = 真无主（不编造） */
+    actorUserId?: UserId;
   }): boolean {
     const source = this.assertKnowledgeSourceAccess(input);
-    this.db.raw.prepare('DELETE FROM mounts WHERE source_id = ?').run(source.sourceId);
-    const res = this.db.raw.prepare('DELETE FROM knowledge_sources WHERE source_id = ?').run(source.sourceId);
+    // 事务包裹（评审 m4）：连带删 mounts 中途抛错不留半状态
+    this.db.raw.exec('BEGIN');
+    let res: { changes?: number | bigint };
+    try {
+      this.db.raw.prepare('DELETE FROM mounts WHERE source_id = ?').run(source.sourceId);
+      res = this.db.raw.prepare('DELETE FROM knowledge_sources WHERE source_id = ?').run(source.sourceId);
+      this.db.raw.exec('COMMIT');
+    } catch (err) {
+      this.db.raw.exec('ROLLBACK');
+      throw err;
+    }
+    this.recordAudit({
+      action: 'knowledge_source_deleted',
+      actorUserId: input.actorUserId ?? null,
+      tenantId: source.tenantId ?? 'platform',
+      targetType: 'knowledge_source',
+      targetId: source.sourceId,
+    });
     return Number(res.changes ?? 0) > 0;
   }
 
@@ -721,7 +888,7 @@ export class RegistryService {
    * @param input - mountId + 调用方租户
    * @returns 是否删除了记录
    */
-  deleteMount(input: { mountId: MountId; tenantId: TenantId }): boolean {
+  deleteMount(input: { mountId: MountId; tenantId: TenantId; actorUserId?: UserId }): boolean {
     const row = this.db.raw
       .prepare('SELECT tenant_id FROM mounts WHERE mount_id = ?')
       .get(input.mountId) as { tenant_id?: string } | undefined;
@@ -730,6 +897,13 @@ export class RegistryService {
       throw new Error('registry_cross_tenant: mount belongs to another tenant');
     }
     const res = this.db.raw.prepare('DELETE FROM mounts WHERE mount_id = ?').run(input.mountId);
+    this.recordAudit({
+      action: 'mount_deleted',
+      actorUserId: input.actorUserId ?? null,
+      tenantId: input.tenantId,
+      targetType: 'mount',
+      targetId: input.mountId,
+    });
     return Number(res.changes ?? 0) > 0;
   }
 
@@ -825,7 +999,18 @@ export class RegistryService {
     // 撤销目标全部 HTTP 会话 token（评审 m6：账号疑似泄漏的典型动作）。
     // 注意边界：已建立的 WS 连接持有缓存 identity，不受此撤销影响（复审 MINOR-2）——
     // 会话踢除随 WS 管理面补，此处只承诺 token 面
-    this.db.raw.prepare('DELETE FROM auth_tokens WHERE user_id = ?').run(input.userId);
+    const tokensRevoked = Number(
+      this.db.raw.prepare('DELETE FROM auth_tokens WHERE user_id = ?').run(input.userId).changes ?? 0,
+    );
+    this.recordAudit({
+      action: 'user_password_reset',
+      actorUserId: input.viewerUserId,
+      tenantId: target.tenantId,
+      targetType: 'user',
+      targetId: input.userId,
+      // n4：如实记撤销数量（无 token 可撤时恒真会误导取证）
+      detail: { tokensRevoked },
+    });
   }
 
   /**
@@ -896,6 +1081,8 @@ export class RegistryService {
     password?: string;
     isPlatformAdmin?: boolean;
     role?: UserRole;
+    /** M3（评审 M5）：已知操作者（路由面传入）；缺省 null = 真无主（不编造） */
+    actorUserId?: UserId;
   }): Promise<User> {
     const name = requireNonEmpty(input.name, 'user name');
     const role = input.role ?? (input.isPlatformAdmin ? 'admin' : 'member');
@@ -927,6 +1114,15 @@ export class RegistryService {
       this.db.raw.exec('ROLLBACK');
       throw err;
     }
+    this.recordAudit({
+      action: 'user_created',
+      // M3（评审 M5）：路由面已知操作者则传入；缺省 null = 真无主（不编造）
+      actorUserId: input.actorUserId ?? null,
+      tenantId: input.tenantId,
+      targetType: 'user',
+      targetId: userId,
+      detail: { name, role },
+    });
     return {
       userId,
       tenantId: input.tenantId,
@@ -994,6 +1190,14 @@ export class RegistryService {
       throw new Error('registry_last_admin: tenant must keep at least one admin');
     }
     this.db.raw.prepare('UPDATE users SET role = ? WHERE user_id = ?').run(input.role, input.userId);
+    this.recordAudit({
+      action: 'user_role_set',
+      actorUserId: input.viewerUserId,
+      tenantId: target.tenantId,
+      targetType: 'user',
+      targetId: input.userId,
+      detail: { roleFrom: target.role, roleTo: input.role },
+    });
     return { ...target, role: input.role };
   }
 
@@ -1032,6 +1236,13 @@ export class RegistryService {
       this.db.raw.prepare('DELETE FROM auth_tokens WHERE user_id = ?').run(input.userId);
       const res = this.db.raw.prepare('DELETE FROM users WHERE user_id = ?').run(input.userId);
       this.db.raw.exec('COMMIT');
+      this.recordAudit({
+        action: 'user_removed',
+        actorUserId: input.viewerUserId,
+        tenantId: target.tenantId,
+        targetType: 'user',
+        targetId: input.userId,
+      });
       return Number(res.changes ?? 0) > 0;
     } catch (err) {
       this.db.raw.exec('ROLLBACK');
@@ -1138,6 +1349,17 @@ export class RegistryService {
     this.db.raw
       .prepare('UPDATE bindings SET agent_id = ?, session_policy = ? WHERE binding_id = ?')
       .run(nextAgent, nextPolicy, binding.bindingId);
+    this.recordAudit({
+      action: 'binding_updated',
+      actorUserId: input.viewerUserId,
+      tenantId: input.tenantId,
+      targetType: 'binding',
+      targetId: binding.bindingId,
+      detail: {
+        ...(patch.agentId ? { agentFrom: binding.agentId, agentTo: nextAgent } : {}),
+        ...(patch.sessionPolicy ? { policyFrom: binding.sessionPolicy, policyTo: nextPolicy } : {}),
+      },
+    });
     return { ...binding, agentId: nextAgent, sessionPolicy: nextPolicy };
   }
 
@@ -1159,6 +1381,14 @@ export class RegistryService {
       this.requireBindingGhostAdmin(binding.tenantId, input.viewerUserId);
     }
     this.db.raw.prepare('DELETE FROM bindings WHERE binding_id = ?').run(input.bindingId);
+    this.recordAudit({
+      action: 'binding_deleted',
+      actorUserId: input.viewerUserId,
+      tenantId: input.tenantId,
+      targetType: 'binding',
+      targetId: input.bindingId,
+      detail: { agentId: binding.agentId, platform: binding.platform, identity: binding.identity },
+    });
     return true;
   }
 

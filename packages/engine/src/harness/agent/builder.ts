@@ -171,6 +171,8 @@ export interface ToolContextProvider {
     sessionId: string;
     agentId: string;
     runId?: string;
+    /** run 租户归属（检索/读取收口；缺省 = 宿主面全量语义） */
+    tenantId?: string;
     agentToolPolicy?: import('@octopi-agent/core/types.js').ToolPolicy;
     messages: import('@octopi-agent/core/types.js').Message[];
     cwd?: string;
@@ -232,6 +234,8 @@ class RuntimeToolContextProvider implements ToolContextProvider {
       return {
         ...scope.toolRuntime,
         runId: scope.runId,
+        // M3：租户归属随 run 注入（spread 覆盖不了——tenantId 在 principal 上不在 toolRuntime）
+        tenantId: scope.principal?.tenantId,
         cwd: scope.toolRuntime.cwd ?? this.cwd,
         fileEffects: scope.toolRuntime.fileEffects ?? unconfigured,
         memoryEffects: scope.toolRuntime.memoryEffects ?? unconfiguredMemory,
@@ -244,6 +248,7 @@ class RuntimeToolContextProvider implements ToolContextProvider {
         sessionId: scope.sessionId,
         agentId: scope.agentId,
         runId: scope.runId,
+        tenantId: scope.principal?.tenantId,
         messages: this.messages,
         cwd: this.cwd,
         fileEffects: unconfigured,
@@ -254,6 +259,8 @@ class RuntimeToolContextProvider implements ToolContextProvider {
     return {
       sessionId: this.sessionId,
       agentId: this.agentId,
+      // 无 RunScope = 无 run 身份：tenantId/runId 缺省是如实语义（宿主面全量），
+      // 不是遗漏——租户收口只对带身份的 run 生效
       messages: this.messages,
       cwd: this.cwd,
       fileEffects: unconfigured,

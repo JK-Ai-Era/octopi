@@ -1067,7 +1067,14 @@ export class RunHost implements RunBackend {
           // 三件套对齐（ops P2）：与 security_config_drift / kill_switch_active 同待遇——
           // 账本 + 观测 + run 通道报错。required 拒 run 是知识面故障下最响的事件，
           // 不得只留用户侧报错（监控盲区/审计缺口）。
-          const origin = { agentId: req.agentId, sessionId: req.sessionId };
+          // M3（评审 M3a）：准入拒绝补租户锚——触发源租户（Trigger.tenantId，与
+          // run principal 同源）；缺省不编造，由 recordAdmissionRefusal 分槽登记
+          const triggerTenant = req.triggers.find((t) => t.tenantId !== undefined)?.tenantId;
+          const origin = {
+            agentId: req.agentId,
+            sessionId: req.sessionId,
+            ...(triggerTenant === undefined ? {} : { tenantId: triggerTenant }),
+          };
           runner.recordAdmissionRefusal(
             gate.event,
             {

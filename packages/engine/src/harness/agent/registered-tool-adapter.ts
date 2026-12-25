@@ -63,6 +63,10 @@ export function registeredToolToAgentTool(tool: RegisteredTool): {
         const result = await tool.handler(handlerArgs, {
           sessionId: scope?.sessionId ?? 'unknown',
           agentId: scope?.agentId ?? 'unknown',
+          runId: scope?.runId,
+          // M3（评审 M4）：租户收口随 run 身份注入——本枚举点漏字段会让租户 run 拿
+          // undefined 退化宿主面全量（静默旁路）。逐字段枚举点漏字段已发生过多次。
+          tenantId: scope?.principal?.tenantId,
           messages: scope?.toolRuntime?.messages ?? [],
           // 模型输入模态镜像（P1 判据链）；显式传——逐字段枚举点漏字段已发生过两次
           modelInput: scope?.toolRuntime?.modelInput,

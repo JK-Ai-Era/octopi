@@ -6,6 +6,52 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.161.4 (2026-12-26)
+
+### feat(audit): tenant management plane M3 — ops ledger tenant keys, registry admin audit, session index tenant gate
+
+- **ops ledger tenant key** (gap #10): `recordOpsAudit` injects `data.origin.tenantId` at a
+  single point — priority: explicit caller value (never overwritten) > per-session slot
+  (no cross-labeling under concurrency) > instance slot; anchor source = `sessionTenantOf`
+  session ownership > run `principal.tenantId` > config (all three tiers tested). The key
+  lands inside `data.origin`, keeping the hash-chain top-level key whitelist intact
+  (`verifyOpsAuditChain` self-verifies the full chain); `recordAdmissionRefusal` takes
+  `tenantId` on its origin and registers the per-session slot (the path where the anchor is
+  not yet fixed before run start — run-host fills it from `Trigger.tenantId`).
+- **Management operation audit** (who changed whose): `RegistryService` gains
+  `RegistryAuditSink` injection + a single `recordAudit` point (sink failures **degrade
+  loudly** — warn carrying the action name — without rolling back the applied management
+  action; no sink = no self-audit, the CLI/onboarding faces are a documented boundary).
+  16 `RegistryAuditRecord` member/asset management writes (user_registered/created/
+  role_set/removed/password_reset, agent_created/updated/owner_transferred/deleted,
+  binding_created/updated/deleted, mount_created/deleted, knowledge_source_created/
+  deleted; the support primitives ensureTenant/issueToken/revokeToken/setUserPassword are
+  outside the vocabulary); `actorUserId` is threaded from the router face via input (known
+  actors are never dropped), genuinely ownerless actions record null. The gateway wires an
+  `audit/ops.registry.jsonl` hash-chain ledger at `RegistryService` construction (event
+  vocabulary `ops.registry.admin_action`; single-writer = the gateway process, a
+  process-level convention rather than an enforced guarantee).
+- **sessions.index.db tenant column + filtering** (MIN-4): `tenant_id` column on the
+  sessions table (CREATE for new databases, ALTER migration for existing ones); upsert
+  writes the `sessionTenantOf` projection (top-level authority, meta legacy fallback; only
+  when both are missing does it fall back to `DEFAULT_TENANT_ID`). The prefilter narrows
+  only on known-equal rows — unknown (NULL) rows pass through to the Port hard gate for the
+  final call instead of being excluded as `default` (prevents search false negatives on
+  migrated rows). The security surface lives in the Port: the `loadSession` tenant hard
+  gate is the single source (covers search/open; cross-tenant = not found), candidate
+  layer and SQL prefilter only narrow candidates; `ToolExecutionContext.tenantId` is
+  injected by the builder from `RunScope.principal?.tenantId`, session_search/session_read
+  pass `context.tenantId`, and the registered-tool-adapter enumeration point injects
+  through the same chain (including `runId`).
+- **Verification**: `tests/m3-audit-tenancy.test.ts` (12 cases: 16-action audit anchors +
+  explicit sink-degradation + actor propagation; three-tier `origin.tenantId` anchoring +
+  admission-refusal anchoring + chain self-verification; prefilter narrowing + legacy NULL
+  passthrough + hard-gate final call + backfill; Port hard gate + tools closure + top-level
+  `tenantId` single source; adapter injection chain). `tests/tenancy-drill-e2e.test.ts` T5
+  final-station assertion now includes `ops.registry.jsonl` (host-plane ledger, isolation
+  semantics unchanged). Full suite 7803 green (9 skipped, 7812 total), lint 0,
+  arch/check-sync green.
+
 ## v0.161.3 (2026-12-26)
 
 ### fix(engine): delegation attach keys on agent instance — hot-rebuilt agents keep delegate_* tools

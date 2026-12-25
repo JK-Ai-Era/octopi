@@ -4032,6 +4032,8 @@ export class WebApiRouter {
           name: body.name,
           ...(typeof body.password === 'string' && body.password ? { password: body.password } : {}),
           ...(body.role === 'admin' || body.role === 'member' ? { role: body.role } : {}),
+          // M3（评审 M5）：管理审计 actor = 调用面已知操作者
+          actorUserId: user.userId,
         });
         return this.json(res, 201, { ok: true, data: created });
       } catch (err) {
@@ -4346,6 +4348,8 @@ export class WebApiRouter {
           ...(scope === 'tenant' ? { tenantId: user.tenantId } : {}),
           name: body.name,
           sourceId: knowledgeId,
+          // M3（评审 M5）：管理审计 actor = 调用面已知操作者
+          actorUserId: user.userId,
         });
         return this.json(res, 201, { ok: true, data: source });
       } catch (err) {
@@ -4384,6 +4388,8 @@ export class WebApiRouter {
           sourceId,
           viewerTenantId: user.tenantId,
           isPlatformAdmin: user.isPlatformAdmin,
+          // M3（评审 M5）：管理审计 actor = 调用面已知操作者
+          actorUserId: user.userId,
         });
         return this.json(res, 200, { ok: true, data: { deleted } });
       } catch (err) {
@@ -4441,6 +4447,8 @@ export class WebApiRouter {
           sourceId: body.sourceId,
           // session 挂载的反物化锚（评审 MAJ-1：body.agentId 校验了却漏传 → 恒 400）
           ...(consumerType === 'session' ? { agentRef: String(body.agentId) } : {}),
+          // M3（评审 M5）：管理审计 actor = 调用面已知操作者
+          actorUserId: user.userId,
         });
         try {
           const client = await this.gateway.getKnowledgeClient();
@@ -4462,7 +4470,11 @@ export class WebApiRouter {
           }
         } catch (err) {
           // 补偿：物化失败撤定义记录（不留下无执法的挂载承诺）
-          registry.deleteMount({ mountId: mount.mountId, tenantId: user.tenantId });
+          registry.deleteMount({
+            mountId: mount.mountId,
+            tenantId: user.tenantId,
+            actorUserId: user.userId,
+          });
           return sendError(err);
         }
         return this.json(res, 201, { ok: true, data: mount });
@@ -4501,7 +4513,7 @@ export class WebApiRouter {
             'include',
           );
         }
-        const deleted = registry.deleteMount({ mountId, tenantId: user.tenantId });
+        const deleted = registry.deleteMount({ mountId, tenantId: user.tenantId, actorUserId: user.userId });
         return this.json(res, 200, { ok: true, data: { deleted } });
       } catch (err) {
         return sendError(err);

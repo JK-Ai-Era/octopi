@@ -33,6 +33,7 @@ import { HeuristicTokenEstimator } from '../context/index.js';
 import { collectToolAgers, collectToolArgAgers } from '../context/tool-result-aging.js';
 import { stripLegacyRichContent } from '../context/tool-result-body.js';
 import { OpsAuditJournal, OpsAuditFileExportSink, type OpsAuditEvent, type OpsAuditExportSink } from '../extension/execution-environment/ops-audit.js';
+import { sessionTenantOf } from '../session/tenant.js';
 import { getOctopiHome } from '../../paths.js';
 import { extractLayerQuery } from '../context/layer-types.js';
 import { buildMessageSlotView } from '../context/layer-snapshot.js';
@@ -691,6 +692,10 @@ export class SessionAwareRunner {
   private opsAuditAgentId?: string;
   /** ops P2：审计事件的 session 归属（写失败申报等无 run 载荷时用） */
   private opsAuditSessionId?: string;
+  /** M3（缺口 #10）：账目租户键锚（origin.tenantId 单点注入；取证聚合按租户切面） */
+  private opsAuditTenantId?: string;
+  /** M3 评审 M3c：按 session 分槽的租户锚——同 runner 并发多会话时实例槽会串标 */
+  private opsAuditTenantsBySession = new Map<string, string>();
   private effectRequireCredentialBindings = false;
   private effectHomeWrite: boolean | undefined;
   private effectShellEscape: "deny" | "confirm" | "allow" = "allow";
@@ -847,7 +852,25 @@ export class SessionAwareRunner {
       this.opsJournal = new OpsAuditJournal({ path });
     }
     try {
-      const entry = this.opsJournal.append(event, data);
+      // M3（缺口 #10）：账目统一补租户键（origin.tenantId）——优先序：调用方显式
+      // origin.tenantId（不覆写）> 事件 session 分槽（并发防串标，评审 M3c）> 实例槽。
+      // hash 覆盖 data 全部内容（canonicalJson）：补键不破链（历史条目逐条独立校验）。
+      const rawOrigin = data.origin;
+      // origin 非对象 = 载荷畸形（评审 n3）：不静默吞、不改写原值（丢审计数据），
+      // 显式降级申报后不注入租户键
+      const originOk = rawOrigin === undefined || rawOrigin === null || typeof rawOrigin === 'object';
+      if (!originOk) {
+        this.noteOpsDegradation(`ops_audit_origin_not_object: origin is ${typeof rawOrigin}, tenant key not injected`);
+      }
+      const origin = (originOk && rawOrigin ? rawOrigin : {}) as Record<string, unknown>;
+      const tenantKey =
+        (typeof origin.tenantId === 'string' ? origin.tenantId : undefined) ??
+        (typeof origin.sessionId === 'string'
+          ? this.opsAuditTenantsBySession.get(origin.sessionId)
+          : undefined) ??
+        this.opsAuditTenantId;
+      const payload = originOk && tenantKey ? { ...data, origin: { ...origin, tenantId: tenantKey } } : data;
+      const entry = this.opsJournal.append(event, payload);
       // ops P5 审计外送（原则 8：唯一不可抵赖档）：本地链防改写，外送防尾部截断/删除。
       // 外送失败不回滚本地账（已落链），但必须降级申报——丢外送就是丢不可抵赖性。
       const exporter = this.resolveOpsExporter();
@@ -886,11 +909,17 @@ export class SessionAwareRunner {
   recordAdmissionRefusal(
     event: OpsAuditEvent,
     data: Record<string, unknown>,
-    origin: { agentId: string; sessionId: string },
+    origin: { agentId: string; sessionId: string; tenantId?: string },
   ): void {
     // 账本按 agent 分文件：事件发生在 run 起点之前（如准入拒绝）时锚未落定，用 origin 补锚
     if (!this.opsAuditAgentId) this.opsAuditAgentId = origin.agentId;
     if (!this.opsAuditSessionId) this.opsAuditSessionId = origin.sessionId;
+    // M3 评审 M3b：显式 tenantId 每次登记进 session 分槽（不再只认首写）；实例槽仅作
+    // 无 session 事件的最后回退
+    if (origin.tenantId) {
+      this.opsAuditTenantsBySession.set(origin.sessionId, origin.tenantId);
+      if (!this.opsAuditTenantId) this.opsAuditTenantId = origin.tenantId;
+    }
     // 准入拒绝不受上一轮 run 的 effectOpsAudit 粘滞值影响（否则审计缺口重现）
     this.recordOpsAudit(event, data, { ignoreRunOverride: true });
     this.emitObserved({
@@ -1556,6 +1585,14 @@ export class SessionAwareRunner {
         // ops P2：账本 agent/session 锚先于首笔账（漂移记录）落定
         this.opsAuditAgentId = _agentId;
         this.opsAuditSessionId = sessionId;
+        // M3：租户键锚与 principal 归属同口径（会话归属优先 → claim → agent 归属）；
+        // 归属取值走 sessionTenantOf 单一取值点（`SessionData.tenantId ?? meta.tenantId`）
+        this.opsAuditTenantId =
+          sessionTenantOf(session) ?? effectiveRunConfig.principal?.tenantId ?? this.config.tenantId;
+        // 并发防串标（评审 M3c）：按 session 分槽，事件按 origin.sessionId 解析
+        if (this.opsAuditTenantId) {
+          this.opsAuditTenantsBySession.set(sessionId, this.opsAuditTenantId);
+        }
         // ops P2 §4.3/§8.4：安全配置漂移守卫——先于解析与探测判定（漂移是配置事实）。
         // 漂移 = 拒新 run + ops.config.security_changed，直至宿主重启/署名确认。
         const integrity = await this.config.securityIntegrity?.recheck();
@@ -2130,7 +2167,8 @@ export class SessionAwareRunner {
         principal: withTenantPrincipal(
           {
             ...(effectiveRunConfig.principal ?? {}),
-            ...(session.meta.tenantId === undefined ? {} : { tenantId: session.meta.tenantId }),
+            // M1（评审 n6 同源）：会话归属取值走 sessionTenantOf（`SessionData.tenantId ?? meta.tenantId`）
+            ...(sessionTenantOf(session) === undefined ? {} : { tenantId: sessionTenantOf(session) }),
           },
           this.config.tenantId,
         ),
@@ -3588,6 +3626,9 @@ export class SessionAwareRunner {
       id: sessionId,
       agentId,
       primaryAgentId: agentId,
+      // M1（评审 n6）：顶层 tenantId 与 meta 同落（权威字段 = 顶层；gateway
+      // resolveActorTenant 等只读顶层的消费面不再回落 default）
+      ...(tenantId === undefined ? {} : { tenantId: tenantId as NonNullable<SessionData['tenantId']> }),
       meta: {
         id: sessionId,
         agentId,

@@ -94,6 +94,8 @@ export function createSessionSearchTool(options: SessionHistoryToolOptions): Reg
         includeToolIo: args.include_tool_io === true,
         author: args.author as 'any' | 'self' | 'others' | undefined,
         agentId: context.agentId,
+        // M3（MIN-4）：租户随 run 身份注入（检索不出界）；缺省 = 宿主面语义
+        tenantId: context.tenantId,
         sessionIds: args.session_ids as string[] | undefined,
         since: args.since as number | undefined,
         until: args.until as number | undefined,
@@ -142,6 +144,8 @@ export function createSessionReadTool(options: SessionHistoryToolOptions): Regis
       const window = await options.history.open({
         sessionId: String(args.session_id ?? ''),
         agentId: context.agentId,
+        // M3（MIN-4）：跨租户会话按不存在处理（与 search 同闸）
+        tenantId: context.tenantId,
         aroundRef: args.around_ref as string | undefined,
         aroundIndex: args.around_index as number | undefined,
         before: args.before as number | undefined,

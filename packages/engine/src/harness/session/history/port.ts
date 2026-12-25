@@ -7,12 +7,14 @@
 
 import type { SessionStore } from '@octopi-agent/core/interfaces/session-store.js';
 import type { Message, SessionMeta } from '@octopi-agent/core/types.js';
+import { DEFAULT_TENANT_ID } from '@octopi-agent/core/types.js';
 import type { SessionData } from '../types.js';
 import { stripLegacyRichContent } from '../../context/tool-result-body.js';
 import type { SessionAclService } from '../../governance/session-acl/service.js';
 import type { EffectiveSessionRights, SessionParticipant, SessionRights } from '../../governance/session-acl/types.js';
 import { computeEffectiveRights } from '../../governance/session-acl/rights.js';
 import { sessionMatchesAgent } from '@octopi-agent/core/types/session.js';
+import { sessionTenantOf } from '../tenant.js';
 
 import type {
   HistoryArchiveSource,
@@ -37,6 +39,35 @@ import {
   matchFields,
   sessionScore,
 } from './score.js';
+
+/**
+ * M3（MIN-4）：租户收口判定（**硬闸口径**）。归属先经 `sessionTenantOf` 解析
+ * （`SessionData.tenantId ?? meta.tenantId`，单一取值点）；tenantId 在场才过滤（缺省 =
+ * 宿主面全量语义）；解析后仍无归属的存量会话按 default 域计（§5 渐进迁移）。
+ *
+ * @param resolvedTenantId - 已解析的会话归属租户（sessionTenantOf 的返回）
+ * @param tenantId - 调用方租户（undefined = 不收口）
+ * @returns true = 可见
+ */
+function tenantAllows(resolvedTenantId: string | undefined, tenantId: string | undefined): boolean {
+  if (tenantId === undefined) return true;
+  return (resolvedTenantId ?? DEFAULT_TENANT_ID) === tenantId;
+}
+
+/**
+ * 候选层租户预筛（**性能面，非安全面**）。meta 可能缺租户键（legacy 投影不同步，
+ * 权威在 `SessionData.tenantId`）——缺键 = 未知，放行给 loadSession 硬闸终判，
+ * 绝不按 default 域排除（否则权威租户会话在候选层就消失，检索假阴性；M2 评审）。
+ *
+ * @param metaTenantId - 候选 meta 的租户键（可能缺省 = 未知）
+ * @param tenantId - 调用方租户（undefined = 不收口）
+ * @returns true = 纳入候选
+ */
+function metaMayMatchTenant(metaTenantId: string | undefined, tenantId: string | undefined): boolean {
+  if (tenantId === undefined) return true;
+  if (metaTenantId === undefined) return true;
+  return metaTenantId === tenantId;
+}
 
 export interface SessionHistoryOptions {
   store: SessionStore<SessionData>;
@@ -156,7 +187,13 @@ class DefaultSessionHistoryPort implements SessionHistoryPort {
     for (const item of [...candidates.map((m) => ({ meta: m, source: 'hot' as const })),
       ...archiveExtras]) {
       searchedSessions++;
-      const loaded = await this.loadSession(item.meta.id, item.source, selfAgentId, query.includeArchived === true);
+      const loaded = await this.loadSession(
+        item.meta.id,
+        item.source,
+        selfAgentId,
+        query.includeArchived === true,
+        query.tenantId,
+      );
       if (!loaded) continue;
 
       const { messages } = loaded;
@@ -247,6 +284,7 @@ class DefaultSessionHistoryPort implements SessionHistoryPort {
       'hot',
       request.agentId,
       request.includeArchived === true,
+      request.tenantId,
     );
     if (!loaded) return null;
 
@@ -301,7 +339,11 @@ class DefaultSessionHistoryPort implements SessionHistoryPort {
   }
 
   async list(filter?: SessionHistoryListFilter): Promise<SessionHistoryBrief[]> {
-    const metas = await this.listCandidateMetas({ agentId: filter?.agentId });
+    const metas = await this.listCandidateMetas({
+      agentId: filter?.agentId,
+      // M3（评审 m2）：list 同过租户预筛（公开 Port 契约完整性；meta 缺键放行硬闸口径）
+      ...(filter?.tenantId === undefined ? {} : { tenantId: filter.tenantId }),
+    });
     const out: SessionHistoryBrief[] = [];
     for (const meta of metas) {
       if (filter?.lifecycle && (meta.lifecycle ?? 'active') !== filter.lifecycle) continue;
@@ -341,6 +383,7 @@ class DefaultSessionHistoryPort implements SessionHistoryPort {
         mode: query.mode ?? 'keyword',
         roles: query.roles?.map(String),
         agentId: agentId || undefined,
+        tenantId: query.tenantId,
         sessionIds: query.sessionIds,
         since: query.since,
         until: query.until,
@@ -362,12 +405,18 @@ class DefaultSessionHistoryPort implements SessionHistoryPort {
     sessionIds?: string[];
     since?: number;
     until?: number;
+    tenantId?: string;
   }): Promise<SessionMeta[]> {
     const scope = this.options.historyScope ?? 'participated';
     let metas = await this.options.store.list(
       scope === 'participated' && query.agentId ? { agentId: query.agentId } : undefined,
     );
 
+    // M3：候选层租户预筛（性能缩候选；缺键 = 未知放行，硬闸仍在 loadSession 单源）
+    if (query.tenantId !== undefined) {
+      const tenantId = query.tenantId;
+      metas = metas.filter((m) => metaMayMatchTenant(m.tenantId, tenantId));
+    }
     if (query.sessionIds?.length) {
       const allow = new Set(query.sessionIds);
       metas = metas.filter((m) => allow.has(m.id));
@@ -386,7 +435,7 @@ class DefaultSessionHistoryPort implements SessionHistoryPort {
   }
 
   private async listArchiveCandidates(
-    query: { query: string; sessionIds?: string[]; since?: number; until?: number },
+    query: { query: string; sessionIds?: string[]; since?: number; until?: number; tenantId?: string },
     agentId: string,
   ): Promise<Array<{ meta: SessionMeta; source: 'archive' }>> {
     const source = this.options.archiveSource;
@@ -406,6 +455,8 @@ class DefaultSessionHistoryPort implements SessionHistoryPort {
     for (const entry of entries) {
       const meta = entry.meta;
       if (query.sessionIds?.length && !query.sessionIds.includes(entry.sessionId)) continue;
+      // M3：冷备候选同租户预筛（loadSession 硬闸兜底；缺键 = 未知放行）
+      if (!metaMayMatchTenant(meta?.tenantId, query.tenantId)) continue;
       if (query.since != null && (meta?.updatedAt ?? 0) < query.since) continue;
       if (query.until != null && (meta?.updatedAt ?? 0) > query.until) continue;
       if (scope === 'participated') {
@@ -436,6 +487,7 @@ class DefaultSessionHistoryPort implements SessionHistoryPort {
     source: 'hot' | 'archive',
     agentId: string | undefined,
     includeArchived: boolean,
+    tenantId?: string,
   ): Promise<{
     session: SessionData;
     messages: Array<{ index: number; message: Message }>;
@@ -449,6 +501,10 @@ class DefaultSessionHistoryPort implements SessionHistoryPort {
       resolvedSource = 'archive';
       if (!session) return null;
     }
+    // M3（MIN-4）：租户硬闸——在场时跨租户按不存在处理（检索/读取不出界）；
+    // 缺省 = 宿主面全量语义。单源闸在加载层：search/open 及未来调用点全覆盖。
+    // 归属取值走 sessionTenantOf（单一取值点：`SessionData.tenantId ?? meta.tenantId`）。
+    if (!tenantAllows(sessionTenantOf(session), tenantId)) return null;
 
     const messages = this.visibleMessages(session, agentId);
     return { session, messages, source: resolvedSource };

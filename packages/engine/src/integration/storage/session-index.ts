@@ -11,8 +11,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import type { SessionData } from '@octopi-agent/engine/harness/session/types.js';
-import type { Message } from '@octopi-agent/core/types.js';
+import { DEFAULT_TENANT_ID, type Message } from '@octopi-agent/core/types.js';
 import { extractSearchableFields } from '@octopi-agent/engine/harness/session/history/score.js';
+import { sessionTenantOf } from '@octopi-agent/engine/harness/session/tenant.js';
 import type {
   SessionIndexBackend,
   SessionIndexCandidate,
@@ -172,7 +173,8 @@ class SqliteSessionIndex implements SessionIndexBackend {
         ended_at INTEGER,
         archived_at INTEGER,
         message_count INTEGER,
-        source TEXT NOT NULL DEFAULT 'hot'
+        source TEXT NOT NULL DEFAULT 'hot',
+        tenant_id TEXT
       );
       CREATE TABLE IF NOT EXISTS messages (
         session_id TEXT NOT NULL,
@@ -212,6 +214,11 @@ class SqliteSessionIndex implements SessionIndexBackend {
     if (!cols.some((c) => c.name === 'tail_fp')) {
       this.db.exec(`ALTER TABLE sessions ADD COLUMN tail_fp TEXT`);
     }
+    // M3（MIN-4）：租户列存量迁移（投影可重建，但迁移比重建便宜；NULL = 未回填，
+    // 预筛按「未知放行」处理、硬闸终判；回填由下一次 upsertFromSession / rebuild 覆盖）
+    if (!cols.some((c) => c.name === 'tenant_id')) {
+      this.db.exec(`ALTER TABLE sessions ADD COLUMN tenant_id TEXT`);
+    }
   }
 
   private tryEnableFts(): boolean {
@@ -249,8 +256,8 @@ class SqliteSessionIndex implements SessionIndexBackend {
         .prepare(
           `INSERT INTO sessions (
             session_id, agent_id, primary_agent_id, preferred_agent_id, participant_ids,
-            lifecycle, created_at, updated_at, ended_at, archived_at, message_count, source
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            lifecycle, created_at, updated_at, ended_at, archived_at, message_count, source, tenant_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(session_id) DO UPDATE SET
             agent_id = excluded.agent_id,
             primary_agent_id = excluded.primary_agent_id,
@@ -262,7 +269,8 @@ class SqliteSessionIndex implements SessionIndexBackend {
             ended_at = excluded.ended_at,
             archived_at = excluded.archived_at,
             message_count = excluded.message_count,
-            source = excluded.source`,
+            source = excluded.source,
+            tenant_id = excluded.tenant_id`,
         )
         .run(
           sessionId,
@@ -277,6 +285,9 @@ class SqliteSessionIndex implements SessionIndexBackend {
           data.lifecycle?.archivedAt ?? meta.archivedAt ?? null,
           messages.length,
           source,
+          // M3（MIN-4）：租户列落值走 sessionTenantOf 单一取值点
+          // （`SessionData.tenantId ?? meta.tenantId`）；两处皆缺才落 default 域
+          sessionTenantOf(data) ?? DEFAULT_TENANT_ID,
         );
 
       // 增量快路径：持久消息序列只追加且尾指纹未变 → 只插新增；
@@ -427,6 +438,14 @@ class SqliteSessionIndex implements SessionIndexBackend {
       )`);
       const aid = query.agentId;
       params.push(aid, aid, aid, `%"${aid}"%`);
+    }
+    if (query.tenantId !== undefined) {
+      // M3（MIN-4，评审 M2 修正）：预筛租户收口只做「已知相等」的缩候选——
+      // tenant_id IS NULL = 未回填的存量/未知行，**放行给 Port loadSession 硬闸终判**
+      // （硬闸走 sessionTenantOf 全量投影）。不当「确信 default」排除：否则权威租户
+      // 会话在候选层就消失（prefilter [] = 确信无命中、无回退扫描），检索假阴性。
+      where.push(`(s.tenant_id = ? OR s.tenant_id IS NULL)`);
+      params.push(query.tenantId);
     }
 
     const usesFts = textClauses.some((c) => c.includes('messages_fts MATCH'));

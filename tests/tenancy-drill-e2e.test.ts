@@ -558,10 +558,11 @@ describe('T5 双租户全流程演练（arch/multi-tenancy.md T5，站站相扣�
     expect(existsSync(fileA)).toBe(true);
     expect(existsSync(fileB)).toBe(true);
     const rootEntries = readdirSync(auditDir).sort();
-    // 租户段分区 = 两个租户；ops 台账在根（host-plane），不混入租户子树
+    // 租户段分区 = 两个租户；ops 台账在根（host-plane），不混入租户子树。
+    // M3 起含 ops.registry.jsonl（管理操作审计账本，gateway 进程单写者）
     expect(rootEntries.filter((f) => !f.startsWith('ops.'))).toEqual([tA, tB].sort());
     expect(rootEntries.filter((f) => f.startsWith('ops.')).sort()).toEqual(
-      [`ops.${agentA.agentId}.jsonl`, `ops.${agentB.agentId}.jsonl`].sort(),
+      [`ops.${agentA.agentId}.jsonl`, `ops.${agentB.agentId}.jsonl`, 'ops.registry.jsonl'].sort(),
     );
     // 记录代打租户与分区一致（MIN-3：分区≠记录会让按租户取证失去完整性）
     expect((JSON.parse(readFileSync(fileA, 'utf-8').trim()) as SubsystemRun).tenantId).toBe(tA);

@@ -36,7 +36,8 @@ export type OpsAuditEvent =
   | 'ops.escalation.requested'
   | 'ops.escalation.denied'
   | 'ops.privileged.exec'
-  | 'ops.kill_switch.tripped';
+  | 'ops.kill_switch.tripped'
+  | 'ops.registry.admin_action';
 
 /** 账本条目（hash 链节点） */
 export interface OpsAuditEntry {

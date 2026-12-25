@@ -197,6 +197,11 @@ export interface ToolExecutionContext {
    * 由 Runner 经 RunScope 注入。
    */
   runId?: string;
+  /**
+   * 本次 run 的租户归属（arch/multi-tenancy.md §4；Runner 经 principal 注入）。
+   * 缺省 = 宿主面语义（全量可见）；在场则检索/读取类工具强制按租户收口。
+   */
+  tenantId?: string;
   messages: import('./messages.js').Message[];
   abortSignal?: AbortSignal;
   cwd?: string;
