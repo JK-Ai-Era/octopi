@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.5 (2026-12-27)
+
+### feat(gateway): channel ask_user Q&A — H4 text slice
+
+- **Run origin tracking**: the gateway records the channel origin of each dispatched channel run (`sessionId → { channel, conversationId, senderId, messageId }`), written at dispatch and cleared when the run settles.
+- **Question delivery**: when `ask_user` arrives for a channel-originated run, the question (+ numbered `options` and a reply hint) is sent back to the origin channel conversation and registered as a single-flight pending channel question. A send failure withdraws the registration (logged; the Web UI path stays available).
+- **Answer capture (first-wins)**: inbound messages are checked before routing/dispatch — a text reply from the same conversation and the original sender claims the pending question as its answer (a bare number maps to the matching option text); other group members never claim it; resolved/cancelled questions never swallow messages.
+- **Lifecycle**: `resolvePendingQuestion` / `cancelPendingQuestions` / eviction drop the channel registration; cancellation sends a short notice to the channel.
+- **Deferred**: F6 card buttons (`sendCard`/`updateCard`/`cardAction` SPI) on top of this slice, and tool-approval callbacks (separate protocol surface).
+- **Verification**: `tests/plugin-channel.test.ts` (+1: channel ask_user delivery, same-sender numeric answer, non-sender ignored, cancel notice); `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,887 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.4 (2026-12-27)
 
 ### feat(feishu): forward more real content types (F5) + SDK outbound/safety config passthrough (F10)

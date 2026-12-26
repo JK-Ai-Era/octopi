@@ -1281,4 +1281,69 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
       await gateway.stop();
     }
   });
+
+  it('H4: ask_user for a channel-originated run asks in the channel; same-sender reply answers it first-wins', async () => {
+    const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
+    const sent: Array<{ conversationId: string; content: string }> = [];
+    let handler: ((msg: ChannelMessage) => Promise<void>) | undefined;
+    gateway.registerChannel({
+      name: 'chan-ask',
+      start: async (h) => {
+        handler = h;
+      },
+      send: async (reply) => {
+        sent.push({ conversationId: reply.conversationId, content: reply.content });
+      },
+      stop: async () => {},
+    });
+    await gateway.start();
+    const g = gateway as unknown as {
+      channelRunOrigins: Map<
+        string,
+        { channel: string; conversationId: string; senderId: string; messageId: string }
+      >;
+    };
+    g.channelRunOrigins.set('sess-ask', {
+      channel: 'chan-ask',
+      conversationId: 'oc_ask',
+      senderId: 'ou_ask',
+      messageId: 'om-q',
+    });
+    const answerP = gateway.askUser({
+      sessionId: 'sess-ask',
+      agentId: 'tester',
+      question: '继续吗？',
+      options: ['是', '否'],
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.content).toContain('继续吗？');
+    expect(sent[0]?.content).toContain('1. 是');
+    expect(sent[0]?.content).toContain('2. 否');
+    // 非原提问人（群聊其他人）不认领
+    await handler!({
+      id: 'om-other',
+      channel: 'chan-ask',
+      senderId: 'ou_other',
+      content: '2',
+      conversationId: 'oc_ask',
+      timestamp: 8,
+    });
+    // 原提问人回数字 → 映射到选项文本
+    await handler!({
+      id: 'om-ans',
+      channel: 'chan-ask',
+      senderId: 'ou_ask',
+      content: '2',
+      conversationId: 'oc_ask',
+      timestamp: 9,
+    });
+    await expect(answerP).resolves.toBe('否');
+    const cancelledP = gateway.askUser({ sessionId: 'sess-ask', agentId: 'tester', question: '再问？' });
+    await new Promise((r) => setTimeout(r, 0));
+    gateway.cancelPendingQuestions('sess-ask');
+    await expect(cancelledP).resolves.toBe('__ask_user_cancelled__');
+    expect(sent.some((m) => m.content.includes('问题已取消'))).toBe(true);
+    await gateway.stop();
+  });
 });

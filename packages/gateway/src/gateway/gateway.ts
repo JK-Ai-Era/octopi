@@ -644,6 +644,29 @@ export class Gateway {
   /** ask_user 待答（UI 答完 resolve 等待工具） */
   private pendingQuestions = new Map<string, PendingQuestionView>();
   private questionResolvers = new Map<string, (answer: string) => void>();
+  /**
+   * 渠道派发的 Run 来源（H4）：派发期间写入、Run 结束清理；ask_user 到达时
+   * 据此把问题送回原渠道会话，实现「IM 里问答」。
+   */
+  private channelRunOrigins = new Map<
+    string,
+    { channel: string; conversationId: string; senderId: string; messageId: string }
+  >();
+  /**
+   * 渠道侧待答问题（单飞：channel + conversationId → 问题）。
+   * 同会话同提问人的下一条文本消息 first-wins 认领为答案。
+   */
+  private channelPendingQuestions = new Map<
+    string,
+    {
+      questionId: string;
+      sessionId: string;
+      channel: string;
+      conversationId: string;
+      senderId: string;
+      options?: string[];
+    }
+  >();
   /** Client Tool（客户端能力 → tool 面）*/
   private clientToolRegistry = new ClientToolRegistry();
   private clientStreamTransport!: ClientStreamTransport;
@@ -8558,7 +8581,101 @@ export class Gateway {
       this.questionResolvers.set(id, resolve);
       this.evictOldQuestions();
       this.broadcastQuestionEvent(view);
+      // H4：来源是渠道 Run 时同步把问题送回渠道会话（失败降级为仅 Web UI，留痕）
+      void this.deliverQuestionToChannel(id, view);
     });
+  }
+
+  private channelQuestionKey(channel: string, conversationId: string): string {
+    return `${channel}:${conversationId.trim().toLowerCase()}`;
+  }
+
+  /** H4：把 ask_user 问题发到来源渠道（文本 + 编号选项），登记单飞待答。 */
+  private async deliverQuestionToChannel(
+    questionId: string,
+    view: PendingQuestionView,
+  ): Promise<void> {
+    const origin = this.channelRunOrigins.get(view.sessionId);
+    if (!origin) return;
+    const adapter = this.channels.get(origin.channel);
+    if (!adapter) return;
+    const key = this.channelQuestionKey(origin.channel, origin.conversationId);
+    if (this.channelPendingQuestions.has(key)) {
+      console.warn(
+        `[Gateway] ask_user channel delivery skipped: ${origin.channel}:${origin.conversationId} already has a pending question`,
+      );
+      return;
+    }
+    const lines = [view.question];
+    if (view.options && view.options.length > 0) {
+      lines.push('');
+      view.options.forEach((opt, i) => lines.push(`${i + 1}. ${opt}`));
+      lines.push('');
+      lines.push('Reply with the number or your answer.');
+    }
+    this.channelPendingQuestions.set(key, {
+      questionId,
+      sessionId: view.sessionId,
+      channel: origin.channel,
+      conversationId: origin.conversationId,
+      senderId: origin.senderId,
+      ...(view.options === undefined ? {} : { options: view.options }),
+    });
+    try {
+      await adapter.send({
+        channel: origin.channel,
+        conversationId: origin.conversationId,
+        content: lines.join('\n'),
+        replyToId: origin.messageId,
+      });
+    } catch (error) {
+      // 发送失败：撤回渠道待答登记，保留 Web UI 通道（留痕不静默）
+      this.channelPendingQuestions.delete(key);
+      console.warn(
+        `[Gateway] ask_user channel delivery failed (${origin.channel}:${origin.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /** 清理某问题的渠道待答登记；通知渠道时 fire-and-forget。 */
+  private dropChannelQuestion(questionId: string, notice?: string): void {
+    for (const [key, pending] of this.channelPendingQuestions) {
+      if (pending.questionId !== questionId) continue;
+      this.channelPendingQuestions.delete(key);
+      if (notice) {
+        const adapter = this.channels.get(pending.channel);
+        if (adapter) {
+          void adapter
+            .send({ channel: pending.channel, conversationId: pending.conversationId, content: notice })
+            .catch((error) => {
+              console.warn(
+                `[Gateway] ask_user channel notice failed (${pending.channel}:${pending.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
+              );
+            });
+        }
+      }
+    }
+  }
+
+  /**
+   * H4：渠道入站消息优先认领 ask_user 待答（同会话 + 同提问人，first-wins）；
+   * 纯数字回复映射到对应选项文本。返回 true = 已作为答案消费，不再派发新 Run。
+   */
+  private async tryClaimChannelQuestionAnswer(msg: ChannelMessage): Promise<boolean> {
+    const key = this.channelQuestionKey(msg.channel, msg.conversationId);
+    const pending = this.channelPendingQuestions.get(key);
+    if (!pending) return false;
+    if (msg.senderId !== pending.senderId) return false;
+    const content = String(msg.content ?? '').trim();
+    if (content === '') return false;
+    this.channelPendingQuestions.delete(key);
+    let answer = content;
+    if (pending.options && pending.options.length > 0 && /^\d+$/.test(content)) {
+      const idx = Number.parseInt(content, 10) - 1;
+      if (idx >= 0 && idx < pending.options.length) answer = pending.options[idx]!;
+    }
+    this.resolvePendingQuestion(pending.questionId, { answer });
+    return true;
   }
 
   /** 用户作答：标记 answered 并唤醒等待中的 ask_user */
@@ -8574,6 +8691,7 @@ export class Gateway {
 
     const resolve = this.questionResolvers.get(questionId);
     this.questionResolvers.delete(questionId);
+    this.dropChannelQuestion(questionId);
     resolve?.(input.answer);
     this.broadcastQuestionEvent(q);
     return q;
@@ -8593,6 +8711,7 @@ export class Gateway {
       q.updatedAt = now;
       const resolve = this.questionResolvers.get(id);
       this.questionResolvers.delete(id);
+      this.dropChannelQuestion(id, '问题已取消：本次运行已结束。');
       // 哨兵唤醒：工具侧识别为取消，不当作用户回答
       resolve?.(ASK_USER_CANCELLED);
       this.broadcastQuestionEvent(q);
@@ -8618,6 +8737,7 @@ export class Gateway {
       for (const q of oldest) {
         if (this.pendingQuestions.size <= MAX_QUESTIONS) break;
         this.pendingQuestions.delete(q.id);
+        this.dropChannelQuestion(q.id);
       }
     }
   }
@@ -8999,6 +9119,10 @@ export class Gateway {
     }
     console.log(`[Gateway] Inbound message from ${msg.channel}:${msg.senderId} ?"${msg.content.substring(0, 50)}..."`);
 
+    // H4: 渠道 ask_user 待答——同会话同提问人的下一条文本消息优先作为答案，
+    // first-wins 消费后不再派发新 Run（避免把回答当新问题跑一轮）。
+    if (await this.tryClaimChannelQuestionAnswer(msg)) return;
+
     // 1. 路由解析（①租户锚 ②绑定表；见 resolveInbound）
     const resolution = this.resolveInbound(msg);
     if (resolution.outcome === 'rejected') {
@@ -9278,6 +9402,12 @@ export class Gateway {
         });
     };
     setChannelTyping('start');
+    this.channelRunOrigins.set(routed.dispatchSessionId, {
+      channel: msg.channel,
+      conversationId: msg.conversationId,
+      senderId: msg.senderId,
+      messageId: msg.id,
+    });
     const dispatchResult = await dispatchChannelMessage({
       runtime: this.runtime,
       msg: {
@@ -9318,7 +9448,11 @@ export class Gateway {
         // 彻底失败的提示统一由下方 dispatchResult.status==='failed' 分支兜底：
         // 抛异常路径的 engine.error 不进事件流（onEvent 看不到），在此设哨兵会漏
       },
-    }).finally(() => setChannelTyping('stop'));
+    }).finally(() => {
+      setChannelTyping('stop');
+      const origin = this.channelRunOrigins.get(routed.dispatchSessionId);
+      if (origin && origin.messageId === msg.id) this.channelRunOrigins.delete(routed.dispatchSessionId);
+    });
 
     // trigger 去向延迟落账（review M5）：dispatch 结果已知才记账——failed/skipped
     // 如实记 inbox/trigger-failed，不假记 triggered
