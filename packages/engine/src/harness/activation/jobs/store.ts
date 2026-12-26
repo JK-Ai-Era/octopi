@@ -32,6 +32,9 @@ interface JobRunRow {
   model: string | null;
   result_summary: string | null;
   notify_error: string | null;
+  script_exit_code: number | null;
+  script_duration_ms: number | null;
+  output_path: string | null;
   created_at: number;
 }
 
@@ -61,6 +64,12 @@ function rowToRun(row: JobRunRow): JobRun {
   if (row.model != null) run.model = row.model;
   if (row.result_summary != null) run.resultSummary = row.result_summary;
   if (row.notify_error != null) run.notifyError = row.notify_error;
+  // scriptDurationMs 存在即表示脚本阶段跑过（exitCode 可为 null = 超时/被杀）
+  if (row.script_duration_ms != null) {
+    run.scriptDurationMs = row.script_duration_ms;
+    run.scriptExitCode = row.script_exit_code ?? null;
+  }
+  if (row.output_path != null) run.outputPath = row.output_path;
   return run;
 }
 
@@ -117,7 +126,22 @@ export class JobStore {
 
     const store = new JobStore(db);
     store.createTables();
+    store.migrateColumns();
     return store;
+  }
+
+  /** 存量库补列（CREATE TABLE IF NOT EXISTS 不会加列；幂等 ALTER） */
+  private migrateColumns(): void {
+    const cols = this.db.prepare('PRAGMA table_info(job_runs)').all() as Array<{ name: string }>;
+    const have = new Set(cols.map((c) => c.name));
+    const additions: Array<[string, string]> = [
+      ['script_exit_code', 'INTEGER'],
+      ['script_duration_ms', 'INTEGER'],
+      ['output_path', 'TEXT'],
+    ];
+    for (const [name, ddl] of additions) {
+      if (!have.has(name)) this.db.exec(`ALTER TABLE job_runs ADD COLUMN ${name} ${ddl}`);
+    }
   }
 
   private createTables(): void {
@@ -136,6 +160,9 @@ export class JobStore {
         model           TEXT,
         result_summary  TEXT,
         notify_error    TEXT,
+        script_exit_code  INTEGER,
+        script_duration_ms INTEGER,
+        output_path      TEXT,
         created_at      INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_job_runs_job
@@ -173,8 +200,9 @@ export class JobStore {
       .prepare(
         `INSERT INTO job_runs (
            id, job_id, session_id, trigger, planned_at, started_at, finished_at,
-           status, error, prompt_hash, model, result_summary, notify_error, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           status, error, prompt_hash, model, result_summary, notify_error,
+           script_exit_code, script_duration_ms, output_path, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         run.id,
@@ -190,6 +218,9 @@ export class JobStore {
         run.model ?? null,
         run.resultSummary ?? null,
         run.notifyError ?? null,
+        run.scriptExitCode ?? null,
+        run.scriptDurationMs ?? null,
+        run.outputPath ?? null,
         run.createdAt,
       );
   }
@@ -210,6 +241,9 @@ export class JobStore {
       finishedAt: number;
       resultSummary: string | null;
       notifyError: string | null;
+      scriptExitCode: number | null;
+      scriptDurationMs: number;
+      outputPath: string | null;
     }>,
   ): void {
     const sets: string[] = [];
@@ -241,6 +275,18 @@ export class JobStore {
     if (patch.notifyError !== undefined) {
       sets.push('notify_error = ?');
       params.push(patch.notifyError);
+    }
+    if (patch.scriptExitCode !== undefined) {
+      sets.push('script_exit_code = ?');
+      params.push(patch.scriptExitCode);
+    }
+    if (patch.scriptDurationMs !== undefined) {
+      sets.push('script_duration_ms = ?');
+      params.push(patch.scriptDurationMs);
+    }
+    if (patch.outputPath !== undefined) {
+      sets.push('output_path = ?');
+      params.push(patch.outputPath);
     }
     if (sets.length === 0) return;
     params.push(id);

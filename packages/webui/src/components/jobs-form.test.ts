@@ -8,6 +8,7 @@ import {
   everyToParts,
   jobFormFromDef,
   jobFormToInput,
+  scriptInputOf,
   type JobFormState,
 } from './JobsJobForm';
 import { transcriptAvailable, workspaceOpenable } from './JobsWorkspace';
@@ -54,6 +55,14 @@ describe('定时任务表单转换与预览', () => {
       notifyInstances: [],
       notifyTemplate: 'full',
       catchUp: 'fire_once',
+      scriptEnabled: false,
+      scriptCommand: '',
+      scriptArgsText: '',
+      scriptCwd: '',
+      scriptTimeoutMs: 0,
+      scriptWakeWhen: 'always',
+      scriptPromptOutputBytes: 0,
+      scriptMaxOutputBytes: 0,
     };
     const input = jobFormToInput(f);
     const back = jobFormFromDef({
@@ -112,5 +121,58 @@ describe('执行历史回放可见性判据（归档语义，2026-12-10 馈）',
     expect(workspaceOpenable({ session: { mode: 'fixed' } } as never)).toBe(true);
     expect(workspaceOpenable({ session: { mode: 'ephemeral', autoArchive: false } } as never)).toBe(false);
     expect(workspaceOpenable({ session: { mode: 'ephemeral' } } as never)).toBe(false);
+  });
+});
+
+describe('前置脚本门表单映射（arch/jobs.md 附录 A）', () => {
+  it('未启用不声明 script；启用后按字段输出，0 值省略，空命令视为未启用', () => {
+    const f = defaultJobForm([]);
+    expect(jobFormToInput(f).script).toBeUndefined();
+    const g: JobFormState = {
+      ...f,
+      scriptEnabled: true,
+      scriptCommand: 'node',
+      scriptArgsText: ' scripts/check.mjs \n\n--flag',
+      scriptCwd: 'scripts',
+      scriptTimeoutMs: 5000,
+      scriptWakeWhen: 'exitNonZero',
+      scriptPromptOutputBytes: 0,
+      scriptMaxOutputBytes: 2048,
+    };
+    expect(jobFormToInput(g).script).toEqual({
+      command: 'node',
+      args: ['scripts/check.mjs', '--flag'],
+      cwd: 'scripts',
+      timeoutMs: 5000,
+      wakeWhen: 'exitNonZero',
+      maxOutputBytes: 2048,
+    });
+    expect(scriptInputOf({ ...g, scriptCommand: '   ' })).toBeUndefined();
+  });
+
+  it('声明 → 表单 → 声明 round-trip 保真（纯脚本无 prompt）', () => {
+    const input = jobFormToInput({
+      ...defaultJobForm([]),
+      name: 'x',
+      prompt: '',
+      scriptEnabled: true,
+      scriptCommand: 'node',
+      scriptArgsText: 'a.js',
+      scriptWakeWhen: 'never',
+      scriptPromptOutputBytes: 4096,
+    });
+    const back = jobFormFromDef({
+      ...input,
+      id: 'job-1',
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+    } as never);
+    expect(back.scriptEnabled).toBe(true);
+    expect(back.scriptCommand).toBe('node');
+    expect(back.scriptArgsText).toBe('a.js');
+    expect(back.scriptWakeWhen).toBe('never');
+    expect(back.scriptPromptOutputBytes).toBe(4096);
+    expect(jobFormToInput(back).script).toEqual(input.script);
   });
 });

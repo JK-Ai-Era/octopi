@@ -64,6 +64,19 @@ export interface JobFormState {
   notifyInstances: string[];
   notifyTemplate: 'brief' | 'full';
   catchUp: 'skip' | 'fire_once';
+  /** 前置脚本门（arch/jobs.md 附录 A）：先跑脚本，再按 wakeWhen 决定是否唤起 Agent */
+  scriptEnabled: boolean;
+  scriptCommand: string;
+  /** 每行一个参数（不解析引号；复杂参数请写成脚本文件） */
+  scriptArgsText: string;
+  scriptCwd: string;
+  /** 0 = 服务端缺省（60s） */
+  scriptTimeoutMs: number;
+  scriptWakeWhen: 'always' | 'exitNonZero' | 'stdoutNonEmpty' | 'never';
+  /** 0 = 服务端缺省（16KB） */
+  scriptPromptOutputBytes: number;
+  /** 0 = 服务端缺省（1MB） */
+  scriptMaxOutputBytes: number;
 }
 
 export function defaultJobForm(agents: AgentSummary[]): JobFormState {
@@ -83,6 +96,14 @@ export function defaultJobForm(agents: AgentSummary[]): JobFormState {
     notifyInstances: [],
     notifyTemplate: 'brief',
     catchUp: 'skip',
+    scriptEnabled: false,
+    scriptCommand: '',
+    scriptArgsText: '',
+    scriptCwd: '',
+    scriptTimeoutMs: 0,
+    scriptWakeWhen: 'always',
+    scriptPromptOutputBytes: 0,
+    scriptMaxOutputBytes: 0,
   };
 }
 
@@ -106,11 +127,45 @@ export function jobFormFromDef(job: JobListItemDto['job']): JobFormState {
     notifyInstances: notify.instances ?? [],
     notifyTemplate: notify.template === 'full' ? 'full' : 'brief',
     catchUp: job.catchUp === 'fire_once' ? 'fire_once' : 'skip',
+    scriptEnabled: Boolean(job.script),
+    scriptCommand: job.script?.command ?? '',
+    scriptArgsText: (job.script?.args ?? []).join('\n'),
+    scriptCwd: job.script?.cwd ?? '',
+    scriptTimeoutMs: job.script?.timeoutMs ?? 0,
+    scriptWakeWhen: job.script?.wakeWhen ?? 'always',
+    scriptPromptOutputBytes: job.script?.promptOutputBytes ?? 0,
+    scriptMaxOutputBytes: job.script?.maxOutputBytes ?? 0,
+  };
+}
+
+/**
+ * 表单 → `script` 声明：未启用或未填命令 → 不声明（undefined）；0 值字段按服务端缺省省略。
+ *
+ * @param f - 表单状态
+ * @returns script 声明或 undefined
+ */
+export function scriptInputOf(f: JobFormState): JobInputDto['script'] | undefined {
+  const command = f.scriptCommand.trim();
+  if (!f.scriptEnabled || !command) return undefined;
+  const args = f.scriptArgsText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  return {
+    command,
+    ...(args.length > 0 ? { args } : {}),
+    ...(f.scriptCwd.trim() ? { cwd: f.scriptCwd.trim() } : {}),
+    ...(f.scriptTimeoutMs > 0 ? { timeoutMs: f.scriptTimeoutMs } : {}),
+    wakeWhen: f.scriptWakeWhen,
+    ...(f.scriptPromptOutputBytes > 0 ? { promptOutputBytes: f.scriptPromptOutputBytes } : {}),
+    ...(f.scriptMaxOutputBytes > 0 ? { maxOutputBytes: f.scriptMaxOutputBytes } : {}),
   };
 }
 
 export function jobFormToInput(f: JobFormState): JobInputDto {
+  const script = scriptInputOf(f);
   return {
+    ...(script ? { script } : {}),
     name: f.name.trim(),
     agentId: f.agentId,
     model: f.model,
@@ -139,13 +194,13 @@ export function jobFormToInput(f: JobFormState): JobInputDto {
 
 type Preview = { ok: true; times: number[] } | { ok: false; error: string };
 
-function computePreview(f: JobFormState, minIntervalText: string): Preview {
+function computePreview(f: JobFormState, minIntervalText: string, minIntervalMs: number): Preview {
   if (f.scheduleMode === 'interval') {
     const step = f.intervalValue * INTERVAL_UNITS[f.intervalUnit];
     if (!Number.isFinite(step) || step <= 0) {
       return { ok: false, error: minIntervalText };
     }
-    if (step < MIN_INTERVAL_MS) {
+    if (step < minIntervalMs) {
       return { ok: false, error: minIntervalText };
     }
     const base = Date.now();
@@ -164,7 +219,7 @@ function computePreview(f: JobFormState, minIntervalText: string): Preview {
       from = next;
     }
     const gaps = [times[0]! - Date.now(), times[1]! - times[0]!, times[2]! - times[1]!];
-    if (Math.min(...gaps) < MIN_INTERVAL_MS) {
+    if (Math.min(...gaps) < minIntervalMs) {
       return { ok: false, error: minIntervalText };
     }
     return { ok: true, times };
@@ -254,9 +309,17 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
   const set = <K extends keyof JobFormState>(key: K, value: JobFormState[K]): void =>
     setF((prev) => ({ ...prev, [key]: value }));
 
+  // 脚本门（arch/jobs.md 附录 A）：门阶段 / 纯脚本不烧 LLM → 最小间隔放宽到 1min
+  const gateCheap =
+    f.scriptEnabled && f.scriptCommand.trim() !== '' && (f.scriptWakeWhen !== 'always' || !f.prompt.trim());
   const preview = useMemo(
-    () => computePreview(f, t('jobs.form.minInterval')),
-    [f, t],
+    () =>
+      computePreview(
+        f,
+        gateCheap ? t('jobs.form.minIntervalScript') : t('jobs.form.minInterval'),
+        gateCheap ? 60_000 : MIN_INTERVAL_MS,
+      ),
+    [f, t, gateCheap],
   );
 
   return (
@@ -358,6 +421,7 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
                   })
                 : t('jobs.form.previewInvalid', { error: preview.error })}
             </div>
+            {gateCheap ? <div className="jobs-hint">{t('jobs.form.gateBudgetHint')}</div> : null}
           </fieldset>
 
           <fieldset className="jobs-fieldset">
@@ -410,6 +474,91 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
             />
             <span className="jobs-hint">{t('jobs.form.promptHint')}</span>
           </label>
+
+          <fieldset className="jobs-fieldset">
+            <legend>{t('jobs.form.script')}</legend>
+            <label className="jobs-radio">
+              <input
+                type="checkbox"
+                checked={f.scriptEnabled}
+                onChange={(e) => set('scriptEnabled', e.target.checked)}
+              />
+              {t('jobs.form.scriptEnable')}
+            </label>
+            {f.scriptEnabled ? (
+              <>
+                <label>
+                  {t('jobs.form.scriptCommand')}
+                  <input
+                    value={f.scriptCommand}
+                    onChange={(e) => set('scriptCommand', e.target.value)}
+                    placeholder="node scripts/check.mjs"
+                  />
+                </label>
+                <label>
+                  {t('jobs.form.scriptArgs')}
+                  <textarea
+                    rows={2}
+                    value={f.scriptArgsText}
+                    onChange={(e) => set('scriptArgsText', e.target.value)}
+                  />
+                </label>
+                <label>
+                  {t('jobs.form.scriptCwd')}
+                  <input
+                    value={f.scriptCwd}
+                    onChange={(e) => set('scriptCwd', e.target.value)}
+                    placeholder="scripts"
+                  />
+                </label>
+                <label>
+                  {t('jobs.form.scriptWakeWhen')}
+                  <select
+                    value={f.scriptWakeWhen}
+                    onChange={(e) =>
+                      set('scriptWakeWhen', e.target.value as JobFormState['scriptWakeWhen'])
+                    }
+                  >
+                    <option value="always">{t('jobs.form.scriptWakeAlways')}</option>
+                    <option value="exitNonZero">{t('jobs.form.scriptWakeExitNonZero')}</option>
+                    <option value="stdoutNonEmpty">{t('jobs.form.scriptWakeStdoutNonEmpty')}</option>
+                    <option value="never">{t('jobs.form.scriptWakeNever')}</option>
+                  </select>
+                </label>
+                <label>
+                  {t('jobs.form.scriptTimeoutMs')}
+                  <input
+                    type="number"
+                    min={0}
+                    value={f.scriptTimeoutMs}
+                    onChange={(e) => set('scriptTimeoutMs', Number(e.target.value))}
+                    className="jobs-num"
+                  />
+                </label>
+                <label>
+                  {t('jobs.form.scriptPromptOutputBytes')}
+                  <input
+                    type="number"
+                    min={0}
+                    value={f.scriptPromptOutputBytes}
+                    onChange={(e) => set('scriptPromptOutputBytes', Number(e.target.value))}
+                    className="jobs-num"
+                  />
+                </label>
+                <label>
+                  {t('jobs.form.scriptMaxOutputBytes')}
+                  <input
+                    type="number"
+                    min={0}
+                    value={f.scriptMaxOutputBytes}
+                    onChange={(e) => set('scriptMaxOutputBytes', Number(e.target.value))}
+                    className="jobs-num"
+                  />
+                </label>
+                <div className="jobs-hint">{t('jobs.form.scriptHint')}</div>
+              </>
+            ) : null}
+          </fieldset>
 
           <fieldset className="jobs-fieldset">
             <legend>{t('jobs.form.notify')}</legend>
@@ -502,7 +651,12 @@ export function JobFormDrawer(props: JobFormDrawerProps): React.ReactElement {
           <button
             type="button"
             className="btn-secondary"
-            disabled={props.submitting || !f.name.trim() || !f.prompt.trim() || !preview.ok}
+            disabled={
+              props.submitting ||
+              !f.name.trim() ||
+              (!f.prompt.trim() && !scriptInputOf(f)) ||
+              !preview.ok
+            }
             onClick={() => props.onSubmit(jobFormToInput(f))}
           >
             {props.mode === 'create' ? t('jobs.form.submitCreate') : t('jobs.form.submitSave')}

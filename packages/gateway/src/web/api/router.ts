@@ -1818,6 +1818,39 @@ export class WebApiRouter {
         }
       }
 
+      // 确认闸（arch/jobs.md 附录 A.4）：批准 / 拒绝 agent 创建的 script 任务
+      const jobApproveMatch = relativePath.match(/^\/jobs\/([^/]+)\/approve$/);
+      if (jobApproveMatch && method === 'POST') {
+        if (this.jobHostGate(res, this.jobAgentId(jobApproveMatch[1]))) return true;
+        const body = await this.readBody(req).catch(() => null);
+        const hash = (body as { expectedHash?: unknown } | null)?.expectedHash;
+        try {
+          const updated = this.gateway.approveJob(
+            jobApproveMatch[1],
+            typeof hash === 'string' ? hash : undefined,
+            this.approverIdentity ?? 'user',
+          );
+          return this.json(res, 200, { ok: true, data: updated });
+        } catch (err) {
+          return this.jobErrorResponse(res, err);
+        }
+      }
+      const jobRejectMatch = relativePath.match(/^\/jobs\/([^/]+)\/reject$/);
+      if (jobRejectMatch && method === 'POST') {
+        if (this.jobHostGate(res, this.jobAgentId(jobRejectMatch[1]))) return true;
+        const body = await this.readBody(req).catch(() => null);
+        const hash = (body as { expectedHash?: unknown } | null)?.expectedHash;
+        try {
+          const updated = this.gateway.rejectJob(
+            jobRejectMatch[1],
+            typeof hash === 'string' ? hash : undefined,
+          );
+          return this.json(res, 200, { ok: true, data: updated });
+        } catch (err) {
+          return this.jobErrorResponse(res, err);
+        }
+      }
+
       const jobOneMatch = relativePath.match(/^\/jobs\/([^/]+)$/);
       if (jobOneMatch && method === 'GET') {
         if (this.jobHostGate(res, this.jobAgentId(jobOneMatch[1]))) return true;

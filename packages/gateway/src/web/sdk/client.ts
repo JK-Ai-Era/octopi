@@ -350,6 +350,9 @@ export interface JobRunDto {
   model?: string;
   resultSummary?: string;
   notifyError?: string;
+  scriptExitCode?: number | null;
+  scriptDurationMs?: number;
+  outputPath?: string;
   createdAt: number;
 }
 
@@ -434,6 +437,17 @@ export interface EndpointInputDto {
   enabled?: boolean;
 }
 
+/** 前置脚本（script gate，arch/jobs.md 附录 A；镜像 engine JobScriptSpec） */
+export interface JobScriptDto {
+  command: string;
+  args?: string[];
+  cwd?: string;
+  timeoutMs?: number;
+  wakeWhen?: 'always' | 'exitNonZero' | 'stdoutNonEmpty' | 'never';
+  promptOutputBytes?: number;
+  maxOutputBytes?: number;
+}
+
 /** 定时任务声明入参（WebUI 表单面） */
 export interface JobInputDto {
   name: string;
@@ -447,6 +461,8 @@ export interface JobInputDto {
     compactAfterSuccess?: boolean;
   };
   prompt: string;
+  /** 前置脚本（可省略；省略 = 无脚本阶段） */
+  script?: JobScriptDto;
   notify?: {
     instances?: string[];
     template?: 'brief' | 'full';
@@ -466,8 +482,15 @@ export interface JobListItemDto {
     updatedAt: number;
     createdBy?: string;
     autoPaused?: { at: number; reason: string };
+    /** 确认闸（arch/jobs.md 附录 A.4）：待人工确认 */
+    pendingApproval?: { requestedAt: number; by: string; execFingerprint: string };
+    /** 人工批准记录（绑定执行指纹；指纹漂移即失效） */
+    approval?: { approvedBy: string; approvedAt: number; approvedFingerprint: string };
+    rejectedAt?: number;
   };
   hash: string;
+  /** 审批态（服务端单源投影；UI 只认这个字段，不在前端重算） */
+  approvalState: 'none' | 'approved' | 'pending';
   nextFireAt?: number;
   lastRun?: JobRunDto;
   consecutiveFailures: number;
@@ -2230,6 +2253,22 @@ export class OctopiClient {
   async deleteJob(id: string, expectedHash?: string): Promise<void> {
     const qs = expectedHash ? `?expectedHash=${encodeURIComponent(expectedHash)}` : '';
     await this.deleteJson(`/jobs/${encodeURIComponent(id)}${qs}`);
+  }
+
+  /** 批准确认闸（arch/jobs.md 附录 A.4）：批准绑定执行指纹并启用任务 */
+  async approveJob(id: string, expectedHash?: string): Promise<JobDetailDto> {
+    const data = await this.postJson(`/jobs/${encodeURIComponent(id)}/approve`, {
+      ...(expectedHash ? { expectedHash } : {}),
+    });
+    return data?.data as JobDetailDto;
+  }
+
+  /** 拒绝确认闸：保持 disabled + rejectedAt */
+  async rejectJob(id: string, expectedHash?: string): Promise<JobDetailDto> {
+    const data = await this.postJson(`/jobs/${encodeURIComponent(id)}/reject`, {
+      ...(expectedHash ? { expectedHash } : {}),
+    });
+    return data?.data as JobDetailDto;
   }
 
   /** 立即执行 */

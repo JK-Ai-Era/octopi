@@ -1571,10 +1571,22 @@ export class Gateway {
           resolveChannelKind,
         },
       );
+      const { agentWorkspaceDir } = await import('@octopi-agent/engine/paths.js');
       this.jobService = new JobService({
         jobsDir: join(getOctopiHome(), 'jobs'),
         dbPath: join(getOctopiHome(), 'jobs.db'),
         events: this.gatewayBus,
+        // 脚本门（arch/jobs.md 附录 A）：cwd 限定在任务所属 agent 的 workspace
+        resolveWorkspace: (job) => agentWorkspaceDir(getOctopiHome(), job.tenantId, job.agentId),
+        // 纯脚本 run / 门阶段未命中 / 脚本失败：走同一收尾管道（通知中心 + IM 通知）
+        onScriptSettled: (job, run, outcome) => {
+          void this.handleJobRunSettled(
+            job,
+            { metadata: { jobRunId: run.id } },
+            outcome,
+            run.resultSummary,
+          );
+        },
       });
       this.jobService.setWakeup(async (trigger, job) => {
         let mapped: { status: 'ran' | 'accepted' | 'skipped' | 'failed'; error?: string; reason?: string };
@@ -5206,6 +5218,8 @@ export class Gateway {
     schedule: Record<string, unknown>;
     session?: Record<string, unknown>;
     prompt: string;
+    /** 前置脚本（script gate，arch/jobs.md 附录 A） */
+    script?: Record<string, unknown>;
     notify?: Record<string, unknown>;
     catchUp?: string;
     /** 归属双字段（multi-tenancy §3）：显式入参，创建即写入 */
@@ -5238,6 +5252,7 @@ export class Gateway {
       'schedule',
       'session',
       'prompt',
+      'script',
       'notify',
       'catchUp',
       // 归属双字段（tenantId/ownerUserId）**不在可改清单**——归属创建即定（显式入参
@@ -5256,6 +5271,25 @@ export class Gateway {
   /** 删除任务（hash 乐观锁可选；执行历史保留） */
   deleteJob(id: string, expectedHash?: string): void {
     this.requireJobService().delete(id, expectedHash);
+  }
+
+  /** 批准确认闸（arch/jobs.md 附录 A.4）：批准绑定执行指纹并启用（仅 agent 创建的 script 任务） */
+  approveJob(
+    id: string,
+    expectedHash?: string,
+    actor?: string,
+  ): { job: Record<string, unknown>; hash: string } {
+    return this.requireJobService().approve(id, {
+      ...(expectedHash !== undefined ? { expectedHash } : {}),
+      ...(actor !== undefined ? { actor } : {}),
+    }) as unknown as { job: Record<string, unknown>; hash: string };
+  }
+
+  /** 拒绝确认闸：保持 disabled + rejectedAt（不自动删） */
+  rejectJob(id: string, expectedHash?: string): { job: Record<string, unknown>; hash: string } {
+    return this.requireJobService().reject(id, {
+      ...(expectedHash !== undefined ? { expectedHash } : {}),
+    }) as unknown as { job: Record<string, unknown>; hash: string };
   }
 
   // ── 通知端点（arch/notification-endpoints.md §3/§3.2）──
@@ -5476,13 +5510,15 @@ export class Gateway {
     job: import('@octopi-agent/engine/harness/activation/jobs/types.js').JobDefinition,
     trigger: { sessionId?: string; metadata?: { jobRunId?: string } },
     outcome: { status: 'ran' | 'accepted' | 'skipped' | 'failed'; error?: string; reason?: string },
+    summaryOverride?: string,
   ): Promise<void> {
     const runId = trigger.metadata?.jobRunId;
     try {
       // 1. 结果摘要：只取**本次 run** 的 assistant 产出。界定靠触发消息标记
       // （toTrigger 写入 run="<runId>"）——fixed 会话含用户私聊，绝不能把旧内容
   // 当本次结果外发；找不到标记则宁缺勿错（空摘要 + 通知写"无输出"）。
-      let summary = '';
+      // 无会话的纯脚本 run（summaryOverride）直接用它（脚本 stdout 摘要）。
+      let summary = summaryOverride ?? '';
       if (trigger.sessionId) {
         const session = await this.store.load(trigger.sessionId).catch(() => null);
         const messages = session?.messages ?? [];
@@ -5515,7 +5551,15 @@ export class Gateway {
       }
 
       // 2. IM 结果通知（通知中心是基座：run 行本身即通知；IM 为可选推送面）
-      const notifyError = await this.sendJobNotification(job, outcome, summary, runId);
+      // 脚本门 run：brief 通知带脚本退出码（arch/jobs.md 附录 A.3）
+      const runRow = runId ? this.jobService?.getRun(runId) : null;
+      const notifyError = await this.sendJobNotification(
+        job,
+        outcome,
+        summary,
+        runId,
+        runRow?.scriptExitCode,
+      );
       if (runId && notifyError) {
         this.jobService?.recordRunResult(runId, { notifyError });
       }
@@ -6004,6 +6048,7 @@ export class Gateway {
     outcome: { status: string; error?: string; reason?: string },
     summary: string,
     runId?: string,
+    scriptExitCode?: number | null,
   ): Promise<string | undefined> {
     // 路由解析（arch/notification-endpoints.md §5）：instances 逐项查端点注册表（配对闸），
     // 单数 instance/旧形状 channel+target 只读兼容归一；解析失败 fail-loud 进 notifyError。
@@ -6022,12 +6067,16 @@ export class Gateway {
       summary.length > FULL_LIMIT
         ? `${summary.slice(0, FULL_LIMIT)}\n…（已截断，共 ${summary.length} 字，完整结果见 WebUI）`
         : summary;
-    const brief = [
+    const briefLines = [
       `[${job.name}] ${ok ? '✓ 成功' : '✗ 败'} · ${job.id}${runId ? ` · ${runId}` : ''}`,
       ok
         ? summary.slice(0, 200) || '（本次执行无输出）'
         : `错误: ${outcome.error ?? outcome.reason ?? outcome.status}`,
-    ].join('\n');
+    ];
+    if (scriptExitCode !== undefined) {
+      briefLines.push(`脚本退出码: ${scriptExitCode ?? '—'}`);
+    }
+    const brief = briefLines.join('\n');
     const content =
       job.notify?.template === 'full' && ok ? `${brief}\n\n${fullText || '（本次执行无输出）'}` : brief;
 
@@ -6385,7 +6434,7 @@ export class Gateway {
       list: () => svc.list() as unknown as unknown[],
       get: (id: string) => svc.get(id),
       create: (input) => svc.create(input as never),
-      update: (id, mutate, expectedHash) => svc.update(id, mutate, expectedHash),
+      update: (id, mutate, expectedHash, opts) => svc.update(id, mutate, expectedHash, opts),
       runNow: (id) => svc.runNow(id),
       listRuns: (id, opts) => svc.listRuns(id, opts) as unknown as unknown[],
     };

@@ -144,6 +144,12 @@ export class JobRegistry {
     schedule: Record<string, unknown>;
     session?: Record<string, unknown>;
     prompt: string;
+    /** 前置脚本（script gate，arch/jobs.md 附录 A） */
+    script?: Record<string, unknown>;
+    /** 脚本作者（确认闸判据）：'agent' = agent 落笔需人工批准；'user' = 用户落笔 */
+    scriptAuthor?: 'user' | 'agent';
+    /** 初始启停（缺省 true）；agent 创建带 script 的任务由 JobService 传 false（确认闸） */
+    enabled?: boolean;
     notify?: Record<string, unknown>;
     catchUp?: string;
     /** 归属双字段（multi-tenancy §3；ownership 单源容缺 default）：显式入参写入 */
@@ -155,12 +161,14 @@ export class JobRegistry {
     const now = Date.now();
     const raw: Record<string, unknown> = {
       name: input.name,
-      enabled: true,
+      enabled: input.enabled ?? true,
       agentId: input.agentId,
       model: input.model ?? 'inherit',
       schedule: input.schedule,
       session: input.session ?? { mode: 'ephemeral' },
       prompt: input.prompt,
+      ...(input.script !== undefined ? { script: input.script } : {}),
+      ...(input.scriptAuthor !== undefined ? { scriptAuthor: input.scriptAuthor } : {}),
       notify: input.notify ?? { template: 'brief' },
       catchUp: input.catchUp ?? 'skip',
       onOverlap: 'skip',

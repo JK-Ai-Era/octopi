@@ -70,6 +70,19 @@ function durationText(run: JobRunDto): string {
   return sec >= 60 ? `${Math.floor(sec / 60)}m${sec % 60}s` : `${sec}s`;
 }
 
+/** 前置脚本声明的只读摘要（详情面板） */
+function scriptSummaryText(script: NonNullable<JobListItemDto['job']['script']>): string {
+  const lines = [
+    `${script.command}${script.args?.length ? ` ${script.args.join(' ')}` : ''}`,
+    ...(script.cwd ? [`cwd: ${script.cwd}`] : []),
+    `wakeWhen: ${script.wakeWhen ?? 'always'}`,
+    ...(script.timeoutMs ? [`timeoutMs: ${script.timeoutMs}`] : []),
+    ...(script.promptOutputBytes ? [`promptOutputBytes: ${script.promptOutputBytes}`] : []),
+    ...(script.maxOutputBytes ? [`maxOutputBytes: ${script.maxOutputBytes}`] : []),
+  ];
+  return lines.join('\n');
+}
+
 export interface JobsWorkspaceProps {
   /** 「在工作台打开」执行会话 */
   onOpenSession: (sessionId: string) => void;
@@ -254,6 +267,32 @@ export function JobsWorkspace(props: JobsWorkspaceProps): React.ReactElement {
     }
   };
 
+  const approve = async (item: JobListItemDto): Promise<void> => {
+    setBusyKey(item.job.id);
+    try {
+      await client.approveJob(item.job.id, item.hash);
+      showToast(t('jobs.toast.approved'));
+      await reload();
+    } catch (err) {
+      showToast(t('jobs.toast.actionError', { error: err instanceof Error ? err.message : String(err) }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const reject = async (item: JobListItemDto): Promise<void> => {
+    setBusyKey(item.job.id);
+    try {
+      await client.rejectJob(item.job.id, item.hash);
+      showToast(t('jobs.toast.rejected'));
+      await reload();
+    } catch (err) {
+      showToast(t('jobs.toast.actionError', { error: err instanceof Error ? err.message : String(err) }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const deleteJob = async (item: JobListItemDto): Promise<void> => {
     setBusyKey(item.job.id);
     try {
@@ -332,6 +371,9 @@ export function JobsWorkspace(props: JobsWorkspaceProps): React.ReactElement {
                   {item.job.createdBy?.startsWith('agent:') ? (
                     <span className="chip muted">{t('jobs.list.createdByAgent')}</span>
                   ) : null}
+                  {item.approvalState === 'pending' ? (
+                    <span className="chip warn">{t('jobs.list.pendingApproval')}</span>
+                  ) : null}
                   {item.job.autoPaused ? (
                     <span className="chip warn">{t('jobs.list.autoPaused')}</span>
                   ) : null}
@@ -366,7 +408,7 @@ export function JobsWorkspace(props: JobsWorkspaceProps): React.ReactElement {
                   <button
                     type="button"
                     className="btn-secondary"
-                    disabled={busyKey === selected.job.id}
+                    disabled={busyKey === selected.job.id || selected.approvalState === 'pending'}
                     onClick={() => void runNow(selected)}
                   >
                     {t('jobs.detail.runNow')}
@@ -395,6 +437,42 @@ export function JobsWorkspace(props: JobsWorkspaceProps): React.ReactElement {
               {selected.consecutiveFailures > 0 ? (
                 <div className="jobs-banner warn">
                   {t('jobs.detail.consecutiveFailures', { count: selected.consecutiveFailures })}
+                </div>
+              ) : null}
+
+              {selected.approvalState === 'pending' ? (
+                <div className="jobs-banner warn">
+                  <div>
+                    <strong>{t('jobs.detail.approvalTitle')}</strong>
+                  </div>
+                  <div className="jobs-hint">{t('jobs.detail.approvalHint')}</div>
+                  {selected.job.pendingApproval ? (
+                    <div className="jobs-hint">
+                      {selected.job.pendingApproval.by} ·{' '}
+                      {shortTime(selected.job.pendingApproval.requestedAt)} ·{' '}
+                      {selected.job.pendingApproval.execFingerprint}
+                    </div>
+                  ) : (
+                    <div className="jobs-hint">{t('jobs.detail.approvalStaleHint')}</div>
+                  )}
+                  <div className="jobs-inline">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={busyKey === selected.job.id}
+                      onClick={() => void approve(selected)}
+                    >
+                      {t('jobs.detail.approve')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      disabled={busyKey === selected.job.id}
+                      onClick={() => void reject(selected)}
+                    >
+                      {t('jobs.detail.reject')}
+                    </button>
+                  </div>
                 </div>
               ) : null}
 
@@ -450,6 +528,13 @@ export function JobsWorkspace(props: JobsWorkspaceProps): React.ReactElement {
                 <pre className="jobs-prompt">{selected.job.prompt}</pre>
               </div>
 
+              {selected.job.script ? (
+                <div>
+                  <span className="jobs-hint">{t('jobs.detail.script')}</span>
+                  <pre className="jobs-prompt">{scriptSummaryText(selected.job.script)}</pre>
+                </div>
+              ) : null}
+
               <div>
                 <strong>{t('jobs.detail.runs')}</strong>
                 {runsError ? <div className="jobs-banner error">{runsError}</div> : null}
@@ -470,6 +555,11 @@ export function JobsWorkspace(props: JobsWorkspaceProps): React.ReactElement {
                               ? t('jobs.run.triggerManual')
                               : t('jobs.run.triggerSchedule')}
                           </span>
+                          {run.scriptExitCode !== undefined ? (
+                            <span className="jobs-hint">
+                              {t('jobs.detail.scriptExit')}: {run.scriptExitCode ?? '—'}
+                            </span>
+                          ) : null}
                           {run.error ? (
                             <span className="archive-danger">{t('jobs.run.error')}: {run.error}</span>
                           ) : null}

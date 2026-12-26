@@ -33,6 +33,7 @@ export interface JobToolDeps {
     schedule: Record<string, unknown>;
     session?: Record<string, unknown>;
     prompt: string;
+    script?: Record<string, unknown>;
     notify?: Record<string, unknown>;
     catchUp?: string;
     /** 归属双字段（multi-tenancy §3）：显式入参写入（容缺 default） */
@@ -44,6 +45,7 @@ export interface JobToolDeps {
     id: string,
     mutate: (raw: Record<string, unknown>) => Record<string, unknown>,
     expectedHash?: string,
+    opts?: { actor?: string },
   ): { job: JobDefinition; hash: string };
   runNow(id: string): { run: JobRun; settled: Promise<JobRun> } | Promise<{ run: JobRun; settled: Promise<JobRun> }>;
   listRuns(id: string, opts?: { limit?: number; offset?: number }): unknown[];
@@ -65,6 +67,7 @@ const UPDATABLE_FIELDS = [
   'schedule',
   'session',
   'prompt',
+  'script',
   'catchUp',
 ] as const;
 
@@ -133,6 +136,7 @@ export async function executeJobToolAction(
         schedule: (args.schedule ?? {}) as Record<string, unknown>,
         ...(args.session ? { session: args.session as Record<string, unknown> } : {}),
         prompt: String(args.prompt ?? ''),
+        ...(args.script !== undefined ? { script: args.script as Record<string, unknown> } : {}),
         ...(args.notify ? { notify: args.notify as Record<string, unknown> } : {}),
         ...(args.catchUp === 'fire_once' ? { catchUp: 'fire_once' } : {}),
         // 归属随桥显式传入（multi-tenancy §3）：agent 建的任务归属 = actor 归属
@@ -161,6 +165,8 @@ export async function executeJobToolAction(
         jobId,
         (raw) => ({ ...raw, ...patch, updatedAt: Date.now() }),
         typeof args.expectedHash === 'string' ? args.expectedHash : undefined,
+        // actor=agent → 执行指纹变了就走确认闸（清批准 + pendingApproval + 停用）
+        { actor: `agent:${actor.agentId}` },
       );
     }
     case 'run_now': {
@@ -200,7 +206,7 @@ const SCHEDULE_PARAM: Record<string, ToolParameter> = {
   schedule: {
     type: 'object',
     description:
-      'Trigger mode (one of): {"cron":"0 9 * * *"} or {"every":"30m"}. Minimum interval ≥ 5 minutes.',
+      'Trigger mode (one of): {"cron":"0 9 * * *"} or {"every":"30m"}. Minimum interval ≥ 5 minutes (1 minute for pure-script / gate-only jobs whose wakeWhen is never / exitNonZero / stdoutNonEmpty).',
     required: true,
   },
 };
@@ -250,8 +256,14 @@ export function createJobToolDefinitions(bridge: JobToolBridge): RegisteredTool[
           ...SCHEDULE_PARAM,
           prompt: {
             type: 'string',
-            description: 'Task instruction executed at each fire.',
-            required: true,
+            description:
+              'Task instruction executed at each fire. May be omitted when `script` is given (pure script job, zero tokens).',
+            required: false,
+          },
+          script: {
+            type: 'object',
+            description:
+              'Optional pre-agent script gate: {command, args?, cwd?, timeoutMs?, wakeWhen?, promptOutputBytes?, maxOutputBytes?}. Runs via execFile (no shell) inside your workspace before the agent; wakeWhen decides whether the agent wakes: always | exitNonZero | stdoutNonEmpty | never (never = pure script, zero tokens). A script job created by an agent stays disabled (pendingApproval) until a human approves it in the Jobs page.',
           },
           model: {
             type: 'string',
@@ -270,7 +282,7 @@ export function createJobToolDefinitions(bridge: JobToolBridge): RegisteredTool[
       definition: {
         name: 'job_update',
         description:
-          'Update one of your scheduled jobs (name, schedule, prompt, enabled, session, notify, model). Pass expectedHash from job_get to avoid clobbering concurrent edits.',
+          'Update one of your scheduled jobs (name, schedule, prompt, enabled, session, script, model). Pass expectedHash from job_get to avoid clobbering concurrent edits. Any script you write or modify (including on a job the user created) becomes pendingApproval until a human approves it.',
         parameters: {
           jobId: { type: 'string', description: 'Job id to update.', required: true },
           expectedHash: {
@@ -280,6 +292,11 @@ export function createJobToolDefinitions(bridge: JobToolBridge): RegisteredTool[
           name: { type: 'string', description: 'New name.' },
           enabled: { type: 'boolean', description: 'Enable/pause the job.' },
           prompt: { type: 'string', description: 'New task instruction.' },
+          script: {
+            type: 'object',
+            description:
+              'New pre-agent script gate: {command, args?, cwd?, timeoutMs?, wakeWhen?, promptOutputBytes?, maxOutputBytes?}. Changing script/schedule/wakeWhen invalidates any human approval: the job is disabled and back to pendingApproval until a human re-approves it.',
+          },
           schedule: {
             type: 'object',
             description: 'New schedule: {"cron":"..."} or {"every":"..."}.',
