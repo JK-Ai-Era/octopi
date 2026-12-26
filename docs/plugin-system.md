@@ -372,6 +372,19 @@ api.registerChannel('feishu', async (context) => {
   (settings 体检). It is heavier than `status()`: call it on demand only, never
   from health polling; it must report honestly (`degraded` when the probe cannot
   confirm connectivity).
+- Outbound attachments ride an optional SPI face: an adapter that can send files
+  declares `capabilities.attachments: true` and maps `ChannelReply.attachments`
+  (host-validated absolute paths + `{ name?, mime?, kind?, sizeBytes? }`) to its
+  provider's media messages. The Host rejects attachment replies for adapters
+  that do not declare the capability (`attachments_unsupported`) — attachments
+  are never silently dropped. `send_message` accepts an `attachments` array
+  (paths under the calling session's workspace / session-attachments roots,
+  same path policy as `send_file`); inbound media may use the existing
+  `ChannelMessage.metadata.attachments` (`TriggerAttachmentRef[]`) contract.
+  Before dispatch the Host copies inbound files into the session attachment
+  area (`sessions/<sid>/attachments`) and rewrites `path` — a plugin state dir
+  is a transit area only, so images hydrate into the model and files stay
+  readable/sendable through the normal attachment roots.
 - Messages carry `channel === adapter.name`; replies and command short-replies
   route back through the same adapter. `channelBindings` key on the channel
   label, and `session.dmScope: "per-conversation"` keys sessions per chat (one

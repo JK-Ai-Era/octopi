@@ -28,6 +28,16 @@ import weixinPlugin, {
   normalizeRecentConversations,
   rememberConversationIn,
   parseJsonPreservingIds,
+  normalizeContextTokens,
+  rememberUserTokenIn,
+  aesEcbEncrypt,
+  aesEcbDecrypt,
+  aesEcbPaddedSize,
+  parseAesKeyBase64,
+  parseAesKeyHex,
+  pruneInboundDir,
+  extractInboundMediaItems,
+  safeFileName,
 } from '../plugins/weixin/index.mjs';
 import { expectRestrictedToOwner } from './helpers/file-mode.js';
 
@@ -196,10 +206,16 @@ describe('weixin plugin — message mapping', () => {
     expect(JSON.stringify(mapped)).not.toContain('ctx-secret-1');
   });
 
-  it('ignores the bot own messages (loop guard) and media-only content', () => {
+  it('ignores the bot own messages (loop guard); media-only maps with empty content; voice transcript becomes text', () => {
     const store = new Map<string, string>();
     expect(toChannelMessage('weixin', inboundMessage({ message_type: 2 }), store)).toBeNull();
-    expect(toChannelMessage('weixin', inboundMessage({ item_list: [{ type: 2, image_item: { media: {} } }] }), store)).toBeNull();
+    // 媒体消息现在可转发（content ''，附件由 poll loop 下载后挂 metadata.attachments）
+    const mediaOnly = toChannelMessage('weixin', inboundMessage({ item_list: [{ type: 2, image_item: { media: {} } }] }), store);
+    expect(mediaOnly?.content).toBe('');
+    expect(extractInboundMediaItems(inboundMessage({ item_list: [{ type: 2, image_item: { media: {} } }] }))).toHaveLength(1);
+    // 语音转写（voice_item.text）直接作为文本内容
+    const voice = toChannelMessage('weixin', inboundMessage({ item_list: [{ type: 3, voice_item: { text: '语音转写内容' } }] }), store);
+    expect(voice?.content).toBe('语音转写内容');
     expect(toChannelMessage('weixin', inboundMessage({ item_list: [] }), store)).toBeNull();
   });
 
@@ -1079,5 +1095,540 @@ describe('recent conversations (endpoint target picker source)', () => {
     expect(JSON.parse(readFileSync(sp, 'utf8')).recent_conversations).toEqual([
       { conversationId: 'conv-re', lastSeenMs: expect.any(Number) },
     ]);
+  });
+});
+
+
+// ─────────────────────────────────────────────────────────────
+// 4. media + context_token persistence
+// ─────────────────────────────────────────────────────────────
+
+/** Richer fake fetch for media tests: JSON API responses AND binary CDN responses. */
+function mediaTransport(opts: {
+  api: (url: string, body: Record<string, unknown>) => Record<string, unknown>;
+  upload?: (url: string, init: { body?: unknown }) => Response;
+  download?: (url: string) => Response;
+}) {
+  const calls: Array<{ url: string; json?: Record<string, unknown>; rawBody?: unknown }> = [];
+  const fetchImpl = async (
+    url: string,
+    init: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
+  ): Promise<Response> => {
+    if (typeof init.body === 'string') {
+      const body = JSON.parse(init.body) as Record<string, unknown>;
+      calls.push({ url, json: body });
+      const out = opts.api(url, body);
+      return new Response(JSON.stringify(out), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if ((init.method ?? 'GET') === 'POST') {
+      calls.push({ url, rawBody: init.body });
+      return opts.upload ? opts.upload(url, { body: init.body }) : new Response('', { status: 500 });
+    }
+    calls.push({ url });
+    return opts.download ? opts.download(url) : new Response('', { status: 500 });
+  };
+  return { fetch: fetchImpl as unknown as typeof globalThis.fetch, calls };
+}
+
+describe('weixin plugin — media and context_token persistence', () => {
+  const statePath = () => join(root, 'state-media.json');
+  const paired = () =>
+    JSON.stringify({ bot_token: 'tok-1', baseurl: BASEURL, get_updates_buf: 'buf-0' });
+
+  it('options.media defaults + validation', () => {
+    const opts = parseOptions({});
+    expect(opts.media).toEqual({
+      maxInboundBytes: 20 * 1024 * 1024,
+      maxOutboundBytes: 100 * 1024 * 1024,
+      retentionDays: 7,
+    });
+    expect(parseOptions({ media: { retentionDays: 0 } }).media.retentionDays).toBe(0);
+    expect(() => parseOptions({ media: 'x' })).toThrow(/media must be an object/);
+    expect(() => parseOptions({ media: { maxInboundBytes: 0 } })).toThrow(/maxInboundBytes/);
+    expect(() => parseOptions({ media: { maxOutboundBytes: 0 } })).toThrow(/maxOutboundBytes/);
+    expect(() => parseOptions({ media: { retentionDays: -1 } })).toThrow(/retentionDays/);
+    expect(() => parseOptions({ media: { nope: 1 } })).toThrow(/unknown media option/);
+  });
+
+  it('AES helpers: padded size, roundtrip, key parsing', () => {
+    expect(aesEcbPaddedSize(0)).toBe(16);
+    expect(aesEcbPaddedSize(15)).toBe(16);
+    expect(aesEcbPaddedSize(16)).toBe(32);
+    const key = Buffer.alloc(16, 7);
+    const plain = Buffer.from('hello weixin');
+    expect(aesEcbDecrypt(aesEcbEncrypt(plain, key), key).equals(plain)).toBe(true);
+    expect(parseAesKeyBase64(Buffer.from(key).toString('base64')).equals(key)).toBe(true);
+    expect(
+      parseAesKeyBase64(Buffer.from(key.toString('hex'), 'utf8').toString('base64')).equals(key),
+    ).toBe(true);
+    expect(parseAesKeyHex(key.toString('hex')).equals(key)).toBe(true);
+    expect(() => parseAesKeyBase64(Buffer.from('short').toString('base64'))).toThrow(/aes_key/);
+    expect(() => parseAesKeyHex('zz')).toThrow(/aeskey/);
+  });
+
+  it('context_token helpers: normalize + cap (oldest evicted)', () => {
+    expect(
+      normalizeContextTokens({ a: 'tok-a', b: { token: 'tok-b', updatedAt: 5 }, c: { token: '' } }),
+    ).toEqual({
+      a: { token: 'tok-a', updatedAt: 0 },
+      b: { token: 'tok-b', updatedAt: 5 },
+    });
+    const map: Record<string, { token: string; updatedAt: number }> = {};
+    rememberUserTokenIn(map, 'u1', 't1', 1, 2);
+    rememberUserTokenIn(map, 'u2', 't2', 2, 2);
+    rememberUserTokenIn(map, 'u3', 't3', 3, 2);
+    expect(Object.keys(map)).toEqual(['u2', 'u3']);
+  });
+
+  it('inbound context_token is persisted per user and reused after restart without replyToId', async () => {
+    writeFileSync(statePath(), paired());
+    const t = fakeTransport();
+    let polls = 0;
+    t.on((url) => {
+      if (url.includes('getupdates')) {
+        polls += 1;
+        return polls === 1
+          ? { ret: 0, msgs: [inboundMessage()], get_updates_buf: 'buf-1' }
+          : { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+      }
+      return { ret: 0 };
+    });
+    const first = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    await first.start(async () => {});
+    await flush();
+    await first.stop();
+    const persisted = JSON.parse(readFileSync(statePath(), 'utf8'));
+    expect(persisted.context_tokens['user@im.wechat']).toMatchObject({ token: 'ctx-secret-1' });
+
+    // 重启：新适配器从 state 读回 context_tokens，主动发送（无 replyToId）仍带 token
+    const t2 = fakeTransport();
+    const second = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t2));
+    await second.start(async () => {});
+    await second.send({ channel: 'weixin', conversationId: 'user@im.wechat', content: 'after restart' });
+    const sent = t2.calls.find((c) => c.url.includes('sendmessage'));
+    const sentMsg = sent?.body as { msg?: Record<string, unknown> } | undefined;
+    expect(sentMsg?.msg?.context_token).toBe('ctx-secret-1');
+    await second.stop();
+  });
+
+  it('re-login clears persisted context_tokens (protocol: clear on re-login)', async () => {
+    writeFileSync(
+      statePath(),
+      JSON.stringify({
+        bot_token: 'tok-1',
+        baseurl: BASEURL,
+        get_updates_buf: 'buf-0',
+        context_tokens: { 'user@im.wechat': { token: 'ctx-old', updatedAt: 1 } },
+      }),
+    );
+    const t = fakeTransport();
+    let polls = 0;
+    t.on((url) => {
+      if (url.includes('getupdates')) {
+        polls += 1;
+        if (polls === 1) return { ret: 0, errcode: -14, errmsg: 'expired' };
+        return { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+      }
+      if (url.includes('get_bot_qrcode')) return { ret: 0, qrcode: 'qr-re', qrcode_img_content: 'QR' };
+      if (url.includes('get_qrcode_status')) return { ret: 0, status: 'confirmed', bot_token: 'tok-2', baseurl: BASEURL };
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    await adapter.start(async () => {});
+    await flush();
+    await flush();
+    await flush();
+    await adapter.stop();
+    const persisted = JSON.parse(readFileSync(statePath(), 'utf8'));
+    expect(persisted.context_tokens ?? {}).toEqual({});
+  });
+
+  it('outbound media: upload flow (getuploadurl → AES-128-ECB CDN POST → one-item sendmessage)', async () => {
+    writeFileSync(statePath(), paired());
+    const { createHash } = await import('node:crypto');
+    const md5 = (b: Buffer) => createHash('md5').update(b).digest('hex');
+    const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const fileBytes = Buffer.from('pdf-hello');
+    const videoBytes = Buffer.from('video-bytes');
+    const imagePath = join(root, 'pic.png');
+    const filePath = join(root, '报告.txt');
+    const videoPath = join(root, 'clip.mp4');
+    writeFileSync(imagePath, imageBytes);
+    writeFileSync(filePath, fileBytes);
+    writeFileSync(videoPath, videoBytes);
+    let uploads = 0;
+    const uploadBodies: unknown[] = [];
+    const mt = mediaTransport({
+      api: (url) => {
+        if (url.includes('getuploadurl')) {
+          return { ret: 0, upload_param: `up-${uploads + 1}`, upload_full_url: '' };
+        }
+        if (url.includes('sendmessage')) return { ret: 0, message_id: 777 };
+        return { ret: 0 };
+      },
+      upload: (_url, init) => {
+        uploads += 1;
+        uploadBodies.push(init.body);
+        return new Response('', { status: 200, headers: { 'x-encrypted-param': `enc-${uploads}` } });
+      },
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), {
+      fetch: mt.fetch,
+      logger: silentLogger,
+      sleep: () => new Promise<void>((r) => setImmediate(r)),
+      randomId: () => 'rid-media',
+      stateDir: join(root, 'wx-state'),
+    });
+    await adapter.start(async () => {});
+    const receipt = await adapter.send({
+      channel: 'weixin',
+      conversationId: 'user@im.wechat',
+      content: '看附件',
+      attachments: [
+        { path: imagePath, kind: 'image', name: 'pic.png' },
+        { path: filePath, kind: 'file', name: '报告.txt' },
+        { path: videoPath, kind: 'video', name: 'clip.mp4' },
+      ],
+    });
+    expect(receipt).toEqual({ providerMessageId: '777' });
+    const sendCalls = mt.calls.filter((c) => c.url.includes('sendmessage'));
+    expect(sendCalls).toHaveLength(4); // 文本 + 图片 + 文件 + 视频（每条一个 item）
+    expect((sendCalls[0]?.json?.msg as Record<string, unknown>)?.item_list).toEqual([
+      { type: 1, text_item: { text: '看附件' } },
+    ]);
+    const uploadCalls = mt.calls.filter((c) => c.url.includes('getuploadurl'));
+    expect(uploadCalls).toHaveLength(3);
+    expect(uploadCalls.map((c) => c.json?.media_type)).toEqual([1, 3, 2]);
+    const firstUpload = uploadCalls[0]!.json!;
+    expect(firstUpload).toMatchObject({
+      media_type: 1,
+      to_user_id: 'user@im.wechat',
+      rawsize: imageBytes.length,
+      filesize: aesEcbPaddedSize(imageBytes.length),
+      no_need_thumb: true,
+    });
+    expect(firstUpload.rawfilemd5).toBe(md5(imageBytes));
+    expect(firstUpload.aeskey).toMatch(/^[0-9a-f]{32}$/);
+    expect(uploadBodies[0]).toBeInstanceOf(Uint8Array);
+    expect((uploadBodies[0] as Uint8Array).length).toBe(aesEcbPaddedSize(imageBytes.length));
+    expect(mt.calls.some((c) => c.url.includes('/c2c/upload?encrypted_query_param=up-1&filekey='))).toBe(true);
+    const imageItem = (sendCalls[1]!.json!.msg as { item_list: Array<Record<string, unknown>> }).item_list[0];
+    expect(imageItem).toEqual({
+      type: 2,
+      image_item: {
+        media: {
+          encrypt_query_param: 'enc-1',
+          aes_key: Buffer.from(firstUpload.aeskey as string, 'utf8').toString('base64'),
+          encrypt_type: 1,
+        },
+        mid_size: aesEcbPaddedSize(imageBytes.length),
+        hd_size: aesEcbPaddedSize(imageBytes.length),
+      },
+    });
+    const fileUpload = uploadCalls[1]!.json!;
+    const fileItem = (sendCalls[2]!.json!.msg as { item_list: Array<Record<string, unknown>> }).item_list[0];
+    expect(fileItem).toEqual({
+      type: 4,
+      file_item: {
+        media: {
+          encrypt_query_param: 'enc-2',
+          aes_key: Buffer.from(fileUpload.aeskey as string, 'utf8').toString('base64'),
+          encrypt_type: 1,
+        },
+        file_name: '报告.txt',
+        len: String(fileBytes.length),
+        md5: md5(fileBytes),
+      },
+    });
+    const videoUpload = uploadCalls[2]!.json!;
+    expect(videoUpload).toMatchObject({ media_type: 2, rawsize: videoBytes.length });
+    const videoItem = (sendCalls[3]!.json!.msg as { item_list: Array<Record<string, unknown>> }).item_list[0];
+    expect(videoItem).toEqual({
+      type: 5,
+      video_item: {
+        media: {
+          encrypt_query_param: 'enc-3',
+          aes_key: Buffer.from(videoUpload.aeskey as string, 'utf8').toString('base64'),
+          encrypt_type: 1,
+        },
+        video_size: aesEcbPaddedSize(videoBytes.length),
+        video_md5: md5(videoBytes),
+      },
+    });
+    await adapter.stop();
+  });
+
+  it('outbound audio attachment is rejected before any message is sent (no partial send)', async () => {
+    writeFileSync(statePath(), paired());
+    const audioPath = join(root, 'voice.mp3');
+    writeFileSync(audioPath, 'mp3');
+    const mt = mediaTransport({
+      api: (url) => (url.includes('sendmessage') ? { ret: 0, message_id: 1 } : { ret: 0 }),
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), {
+      fetch: mt.fetch,
+      logger: silentLogger,
+      sleep: () => new Promise<void>((r) => setImmediate(r)),
+      randomId: () => 'rid-audio',
+      stateDir: join(root, 'wx-state-audio'),
+    });
+    await adapter.start(async () => {});
+    await expect(
+      adapter.send({
+        channel: 'weixin',
+        conversationId: 'user@im.wechat',
+        content: 'caption',
+        attachments: [{ path: audioPath, kind: 'audio', name: 'voice.mp3' }],
+      }),
+    ).rejects.toThrow(/outbound voice is not supported/);
+    expect(mt.calls.filter((c) => c.url.includes('sendmessage'))).toHaveLength(0);
+    await adapter.stop();
+  });
+
+  it('mid-batch provider failure surfaces partial_delivery (1 of 2 parts already delivered)', async () => {
+    writeFileSync(statePath(), paired());
+    const imgPath = join(root, 'partial.png');
+    writeFileSync(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]));
+    let uploads = 0;
+    let sends = 0;
+    const mt = mediaTransport({
+      api: (url) => {
+        if (url.includes('getuploadurl')) return { ret: 0, upload_param: 'up-p', upload_full_url: '' };
+        if (url.includes('sendmessage')) {
+          sends += 1;
+          return sends === 1 ? { ret: 0, message_id: 11 } : { ret: -2, errmsg: 'denied' };
+        }
+        return { ret: 0 };
+      },
+      upload: () => {
+        uploads += 1;
+        return new Response('', { status: 200, headers: { 'x-encrypted-param': `enc-${uploads}` } });
+      },
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), {
+      fetch: mt.fetch,
+      logger: silentLogger,
+      sleep: () => new Promise<void>((r) => setImmediate(r)),
+      randomId: () => 'rid-part',
+      stateDir: join(root, 'wx-state-part'),
+    });
+    await adapter.start(async () => {});
+    await expect(
+      adapter.send({
+        channel: 'weixin',
+        conversationId: 'user@im.wechat',
+        content: 'cap',
+        attachments: [{ path: imgPath, kind: 'image', name: 'partial.png' }],
+      }),
+    ).rejects.toThrow(/partial_delivery: 1 of 2 parts already delivered/);
+    expect(sends).toBe(2);
+    await adapter.stop();
+  });
+
+  it('inbound media with declared Content-Length over maxInboundBytes is refused before buffering', async () => {
+    writeFileSync(statePath(), paired());
+    let polls = 0;
+    let downloaded = false;
+    const mt = mediaTransport({
+      api: (url) => {
+        if (url.includes('getupdates')) {
+          polls += 1;
+          return polls === 1
+            ? {
+                ret: 0,
+                get_updates_buf: 'buf-1',
+                msgs: [
+                  inboundMessage({
+                    message_id: 2004,
+                    item_list: [
+                      {
+                        type: 2,
+                        image_item: {
+                          aeskey: '00112233445566778899aabbccddeeff',
+                          media: { encrypt_query_param: 'q-big', full_url: '' },
+                        },
+                      },
+                    ],
+                  }),
+                ],
+              }
+            : { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+        }
+        return { ret: 0 };
+      },
+      download: () => {
+        downloaded = true;
+        return new Response('x', { status: 200, headers: { 'content-length': '999' } });
+      },
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath(), { media: { maxInboundBytes: 8 } }), {
+      fetch: mt.fetch,
+      logger: silentLogger,
+      sleep: () => new Promise<void>((r) => setImmediate(r)),
+      randomId: () => 'rid-big',
+      stateDir: join(root, 'wx-state-big'),
+    });
+    const got: unknown[] = [];
+    await adapter.start(async (msg) => {
+      got.push(msg);
+    });
+    await flush();
+    await adapter.stop();
+    // 声明长度 999 > 8+16 → readBodyWithCap 直接拒绝（未读取 body）
+    expect(downloaded).toBe(true);
+    expect(got).toHaveLength(0);
+  });
+
+  it('inbound image media is decrypted from the CDN into stateDir/inbound as metadata.attachments', async () => {
+    writeFileSync(statePath(), paired());
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 8, 7, 6]);
+    const keyHex = '00112233445566778899aabbccddeeff';
+    const cipher = aesEcbEncrypt(pngBytes, Buffer.from(keyHex, 'hex'));
+    let polls = 0;
+    const mt = mediaTransport({
+      api: (url) => {
+        if (url.includes('getupdates')) {
+          polls += 1;
+          return polls === 1
+            ? {
+                ret: 0,
+                get_updates_buf: 'buf-1',
+                msgs: [
+                  inboundMessage({
+                    message_id: 2002,
+                    item_list: [
+                      {
+                        type: 2,
+                        image_item: {
+                          aeskey: keyHex,
+                          media: { encrypt_query_param: 'q-img', full_url: '' },
+                        },
+                      },
+                    ],
+                  }),
+                ],
+              }
+            : { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+        }
+        return { ret: 0 };
+      },
+      download: (url) => {
+        expect(url).toContain('/c2c/download?encrypted_query_param=q-img');
+        return new Response(cipher, { status: 200 });
+      },
+    });
+    const stateDir = join(root, 'wx-state-2');
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), {
+      fetch: mt.fetch,
+      logger: silentLogger,
+      sleep: () => new Promise<void>((r) => setImmediate(r)),
+      randomId: () => 'rid-in',
+      stateDir,
+    });
+    const got: Array<Record<string, unknown>> = [];
+    await adapter.start(async (msg) => {
+      got.push(msg as unknown as Record<string, unknown>);
+    });
+    await flush();
+    await adapter.stop();
+    expect(got).toHaveLength(1);
+    expect(got[0]?.content).toBe('');
+    const atts =
+      (got[0]?.metadata as { attachments?: Array<Record<string, unknown>> } | undefined)?.attachments ?? [];
+    expect(atts).toHaveLength(1);
+    expect(atts[0]).toMatchObject({ kind: 'image', mime: 'image/png', sizeBytes: pngBytes.length });
+    expect((atts[0]!.path as string).startsWith(join(stateDir, 'inbound'))).toBe(true);
+    expect(readFileSync(atts[0]!.path as string).equals(pngBytes)).toBe(true);
+  });
+
+  it('untrusted media full_url is refused (no fetch); media-only message is not delivered', async () => {
+    writeFileSync(statePath(), paired());
+    let polls = 0;
+    let downloaded = false;
+    const mt = mediaTransport({
+      api: (url) => {
+        if (url.includes('getupdates')) {
+          polls += 1;
+          return polls === 1
+            ? {
+                ret: 0,
+                get_updates_buf: 'buf-1',
+                msgs: [
+                  inboundMessage({
+                    message_id: 2003,
+                    item_list: [
+                      {
+                        type: 2,
+                        image_item: { media: { full_url: 'https://evil.example.com/pic.png' } },
+                      },
+                    ],
+                  }),
+                ],
+              }
+            : { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+        }
+        return { ret: 0 };
+      },
+      download: () => {
+        downloaded = true;
+        return new Response('nope', { status: 500 });
+      },
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), {
+      fetch: mt.fetch,
+      logger: silentLogger,
+      sleep: () => new Promise<void>((r) => setImmediate(r)),
+      randomId: () => 'rid-evil',
+      stateDir: join(root, 'wx-state-3'),
+    });
+    const got: unknown[] = [];
+    await adapter.start(async (msg) => {
+      got.push(msg);
+    });
+    await flush();
+    await adapter.stop();
+    expect(downloaded).toBe(false);
+    expect(got).toHaveLength(0);
+  });
+
+  it('sendmessage ret=-2 is classified as SEND_REJECTED with the 24h-window hint', async () => {
+    writeFileSync(statePath(), paired());
+    const t = fakeTransport();
+    t.on((url) => (url.includes('sendmessage') ? { ret: -2, errmsg: 'denied' } : { ret: 0 }));
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    await adapter.start(async () => {});
+    let caught: (Error & { code?: string }) | undefined;
+    try {
+      await adapter.send({ channel: 'weixin', conversationId: 'user@im.wechat', content: 'x' });
+    } catch (err) {
+      caught = err as Error & { code?: string };
+    }
+    expect(caught?.code).toBe('SEND_REJECTED');
+    expect(caught?.message).toContain('24h');
+    await adapter.stop();
+  });
+
+  it('pruneInboundDir removes files older than retentionDays', async () => {
+    const dir = join(root, 'prune');
+    mkdirSync(dir, { recursive: true });
+    const oldFile = join(dir, 'old.png');
+    const newFile = join(dir, 'new.png');
+    writeFileSync(oldFile, 'old');
+    writeFileSync(newFile, 'new');
+    const { utimesSync } = await import('node:fs');
+    const old = new Date(Date.now() - 10 * 86_400_000);
+    utimesSync(oldFile, old, old);
+    pruneInboundDir(dir, 7);
+    expect(existsSync(oldFile)).toBe(false);
+    expect(existsSync(newFile)).toBe(true);
+  });
+
+  it('safeFileName sanitizes traversal and control characters', () => {
+    expect(safeFileName('../../etc/passwd')).toBe('passwd');
+    expect(safeFileName('..')).toBe('');
+    expect(safeFileName('a\u0000b.txt')).toBe('ab.txt');
   });
 });

@@ -21,15 +21,43 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, unlinkSync, existsSync } from 'node:fs';
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+  chmodSync,
+  unlinkSync,
+  existsSync,
+} from 'node:fs';
+import { readFile as readFileAsync, stat as statAsync } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { randomUUID, randomBytes } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomUUID,
+  randomBytes,
+} from 'node:crypto';
 import { homedir } from 'node:os';
 
 const CHANNEL_VERSION = '2.4.6';
 const BOT_AGENT = 'octopi-plugin-weixin/0.1.0';
 const LOGIN_HOST = 'https://ilinkai.weixin.qq.com';
 const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+/** iLink media CDN base (protocol: https://novac2c.cdn.weixin.qq.com/c2c). */
+const CDN_BASE_URL = 'https://novac2c.cdn.weixin.qq.com/c2c';
+const INBOUND_DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
+const OUTBOUND_DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
+const INBOUND_DEFAULT_RETENTION_DAYS = 7;
+const MAX_INBOUND_ATTACHMENTS = 10;
+/** Per-user context_token persistence cap (latest-token map, oldest evicted). */
+const MAX_CONTEXT_TOKENS = 200;
+const UPLOAD_MAX_ATTEMPTS = 3;
+const DOWNLOAD_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 120_000;
 
 /**
  * 秘密状态文件（bot_token / cursor）必须只有当前用户可读。
@@ -86,7 +114,8 @@ export function isTrustedHost(urlString) {
   return url.protocol === 'https:' && (url.hostname === 'weixin.qq.com' || url.hostname.endsWith('.weixin.qq.com'));
 }
 
-const OPTION_KEYS = ['statePath', 'verifyCode', 'loginTimeoutMs', 'allowHosts'];
+const OPTION_KEYS = ['statePath', 'verifyCode', 'loginTimeoutMs', 'allowHosts', 'media'];
+const MEDIA_KEYS = ['maxInboundBytes', 'maxOutboundBytes', 'retentionDays'];
 
 /** Parse and validate `options` from one channels entry. Fails loud. */
 export function parseOptions(raw, defaultStatePath = join(process.env.OCTOPI_HOME ?? join(homedir(), '.octopi'), 'credentials', 'weixin-clawbot-state.json')) {
@@ -111,11 +140,48 @@ export function parseOptions(raw, defaultStatePath = join(process.env.OCTOPI_HOM
       throw new Error('weixin-channel: options.allowHosts must be an array of non-empty host names');
     }
   }
+  const mediaRaw = opts.media ?? {};
+  if (typeof mediaRaw !== 'object' || Array.isArray(mediaRaw) || mediaRaw === null) {
+    throw new Error('weixin-channel: options.media must be an object');
+  }
+  const unknownMedia = Object.keys(mediaRaw).filter((k) => !MEDIA_KEYS.includes(k));
+  if (unknownMedia.length > 0) {
+    throw new Error(`weixin-channel: unknown media option(s): ${unknownMedia.join(', ')}`);
+  }
+  if (
+    mediaRaw.maxInboundBytes !== undefined &&
+    (typeof mediaRaw.maxInboundBytes !== 'number' ||
+      !Number.isFinite(mediaRaw.maxInboundBytes) ||
+      mediaRaw.maxInboundBytes <= 0)
+  ) {
+    throw new Error('weixin-channel: options.media.maxInboundBytes must be a positive number');
+  }
+  if (
+    mediaRaw.maxOutboundBytes !== undefined &&
+    (typeof mediaRaw.maxOutboundBytes !== 'number' ||
+      !Number.isFinite(mediaRaw.maxOutboundBytes) ||
+      mediaRaw.maxOutboundBytes <= 0)
+  ) {
+    throw new Error('weixin-channel: options.media.maxOutboundBytes must be a positive number');
+  }
+  if (
+    mediaRaw.retentionDays !== undefined &&
+    (typeof mediaRaw.retentionDays !== 'number' ||
+      !Number.isFinite(mediaRaw.retentionDays) ||
+      mediaRaw.retentionDays < 0)
+  ) {
+    throw new Error('weixin-channel: options.media.retentionDays must be a non-negative number');
+  }
   return {
     statePath: opts.statePath ?? defaultStatePath,
     verifyCode: opts.verifyCode,
     loginTimeoutMs: opts.loginTimeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS,
     allowHosts: opts.allowHosts ?? [],
+    media: {
+      maxInboundBytes: mediaRaw.maxInboundBytes ?? INBOUND_DEFAULT_MAX_BYTES,
+      maxOutboundBytes: mediaRaw.maxOutboundBytes ?? OUTBOUND_DEFAULT_MAX_BYTES,
+      retentionDays: mediaRaw.retentionDays ?? INBOUND_DEFAULT_RETENTION_DAYS,
+    },
   };
 }
 
@@ -171,6 +237,194 @@ export function rememberConversationIn(list, conversationId, lastSeenMs, max = R
 }
 
 /**
+ * Normalize persisted per-user context_token map
+ * (`{ [userId]: token | { token, updatedAt } }`) → `{ [userId]: { token, updatedAt } }`.
+ * Keeps the newest `max` entries; corrupt entries are dropped.
+ */
+export function normalizeContextTokens(raw, max = MAX_CONTEXT_TOKENS) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = [];
+  for (const [userId, value] of Object.entries(raw)) {
+    if (typeof userId !== 'string' || userId === '') continue;
+    const token = typeof value === 'string' ? value : typeof value?.token === 'string' ? value.token : '';
+    const updatedAt =
+      typeof value === 'object' && value !== null && typeof value.updatedAt === 'number'
+        ? value.updatedAt
+        : 0;
+    if (token === '') continue;
+    entries.push({ userId, token, updatedAt });
+  }
+  entries.sort((a, b) => b.updatedAt - a.updatedAt);
+  const out = {};
+  for (const e of entries.slice(0, max)) out[e.userId] = { token: e.token, updatedAt: e.updatedAt };
+  return out;
+}
+
+/** Record the latest context_token for one user (mutates `map`; oldest evicted over cap). */
+export function rememberUserTokenIn(map, userId, token, updatedAt = Date.now(), max = MAX_CONTEXT_TOKENS) {
+  if (typeof userId !== 'string' || userId === '' || typeof token !== 'string' || token === '') return map;
+  delete map[userId];
+  map[userId] = { token, updatedAt };
+  const keys = Object.keys(map);
+  if (keys.length > max) {
+    keys.sort((a, b) => (map[a].updatedAt ?? 0) - (map[b].updatedAt ?? 0));
+    for (const k of keys.slice(0, keys.length - max)) delete map[k];
+  }
+  return map;
+}
+
+/** Sanitize a display/stored filename (no path separators / control chars / dot prefixes). */
+export function safeFileName(name) {
+  const base = typeof name === 'string' ? name.split(/[\\/]/).pop() : '';
+  const cleaned = String(base ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 128);
+  return cleaned || '';
+}
+
+/** Sniff common image magic bytes → MIME (undefined when unknown). */
+export function sniffImageMime(buf) {
+  if (!buf || buf.length < 4) return undefined;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    return 'image/webp';
+  }
+  return undefined;
+}
+
+const EXT_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.zip': 'application/zip',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+};
+
+export function guessMime(name, type, buf) {
+  if (type === 'image') {
+    const sniffed = sniffImageMime(buf);
+    if (sniffed) return sniffed;
+  }
+  const lower = String(name ?? '').toLowerCase();
+  const dot = lower.lastIndexOf('.');
+  if (dot >= 0) return EXT_MIME[lower.slice(dot)] ?? undefined;
+  return undefined;
+}
+
+/** Best-effort retention cleanup of downloaded inbound media (older than retentionDays). */
+export function pruneInboundDir(dir, retentionDays, log = console) {
+  if (!(retentionDays > 0)) return;
+  const cutoff = Date.now() - retentionDays * 86_400_000;
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return; // directory missing/unreadable — nothing to prune
+  }
+  for (const name of entries) {
+    const filePath = join(dir, name);
+    try {
+      if (statSync(filePath).mtimeMs < cutoff) unlinkSync(filePath);
+    } catch (error) {
+      log.warn?.(`weixin: inbound cleanup skipped ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+/**
+ * Read a fetch Response body with a hard byte cap: Content-Length pre-check +
+ * streaming accumulation (cancels the stream the moment the cap is exceeded),
+ * so an oversize/hostile CDN response never lands fully in memory.
+ */
+export async function readBodyWithCap(res, limit, label) {
+  const declared = Number(res.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > limit) {
+    void res.body?.cancel?.().catch(() => {});
+    throw new Error(`${label}: response too large (content-length ${declared} > ${limit})`);
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > limit) throw new Error(`${label}: response too large (${buf.length} > ${limit})`);
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`${label}: response too large (> ${limit} bytes)`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
+/** AES-128-ECB (PKCS#7 padding is Node's default for block ciphers). */
+export function aesEcbEncrypt(plaintext, key) {
+  const cipher = createCipheriv('aes-128-ecb', key, null);
+  return Buffer.concat([cipher.update(plaintext), cipher.final()]);
+}
+
+export function aesEcbDecrypt(ciphertext, key) {
+  const decipher = createDecipheriv('aes-128-ecb', key, null);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+/** Ciphertext size after AES-128-ECB with PKCS#7 padding. */
+export function aesEcbPaddedSize(plaintextSize) {
+  return Math.ceil((plaintextSize + 1) / 16) * 16;
+}
+
+/**
+ * Parse CDNMedia.aes_key: base64 of 16 raw bytes OR base64 of a 32-char hex
+ * string (protocol accepted encodings).
+ */
+export function parseAesKeyBase64(aesKeyBase64) {
+  const decoded = Buffer.from(String(aesKeyBase64 ?? ''), 'base64');
+  if (decoded.length === 16) return decoded;
+  if (decoded.length === 32 && /^[0-9a-fA-F]{32}$/.test(decoded.toString('ascii'))) {
+    return Buffer.from(decoded.toString('ascii'), 'hex');
+  }
+  throw new Error(
+    `weixin-channel: aes_key must decode to 16 raw bytes or a 32-char hex string, got ${decoded.length} bytes`,
+  );
+}
+
+/** Parse a raw 32-char hex AES key (e.g. image_item.aeskey). */
+export function parseAesKeyHex(hex) {
+  const value = String(hex ?? '');
+  if (!/^[0-9a-fA-F]{32}$/.test(value)) {
+    throw new Error('weixin-channel: invalid hex aeskey (expected 32 hex characters)');
+  }
+  return Buffer.from(value, 'hex');
+}
+
+/**
  * iLink 消息 id（message_id/msg_id/svr_id）是 uint64，float64 解析在 >2^53 失真
  * （协议文档明示；实例 18446744073709551615 就是反例）——而这些 id 正是回复关联
  * L1 的锚点，必须逐位精确。解析前把这些键的裸数值引号化为字符串。
@@ -219,6 +473,18 @@ export function parseJsonPreservingIds(raw) {
   return JSON.parse(out);
 }
 
+/** Inbound media item types (2=image, 3=voice, 4=file, 5=video). */
+const INBOUND_MEDIA_TYPES = new Set([2, 4, 5]);
+
+/**
+ * The downloadable media items of an inbound message (image/file/video; voice
+ * rides on its transcript text and is not downloaded — see README known limits).
+ */
+export function extractInboundMediaItems(msg) {
+  const items = Array.isArray(msg?.item_list) ? msg.item_list : [];
+  return items.filter((it) => it && INBOUND_MEDIA_TYPES.has(it.type)).slice(0, MAX_INBOUND_ATTACHMENTS);
+}
+
 export function toChannelMessage(channelName, msg, contextTokens) {
   if (msg.message_type !== 1) return null; // 2 = the bot's own message (loop guard)
   // Group messaging is unverified against live traffic — the reply target for
@@ -226,9 +492,17 @@ export function toChannelMessage(channelName, msg, contextTokens) {
   // instead of silently mis-delivering a DM to the sender (review #23).
   if (msg.group_id) return null;
   const items = Array.isArray(msg.item_list) ? msg.item_list : [];
-  const texts = items.filter((it) => it.type === 1 && typeof it.text_item?.text === 'string').map((it) => it.text_item.text);
+  const texts = items
+    .map((it) => {
+      if (it?.type === 1 && typeof it.text_item?.text === 'string') return it.text_item.text;
+      // voice_item.text carries WeChat's speech-to-text transcript when present
+      if (it?.type === 3 && typeof it.voice_item?.text === 'string') return it.voice_item.text;
+      return null;
+    })
+    .filter((t) => typeof t === 'string');
   const content = texts.join('\n').trim();
-  if (!content) return null; // media-only / empty — skipped, never given placeholder text
+  const hasMedia = extractInboundMediaItems(msg).length > 0;
+  if (!content && !hasMedia) return null; // empty — skipped, never given placeholder text
   if (typeof msg.context_token === 'string' && msg.context_token.length > 0 && msg.message_id !== undefined) {
     contextTokens.set(String(msg.message_id), msg.context_token);
   }
@@ -317,6 +591,9 @@ export function createWeixinChannelAdapter(ctx, deps) {
   /** @type {Map<string, string>} message_id → context_token (in-memory only) */
   const contextTokens = new Map();
   const CONTEXT_TOKEN_CAP = 1000;
+  /** Inbound media download dir (plugin stateDir/inbound); null when no stateDir injected. */
+  const stateDir = typeof deps?.stateDir === 'string' && deps.stateDir ? deps.stateDir : null;
+  const inboundDir = stateDir ? join(stateDir, 'inbound') : null;
 
   let handler = null;
   let running = false;
@@ -328,7 +605,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
   let lastPollError = null;
   /** Server-adaptive long-poll timeout hint (review #16). */
   let pollHintMs = undefined;
-  /** @type {{bot_token: string, baseurl: string, ilink_bot_id?: string, ilink_user_id?: string, get_updates_buf?: string, recent_conversations?: {conversationId: string, lastSeenMs: number}[]} | null} */
+  /** @type {{bot_token: string, baseurl: string, ilink_bot_id?: string, ilink_user_id?: string, get_updates_buf?: string, recent_conversations?: {conversationId: string, lastSeenMs: number}[], context_tokens?: Record<string, {token: string, updatedAt: number}>} | null} */
   let session = null;
 
   // ── state persistence ──
@@ -366,8 +643,16 @@ export function createWeixinChannelAdapter(ctx, deps) {
     if (url.protocol !== 'https:') return false;
     return isTrustedHost(url.toString()) || options.allowHosts.includes(url.hostname);
   }
-  /** Adopt server-provided credentials; validates BOTH token and host (review #6). */
-  async function adoptCredentials(data, fallbackBuf) {
+  /**
+   * Adopt server-provided credentials; validates BOTH token and host (review #6).
+   *
+   * @param data - credentials payload (state file or pairing response)
+   * @param fallbackBuf - cursor fallback (optional)
+   * @param opts.keepContextTokens - true only for state-file loads; a fresh
+   *   re-login (pairing response, no `context_tokens` field) clears the map per
+   *   protocol ("clear on re-login").
+   */
+  async function adoptCredentials(data, fallbackBuf, opts = {}) {
     if (!data || typeof data.bot_token !== 'string' || data.bot_token.length === 0) {
       throw new Error('weixin-channel: pairing response missing bot_token');
     }
@@ -388,7 +673,17 @@ export function createWeixinChannelAdapter(ctx, deps) {
       recent_conversations: normalizeRecentConversations(
         data.recent_conversations !== undefined ? data.recent_conversations : session?.recent_conversations,
       ),
+      // context_token 按用户持久化（协议：cache per user / persist across restarts /
+      // clear on re-login）。loadState 传 keepContextTokens；重登路径清空。
+      context_tokens: normalizeContextTokens(
+        data.context_tokens !== undefined
+          ? data.context_tokens
+          : opts.keepContextTokens
+            ? session?.context_tokens
+            : {},
+      ),
     };
+    contextTokens.clear();
     await saveState();
   }
   async function loadState() {
@@ -421,7 +716,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
       if (parsed && typeof token === 'string' && typeof parsed.baseurl === 'string') {
         // A tampered state file must never point the bot token at an
         // arbitrary host — validate before trusting (review #6/#24).
-        await adoptCredentials({ ...parsed, bot_token: token });
+        await adoptCredentials({ ...parsed, bot_token: token }, undefined, { keepContextTokens: true });
         return session;
       }
     } catch (error) {
@@ -492,18 +787,37 @@ export function createWeixinChannelAdapter(ctx, deps) {
     // text() + 保真解析：id 锚点逐位精确（见 parseJsonPreservingIds）
     return parseJsonPreservingIds(await res.text());
   }
+  /** Build a classified business error (ret/errcode semantics per protocol). */
+  function businessError(url, data, ret, errcode) {
+    const path = new URL(url).pathname;
+    const tail = `ret=${ret ?? '?'} errcode=${errcode ?? '?'} errmsg="${String(data.errmsg ?? '').slice(0, 200)}"`;
+    if (ret === -2 || errcode === -2) {
+      // sendmessage ret=-2: 24h window / send frequency / malformed item_list
+      const err = new Error(
+        `weixin-channel: ${path} rejected (-2): the user has not messaged in 24h, the bot sent too many messages, the payload was invalid, or no context token is available for this user yet — wait for the user to message again (${tail})`,
+      );
+      err.code = 'SEND_REJECTED';
+      return err;
+    }
+    if (ret === -14 || errcode === -14) {
+      const err = new Error(`weixin-channel: ${path} token expired (errcode=-14) (${tail})`);
+      err.code = 'TOKEN_EXPIRED';
+      return err;
+    }
+    return new Error(`weixin-channel: ${path} failed: ${tail}`);
+  }
   function checkBusiness(url, data) {
     // Real iLink responses often omit `ret` entirely on success — the
     // reference client (lmwacn/weixin-clawbot-api SDK) treats ret===undefined
     // as success and only fails on a present, non-zero ret. Absent fields must
     // never be read as failure (that false-negative stalled the poll loop).
     if (data.ret !== undefined && data.ret !== 0) {
-      throw new Error(`weixin-channel: ${new URL(url).pathname} failed: ret=${data.ret} errcode=${data.errcode ?? '?'} errmsg="${String(data.errmsg ?? '').slice(0, 200)}"`);
+      throw businessError(url, data, data.ret, data.errcode);
     }
     // errcode-only failure envelopes are also real (that is why -14 is special
     // -cased in the poll loop) — a present non-zero errcode is a failure (review #9).
     if (data.errcode !== undefined && data.errcode !== 0) {
-      throw new Error(`weixin-channel: ${new URL(url).pathname} failed: errcode=${data.errcode} errmsg="${String(data.errmsg ?? '').slice(0, 200)}"`);
+      throw businessError(url, data, data.ret, data.errcode);
     }
     return data;
   }
@@ -616,6 +930,215 @@ export function createWeixinChannelAdapter(ctx, deps) {
     }
   }
 
+  // ── media (inbound CDN download/decrypt, outbound CDN upload) ──
+  const MIME_EXT = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/gif': '.gif',
+    'image/webp': '.webp',
+    'video/mp4': '.mp4',
+  };
+
+  /** Resolve + validate the CDN download URL for an inbound media reference. */
+  function resolveMediaDownloadUrl(media) {
+    const fullUrl = typeof media?.full_url === 'string' ? media.full_url.trim() : '';
+    if (fullUrl !== '') {
+      if (!isAcceptableHost(fullUrl)) {
+        throw new Error('weixin-channel: refusing untrusted media URL host');
+      }
+      return fullUrl;
+    }
+    const param = typeof media?.encrypt_query_param === 'string' ? media.encrypt_query_param : '';
+    if (param === '') throw new Error('media reference has no download locator');
+    return `${CDN_BASE_URL}/download?encrypted_query_param=${encodeURIComponent(param)}`;
+  }
+
+  async function downloadInboundMediaItem(msg, item) {
+    if (!inboundDir) return null;
+    const payload =
+      item.type === 2 ? item.image_item : item.type === 5 ? item.video_item : item.file_item;
+    const media = payload?.media;
+    if (!payload || !media || typeof media !== 'object') {
+      log.warn?.(`weixin-channel: inbound media item (type=${item.type}) has no media reference; skipped`);
+      return null;
+    }
+    let key;
+    if (item.type === 2 && typeof payload.aeskey === 'string' && payload.aeskey !== '') {
+      key = parseAesKeyHex(payload.aeskey); // image_item.aeskey wins over media.aes_key
+    } else if (typeof media.aes_key === 'string' && media.aes_key !== '') {
+      key = parseAesKeyBase64(media.aes_key);
+    } else if (item.type !== 2) {
+      throw new Error(`inbound media type=${item.type} is missing media.aes_key`);
+    } // images without any key arrive as plaintext bytes (protocol)
+    const url = resolveMediaDownloadUrl(media);
+    // redirect: 'manual' —— 信任域校验只认初始 URL；跟随重定向可被 30x 绕过
+    const res = await doFetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`CDN download failed (HTTP ${res.status})`);
+    const cipherBytes = await readBodyWithCap(
+      res,
+      options.media.maxInboundBytes + 16,
+      'weixin-channel CDN download',
+    );
+    const bytes = key ? aesEcbDecrypt(cipherBytes, key) : cipherBytes;
+    if (bytes.length > options.media.maxInboundBytes) {
+      throw new Error(`file too large (${bytes.length} bytes > max ${options.media.maxInboundBytes})`);
+    }
+    const typeLabel = item.type === 2 ? 'image' : item.type === 5 ? 'video' : 'file';
+    const originalName = item.type === 4 && typeof payload.file_name === 'string' ? safeFileName(payload.file_name) : '';
+    let mime = guessMime(originalName, typeLabel, bytes);
+    if (!mime && typeLabel === 'video') mime = 'video/mp4';
+    const idPart =
+      String(item.msg_id ?? '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 32) ||
+      String(msg.message_id ?? Date.now()).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 32) ||
+      'media';
+    let displayName = originalName;
+    if (!displayName) {
+      const ext = (mime && MIME_EXT[mime]) || (typeLabel === 'video' ? '.mp4' : '');
+      displayName = `${typeLabel}-${idPart}${ext}`;
+    }
+    const filePath = join(inboundDir, `${randomUUID().slice(0, 8)}-${displayName}`);
+    writeFileSync(filePath, bytes, { mode: 0o600 });
+    try {
+      chmodSync(filePath, 0o600);
+    } catch {
+      /* non-POSIX filesystems may not support chmod */
+    }
+    return {
+      id: `weixin:${item.msg_id ?? `${msg.message_id ?? 'unknown'}:${item.type}`}`,
+      name: displayName,
+      ...(mime ? { mime } : {}),
+      sizeBytes: bytes.length,
+      path: filePath,
+      kind: item.type === 2 ? 'image' : item.type === 5 ? 'video' : 'file',
+    };
+  }
+
+  async function downloadInboundMedia(msg, items) {
+    const out = [];
+    for (const item of items) {
+      try {
+        const ref = await downloadInboundMediaItem(msg, item);
+        if (ref) out.push(ref);
+      } catch (error) {
+        log.error?.(
+          `weixin-channel: inbound media (type=${item.type}) download failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return out;
+  }
+
+  /** Upload one local file to the iLink CDN (getuploadurl → AES-128-ECB → CDN POST). */
+  async function uploadMediaToCdn(path, kind, toUserId, label) {
+    const plaintext = await readFileAsync(path);
+    const rawsize = plaintext.length;
+    const rawfilemd5 = createHash('md5').update(plaintext).digest('hex');
+    const filesize = aesEcbPaddedSize(rawsize);
+    const filekey = randomBytes(16).toString('hex');
+    const aeskey = randomBytes(16);
+    const mediaType = kind === 'image' ? 1 : kind === 'video' ? 2 : 3;
+    const uploadUrl = apiUrl(session.baseurl, 'ilink/bot/getuploadurl');
+    const data = await requestJson(
+      'POST',
+      uploadUrl,
+      {
+        filekey,
+        media_type: mediaType,
+        to_user_id: toUserId,
+        rawsize,
+        rawfilemd5,
+        filesize,
+        no_need_thumb: true,
+        aeskey: aeskey.toString('hex'),
+        ...baseInfo(),
+      },
+      { token: session.bot_token },
+    );
+    checkBusiness(uploadUrl, data);
+    const fullUrl = typeof data.upload_full_url === 'string' ? data.upload_full_url.trim() : '';
+    const uploadParam = typeof data.upload_param === 'string' ? data.upload_param : '';
+    if (fullUrl !== '' && !isAcceptableHost(fullUrl)) {
+      throw new Error(`weixin-channel: ${label}: refusing untrusted upload URL`);
+    }
+    const cdnUrl =
+      fullUrl ||
+      (uploadParam
+        ? `${CDN_BASE_URL}/upload?encrypted_query_param=${encodeURIComponent(uploadParam)}&filekey=${encodeURIComponent(filekey)}`
+        : '');
+    if (cdnUrl === '') {
+      throw new Error(`weixin-channel: ${label}: getuploadurl returned no upload URL`);
+    }
+    const ciphertext = aesEcbEncrypt(plaintext, aeskey);
+    let downloadParam;
+    let lastError;
+    for (let attempt = 1; attempt <= UPLOAD_MAX_ATTEMPTS; attempt += 1) {
+      try {
+        const res = await doFetch(cdnUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: ciphertext,
+          redirect: 'manual', // 3xx 不跟随（URL 信任域校验不可被重定向绕过）
+          signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+        });
+        if (res.status >= 400 && res.status < 500) {
+          // 4xx = client error (bad params/expired URL): retrying cannot help
+          throw Object.assign(
+            new Error(`weixin-channel: ${label}: CDN upload rejected (HTTP ${res.status})`),
+            { noRetry: true },
+          );
+        }
+        if (res.status !== 200) {
+          throw new Error(`weixin-channel: ${label}: CDN upload failed (HTTP ${res.status})`);
+        }
+        const encryptedParam = res.headers.get('x-encrypted-param');
+        if (typeof encryptedParam !== 'string' || encryptedParam === '') {
+          throw new Error(`weixin-channel: ${label}: CDN upload response missing x-encrypted-param`);
+        }
+        downloadParam = encryptedParam;
+        break;
+      } catch (error) {
+        if (error?.noRetry) throw error;
+        lastError = error;
+      }
+    }
+    if (downloadParam === undefined) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error(`weixin-channel: ${label}: CDN upload failed after ${UPLOAD_MAX_ATTEMPTS} attempts`);
+    }
+    return {
+      aeskeyHex: aeskey.toString('hex'),
+      cipherSize: ciphertext.length,
+      rawSize: rawsize,
+      rawMd5: rawfilemd5,
+      downloadParam,
+    };
+  }
+
+  /** Send one single-item message (protocol: item_list always has exactly one item). */
+  async function sendItem(toUserId, contextToken, item) {
+    const msg = {
+      to_user_id: toUserId,
+      from_user_id: '',
+      client_id: randomId(),
+      message_type: 2,
+      message_state: 2,
+      ...(contextToken ? { context_token: contextToken } : {}),
+      item_list: [item],
+    };
+    const sendUrl = apiUrl(session.baseurl, 'ilink/bot/sendmessage');
+    const data = await requestJson('POST', sendUrl, { msg, ...baseInfo() }, { token: session.bot_token });
+    checkBusiness(sendUrl, data);
+    // 回执 = provider 出站消息 id（sendmessage 响应 message_id，uint64 已保真为字符串）
+    return data.message_id !== undefined && String(data.message_id) !== ''
+      ? String(data.message_id)
+      : undefined;
+  }
+
   // ── receive loop ──
   function rememberContextToken(messageId, token) {
     contextTokens.set(String(messageId), token);
@@ -643,13 +1166,36 @@ export function createWeixinChannelAdapter(ctx, deps) {
     for (const msg of msgs) {
       const mapped = toChannelMessage(ctx.channelName, msg, { set: (id, token) => rememberContextToken(id, token) });
       if (!mapped) continue;
+      // 每个用户最新 context_token（协议：按用户缓存并持久化；重启后主动发送也可用）
+      if (
+        typeof msg.context_token === 'string' &&
+        msg.context_token.length > 0 &&
+        typeof msg.from_user_id === 'string' &&
+        msg.from_user_id !== ''
+      ) {
+        rememberUserTokenIn(session.context_tokens ??= {}, msg.from_user_id, msg.context_token, now());
+      }
       // 最近会话采集（端点 target 选择器数据源）：随 cursor save 一起落盘
       rememberConversationIn(session.recent_conversations ??= [], mapped.conversationId, mapped.timestamp);
+      const mediaItems = extractInboundMediaItems(msg);
       // Dispatch detached (fire-and-forget), like the feishu/http adapters:
       // a long agent run must not block receiving, and the cursor advances on
       // acceptance (at-most-once on crash — documented trade-off, review #10).
       void Promise.resolve()
-        .then(() => handler(mapped))
+        .then(async () => {
+          let deliverable = mapped;
+          if (mediaItems.length > 0) {
+            const attachments = await downloadInboundMedia(msg, mediaItems);
+            if (attachments.length === 0 && mapped.content === '') {
+              log.warn?.(`weixin-channel: skip media message ${mapped.id}: no attachment could be downloaded`);
+              return;
+            }
+            if (attachments.length > 0) {
+              deliverable = { ...mapped, metadata: { ...(mapped.metadata ?? {}), attachments } };
+            }
+          }
+          await handler(deliverable);
+        })
         .catch((error) => {
           // Handler errors must never kill the poll loop.
           log.error?.(`weixin-channel: inbound ${mapped.id} failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -730,6 +1276,8 @@ export function createWeixinChannelAdapter(ctx, deps) {
 
   return {
     name: ctx.channelName,
+    /** Capability declaration (Channel SPI): send() uploads attachments via the iLink CDN. */
+    capabilities: { attachments: true },
     /** Resolves when background pairing completes (or null if not started). For testing. */
     pairingPromise: null,
 
@@ -806,6 +1354,16 @@ export function createWeixinChannelAdapter(ctx, deps) {
     async start(handle) {
       if (running) throw new Error(`weixin-channel: channel "${ctx.channelName}" already started`);
       handler = handle;
+      if (inboundDir) {
+        try {
+          mkdirSync(inboundDir, { recursive: true, mode: 0o700 });
+          pruneInboundDir(inboundDir, options.media.retentionDays, log);
+        } catch (error) {
+          log.warn?.(
+            `weixin-channel: inbound media dir unavailable (${error instanceof Error ? error.message : String(error)}); media downloads will be skipped`,
+          );
+        }
+      }
       session = await loadState();
       pollAbort = new AbortController();
       running = true;
@@ -825,28 +1383,107 @@ export function createWeixinChannelAdapter(ctx, deps) {
     async send(reply) {
       if (!running) throw new Error('weixin-channel: channel not started');
       if (!session) throw new Error('weixin-channel: WeChat not paired — pair from the WebUI (Integrations → weixin instance → Pair)');
-      const contextToken = reply.replyToId ? contextTokens.get(String(reply.replyToId)) : undefined;
       const toUserId = reply.conversationId;
       if (typeof toUserId !== 'string' || toUserId.length === 0) {
         throw new Error('weixin-channel: cannot resolve to_user_id for reply (empty conversationId)');
       }
-      const msg = {
-        to_user_id: toUserId,
-        from_user_id: '',
-        client_id: randomId(),
-        message_type: 2,
-        message_state: 2,
-        ...(contextToken ? { context_token: contextToken } : {}),
-        item_list: [{ type: 1, text_item: { text: reply.content } }],
+      // context_token：入站消息 id 直查 → 该用户最新入站 token（持久化，跨重启可用）
+      const tokensByUser = session.context_tokens ?? (session.context_tokens = {});
+      const contextToken =
+        (reply.replyToId ? contextTokens.get(String(reply.replyToId)) : undefined) ??
+        tokensByUser[toUserId]?.token;
+      const attachments = Array.isArray(reply.attachments) ? reply.attachments : [];
+      // 先整体校验附件（路径 + 音频能力拒绝）再发任何消息——避免「文本已发、附件才报错」的部分发送
+      const prepared = attachments.map((att) => {
+        if (!att || typeof att.path !== 'string' || att.path === '') {
+          throw new Error('weixin-channel: attachment is missing a readable path');
+        }
+        const kind = att.kind ?? 'file';
+        if (kind === 'audio') {
+          throw new Error(
+            'weixin-channel: outbound voice is not supported by WeChat ClawBot (send it as a file attachment instead)',
+          );
+        }
+        return {
+          path: att.path,
+          kind,
+          name: safeFileName(att.name) || safeFileName(att.path) || 'attachment',
+        };
+      });
+      // 出站体积闸（渠道侧保守上限，配置可调）：在发任何消息之前检查，防整文件读入内存
+      for (const att of prepared) {
+        const st = await statAsync(att.path).catch(() => null);
+        if (!st || !st.isFile()) {
+          throw new Error(`weixin-channel: attachment is missing or not a file: ${att.name}`);
+        }
+        if (st.size > options.media.maxOutboundBytes) {
+          throw new Error(
+            `weixin-channel: attachment too large (${st.size} bytes > max ${options.media.maxOutboundBytes}): ${att.name}`,
+          );
+        }
+      }
+      let providerMessageId;
+      const noteReceipt = (id) => {
+        if (providerMessageId === undefined && typeof id === 'string' && id !== '') {
+          providerMessageId = id;
+        }
       };
-      const sendUrl = apiUrl(session.baseurl, 'ilink/bot/sendmessage');
-      const data = await requestJson('POST', sendUrl, { msg, ...baseInfo() }, { token: session.bot_token });
-      checkBusiness(sendUrl, data);
+      const textPart = String(reply.content ?? '').trim() !== '' || prepared.length === 0;
+      const totalParts = (textPart ? 1 : 0) + prepared.length;
+      let deliveredParts = 0;
+      try {
+        // 文本先行（媒体 caption 单独一条文本；协议要求一条消息只能一个 item）
+        if (textPart) {
+          noteReceipt(await sendItem(toUserId, contextToken, { type: 1, text_item: { text: reply.content } }));
+          deliveredParts += 1;
+        }
+        for (const att of prepared) {
+          const uploaded = await uploadMediaToCdn(att.path, att.kind, toUserId, `send ${att.kind}`);
+          const media = {
+            encrypt_query_param: uploaded.downloadParam,
+            // protocol: aes_key is base64 of the 32-char hex key string
+            aes_key: Buffer.from(uploaded.aeskeyHex, 'utf8').toString('base64'),
+            encrypt_type: 1,
+          };
+          const item =
+            att.kind === 'image'
+              ? {
+                  type: 2,
+                  image_item: { media, mid_size: uploaded.cipherSize, hd_size: uploaded.cipherSize },
+                }
+              : att.kind === 'video'
+                ? {
+                    type: 5,
+                    video_item: {
+                      media,
+                      video_size: uploaded.cipherSize,
+                      video_md5: uploaded.rawMd5,
+                    },
+                  }
+                : {
+                    type: 4,
+                    file_item: {
+                      media,
+                      file_name: att.name,
+                      len: String(uploaded.rawSize),
+                      md5: uploaded.rawMd5,
+                    },
+                  };
+          noteReceipt(await sendItem(toUserId, contextToken, item));
+          deliveredParts += 1;
+        }
+      } catch (error) {
+        if (deliveredParts === 0) throw error;
+        // 部分已送达：明说已发几段，避免调用方按整条失败盲重发（用户会收到重复文本）
+        const partial = new Error(
+          `partial_delivery: ${deliveredParts} of ${totalParts} parts already delivered before failure — do not blindly resend; original error: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        partial.name = 'PartialDeliveryError';
+        throw partial;
+      }
       // 回执 = provider 出站消息 id（sendmessage 响应 message_id，uint64 已保真
       // 为字符串）——回复关联 L1 回锚面（与入站 ref_msg.svr_id 同域）
-      return data.message_id !== undefined && String(data.message_id) !== ''
-        ? { providerMessageId: String(data.message_id) }
-        : {};
+      return providerMessageId !== undefined ? { providerMessageId } : {};
     },
 
     async stop() {
@@ -1050,6 +1687,7 @@ export default {
       return createWeixinChannelAdapter(context, {
         secrets: api.secrets,
         defaultStatePath,
+        stateDir,
       });
     });
 

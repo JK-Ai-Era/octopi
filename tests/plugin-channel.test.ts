@@ -8,7 +8,7 @@
  * the committed suite must not depend on the example's node_modules).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,7 @@ import { InMemorySessionStore } from '@octopi-agent/engine/integration/storage/m
 import type { AgentDefinition } from '@octopi-agent/engine/harness/shared/types/agent-definition.js';
 import type { ChannelMessage, ChannelReply } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
 import {
+  attachmentSendInput,
   createFeishuChannelAdapter,
   parseOptions,
   toChannelMessage,
@@ -605,6 +606,176 @@ describe('feishu example plugin — message mapping unit', () => {
     expect(mapped?.channel).toBe('feishu');
     expect(mapped?.senderName).toBeUndefined();
     expect(mapped?.metadata).toEqual({ chatType: 'p2p' });
+  });
+
+  it('toChannelMessage: resource-only media maps with empty content; non-text placeholder text is never used', () => {
+    const media = toChannelMessage(
+      'feishu',
+      normalizedMessage({
+        content: '![image](img_key)',
+        rawContentType: 'image',
+        resources: [{ type: 'image', fileKey: 'img_key' }],
+      }),
+    );
+    expect(media?.content).toBe('');
+    // 非文本类型且无 resources → null（占位符不转发）
+    expect(
+      toChannelMessage('feishu', normalizedMessage({ content: '[file]', rawContentType: 'file' })),
+    ).toBeNull();
+  });
+
+  it('attachmentSendInput maps kinds to SDK SendInput variants (fileName defaults to basename)', () => {
+    expect(attachmentSendInput({ path: '/tmp/a.png', kind: 'image' })).toEqual({ image: { source: '/tmp/a.png' } });
+    expect(attachmentSendInput({ path: '/tmp/a.mp3', kind: 'audio' })).toEqual({ audio: { source: '/tmp/a.mp3' } });
+    expect(attachmentSendInput({ path: '/tmp/a.mp4', kind: 'video' })).toEqual({ video: { source: '/tmp/a.mp4' } });
+    expect(attachmentSendInput({ path: '/tmp/report.pdf' })).toEqual({
+      file: { source: '/tmp/report.pdf', fileName: 'report.pdf' },
+    });
+    expect(() => attachmentSendInput({ path: '' })).toThrow(/readable path/);
+  });
+});
+
+describe('feishu example plugin — media / management surface', () => {
+  const ctx = { channelName: 'feishu', apiKey: 'app-secret', options: { appId: 'cli_1' } };
+
+  it('parseOptions media: defaults and validation', () => {
+    const opts = parseOptions({ appId: 'cli_1' });
+    expect(opts.media).toEqual({
+      maxInboundBytes: 20 * 1024 * 1024,
+      maxOutboundBytes: 100 * 1024 * 1024,
+      retentionDays: 7,
+    });
+    expect(parseOptions({ appId: 'cli_1', media: { retentionDays: 0 } }).media.retentionDays).toBe(0);
+    expect(() => parseOptions({ appId: 'cli_1', media: 1 })).toThrow(/media must be an object/);
+    expect(() => parseOptions({ appId: 'cli_1', media: { maxInboundBytes: -1 } })).toThrow(/maxInboundBytes/);
+    expect(() => parseOptions({ appId: 'cli_1', media: { maxOutboundBytes: -1 } })).toThrow(/maxOutboundBytes/);
+    expect(() => parseOptions({ appId: 'cli_1', media: { retentionDays: -1 } })).toThrow(/retentionDays/);
+    expect(() => parseOptions({ appId: 'cli_1', media: { nope: 1 } })).toThrow(/unknown media option/);
+  });
+
+  it('send(): attachments map to image/file sends; replyTo anchors only the first message', async () => {
+    const { lark, calls } = fakeLark();
+    const adapter = createFeishuChannelAdapter(ctx, lark);
+    await adapter.start(async () => {});
+    const pngPath = join(root, 'a.png');
+    const pdfPath = join(root, 'b.pdf');
+    const png2Path = join(root, 'c.png');
+    writeFileSync(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]));
+    writeFileSync(pdfPath, 'pdf');
+    writeFileSync(png2Path, 'x');
+    await adapter.send({
+      channel: 'feishu',
+      conversationId: 'oc_chat',
+      content: '看附件',
+      replyToId: 'om-1',
+      attachments: [
+        { path: pngPath, kind: 'image', name: 'a.png' },
+        { path: pdfPath, kind: 'file', name: 'b.pdf' },
+      ],
+    });
+    expect(calls.send).toEqual([
+      { to: 'oc_chat', input: { markdown: '看附件' }, opts: { replyTo: 'om-1' } },
+      { to: 'oc_chat', input: { image: { source: pngPath } }, opts: undefined },
+      { to: 'oc_chat', input: { file: { source: pdfPath, fileName: 'b.pdf' } }, opts: undefined },
+    ]);
+    calls.send.length = 0;
+    // 空正文 + 附件：不发空文本消息
+    await adapter.send({
+      channel: 'feishu',
+      conversationId: 'oc_chat',
+      content: '',
+      attachments: [{ path: png2Path, kind: 'image' }],
+    });
+    expect(calls.send).toEqual([
+      { to: 'oc_chat', input: { image: { source: png2Path } }, opts: undefined },
+    ]);
+    await adapter.stop();
+  });
+
+  it('send(): oversize attachment fails before any send; mid-batch failure surfaces partial_delivery', async () => {
+    const big = join(root, 'big.bin');
+    writeFileSync(big, Buffer.alloc(32));
+    const small = join(root, 'small.png');
+    writeFileSync(small, 'x');
+    const { lark, calls, channel } = fakeLark();
+    const adapter = createFeishuChannelAdapter(
+      { ...ctx, options: { appId: 'cli_1', media: { maxOutboundBytes: 16 } } },
+      lark,
+    );
+    await adapter.start(async () => {});
+    await expect(
+      adapter.send({
+        channel: 'feishu',
+        conversationId: 'oc_chat',
+        content: 'too big',
+        attachments: [{ path: big, kind: 'file', name: 'big.bin' }],
+      }),
+    ).rejects.toThrow(/attachment too large/);
+    expect(calls.send).toHaveLength(0);
+
+    // 第二条失败：明确 partial_delivery（已发 1/2）
+    let sent = 0;
+    channel.send = async (_to: string, input: unknown, opts: unknown) => {
+      sent += 1;
+      calls.send.push({ to: _to, input, opts });
+      if (sent === 2) throw new Error('upload_failed: boom');
+      return { messageId: `om-${sent}` };
+    };
+    await expect(
+      adapter.send({
+        channel: 'feishu',
+        conversationId: 'oc_chat',
+        content: 'cap',
+        attachments: [{ path: small, kind: 'image', name: 'small.png' }],
+      }),
+    ).rejects.toThrow(/partial_delivery: 1 of 2 parts already delivered/);
+    await adapter.stop();
+  });
+
+  it('inbound media: resources are downloaded into stateDir/inbound and delivered as metadata.attachments', async () => {
+    const { lark, handlers, channel } = fakeLark();
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    (channel as Record<string, unknown>).downloadResource = async (fileKey: string) =>
+      fileKey === 'img1' ? pngBytes : Buffer.from('file-bytes');
+    const stateDir = join(root, 'feishu-state');
+    const adapter = createFeishuChannelAdapter(ctx, lark, { stateDir });
+    const got: ChannelMessage[] = [];
+    await adapter.start(async (msg) => { got.push(msg); });
+    handlers.get('message')?.(normalizedMessage({
+      rawContentType: 'image',
+      content: '![image](img1)',
+      resources: [{ type: 'image', fileKey: 'img1', fileName: 'cat.png' }],
+    }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(got).toHaveLength(1);
+    expect(got[0]?.content).toBe('');
+    const atts = ((got[0]?.metadata as { attachments?: Array<Record<string, unknown>> } | undefined)?.attachments) ?? [];
+    expect(atts).toHaveLength(1);
+    expect(atts[0]).toMatchObject({ id: 'feishu:img1', name: 'cat.png', kind: 'image', mime: 'image/png', sizeBytes: 8 });
+    expect(existsSync(atts[0]!.path as string)).toBe(true);
+    expect((atts[0]!.path as string).startsWith(join(stateDir, 'inbound'))).toBe(true);
+    expect(readFileSync(atts[0]!.path as string).equals(pngBytes)).toBe(true);
+    await adapter.stop();
+  });
+
+  it('status() mirrors the SDK connection state; listConversations records recent chats', async () => {
+    const { lark, channel, handlers } = fakeLark();
+    let state = 'connected';
+    (channel as Record<string, unknown>).getConnectionStatus = () => ({ state, reconnectAttempts: 2 });
+    const stateDir = join(root, 'feishu-state-2');
+    const adapter = createFeishuChannelAdapter(ctx, lark, { stateDir });
+    expect(adapter.status?.()).toEqual({ state: 'dormant', detail: 'not started' });
+    await adapter.start(async () => {});
+    expect(adapter.status?.()).toEqual({ state: 'running' });
+    state = 'reconnecting';
+    expect(adapter.status?.()).toEqual({ state: 'degraded', detail: 'reconnecting to Feishu (attempt 2)' });
+    handlers.get('message')?.(normalizedMessage({ chatId: 'oc_a', messageId: 'm1' }));
+    handlers.get('message')?.(normalizedMessage({ chatId: 'oc_b', messageId: 'm2' }));
+    await new Promise((r) => setTimeout(r, 0));
+    const convs = (await adapter.listConversations?.()) ?? [];
+    expect(convs.map((c) => c.conversationId)).toEqual(['oc_b', 'oc_a']);
+    expect(existsSync(join(stateDir, 'feishu-recent.feishu.json'))).toBe(true);
+    await adapter.stop();
   });
 });
 

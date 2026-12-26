@@ -267,6 +267,10 @@ export interface PluginChannelAdapterLike {
     void | import('../channel-types.js').ChannelSendReceipt
   >;
   stop(): Promise<void>;
+  /** Optional capability flags (mirrors ChannelAdapter.capabilities). */
+  capabilities?: {
+    attachments?: boolean;
+  };
 }
 
 export interface PluginChannelRegistration {

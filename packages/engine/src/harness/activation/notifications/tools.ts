@@ -29,6 +29,8 @@ export type MessageToolAction = 'send' | 'read_replies' | 'list_endpoints';
 export const DEFAULT_AWAIT_TIMEOUT_MS = 5 * 60_000;
 /** await 挂起上限（资源占用收窄面；超限 fail-loud 拒绝，不静默钳制） */
 export const MAX_AWAIT_TIMEOUT_MS = 60 * 60_000;
+/** send_message 单次最多附件数（资源占用收窄面；超限 fail-loud 拒绝） */
+export const MAX_SEND_ATTACHMENTS = 10;
 
 /**
  * 显式降级码（review L5：自由字符串拼错无类型拦截——收紧为联合）。
@@ -85,11 +87,18 @@ export interface MessageToolDeps {
     endpointId: string,
     content: string,
     opts: {
+      /** 调用方 agent（附件路径策略按该 agent 工作区解析；缺省不查工作区根） */
+      agentId?: string;
       sentBySessionId?: string;
       awaitReply?: boolean;
       timeoutMs?: number;
       /** 无人值守发送（ToolExecutionContext.unattended 透传；判定见 endpointSendAuthorized） */
       unattended?: boolean;
+      /**
+       * 待发附件路径（原始入参；由执行器按发送会话的允许根做路径策略校验、
+       * 解析为绝对路径后再交由 adapter 发送）。空数组/缺省 = 无附件。
+       */
+      attachments?: string[];
     },
   ): Promise<{
     ref: string;
@@ -253,17 +262,40 @@ export async function executeMessageToolAction(
       throw new Error(`send_message: timeout must be <= ${MAX_AWAIT_TIMEOUT_MS}ms (1h)`);
     }
   }
+  // 附件入参闸：只收非空空路径字符串数组（路径策略校验在执行器/网关侧）
+  let attachments: string[] | undefined;
+  const rawAttachments = args.attachments;
+  if (rawAttachments !== undefined) {
+    if (!Array.isArray(rawAttachments)) {
+      throw new Error('send_message: attachments must be an array of file path strings when provided');
+    }
+    if (rawAttachments.length === 0) {
+      throw new Error('send_message: attachments must not be empty when provided');
+    }
+    if (rawAttachments.length > MAX_SEND_ATTACHMENTS) {
+      throw new Error(`send_message: attachments supports at most ${MAX_SEND_ATTACHMENTS} files`);
+    }
+    attachments = rawAttachments.map((path, i) => {
+      if (typeof path !== 'string' || path.trim() === '') {
+        throw new Error(`send_message: attachments[${i}] must be a non-empty path string`);
+      }
+      return path.trim();
+    });
+  }
   const result = await deps.send(endpoint.trim(), content, {
+    ...(actor.agentId ? { agentId: actor.agentId } : {}),
     sentBySessionId: actor.sessionId,
     ...(actor.unattended === true ? { unattended: true } : {}),
     ...(awaitReply === true ? { awaitReply: true } : {}),
     ...(typeof timeout === 'number' ? { timeoutMs: Math.ceil(timeout) } : {}),
+    ...(attachments !== undefined ? { attachments } : {}),
   });
   return {
     messageRef: result.ref,
     delivered: true,
     ...(result.reply !== undefined ? { reply: result.reply } : {}),
     ...(result.degraded === undefined ? {} : { degraded: result.degraded }),
+    ...(attachments !== undefined ? { attachments: attachments.length } : {}),
   };
 }
 
@@ -309,6 +341,13 @@ export function createMessageToolDefinitions(bridge: MessageToolBridge): Registe
             type: 'string',
             description: 'Message text to deliver.',
             required: true,
+          },
+          attachments: {
+            type: 'array',
+            items: { type: 'string', description: 'File path (workspace-relative or absolute within allowed roots)' },
+            description:
+              'Files to attach to the message (workspace-relative or absolute paths under the session workspace / attachments roots; blocked sensitive paths are rejected). The target channel must support attachments or the send fails explicitly. Up to 10 files.',
+            required: false,
           },
           awaitReply: {
             type: 'boolean',

@@ -53,6 +53,19 @@ describe('SessionAttachmentService', () => {
     await expect(small.save('sess-1', { name: 'a.md', data: '12345' })).rejects.toThrow(/maxFileBytes/);
   });
 
+  it('allowAnyExtension skips the upload whitelist (channel inbound adoption) but keeps size limits', async () => {
+    const item = await svc.save('sess-1', {
+      name: 'received.mp4',
+      data: 'video',
+      allowAnyExtension: true,
+    });
+    expect(item.name).toBe('received.mp4');
+    const small = new SessionAttachmentService({ sessionsDir, limits: { maxFileBytes: 2 } });
+    await expect(
+      small.save('sess-1', { name: 'b.mp4', data: 'video', allowAnyExtension: true }),
+    ).rejects.toThrow(/maxFileBytes/);
+  });
+
   it('maxFiles limit', async () => {
     const limited = new SessionAttachmentService({ sessionsDir, limits: { maxFiles: 1 } });
     await limited.save('sess-1', { name: 'a.md', data: 'a' });

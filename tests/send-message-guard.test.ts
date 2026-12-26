@@ -7,7 +7,8 @@
  *     fleet replyKey 解配对回源实例（H1 的集成面钉，防 2026-12-11 同形态回归）。
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { realpath, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,7 +45,10 @@ function makeAgent(id: string): AgentDefinition {
 
 type FakeChannels = Map<
   string,
-  { send: (msg: Record<string, unknown>) => Promise<void | { providerMessageId?: string }> }
+  {
+    send: (msg: Record<string, unknown>) => Promise<void | { providerMessageId?: string }>;
+    capabilities?: { attachments?: boolean };
+  }
 >;
 
 async function setup(
@@ -936,5 +940,163 @@ describe('发送租户闸（OP-MSG-1 残留收口，2026-12-17）', () => {
       '@octopi-agent/engine/harness/activation/ownership.js'
     );
     expect(DEFAULT_TENANT_ID).toBe(ownershipDefault);
+  });
+});
+
+describe('send_message attachments（宿主路径策略 + 能力闸 + 审计）', () => {
+  async function withWorkspace() {
+    const received: Array<Record<string, unknown>> = [];
+    const harness = await setup(async (msg) => {
+      received.push(msg);
+    });
+    const ws = join(dir, 'ws');
+    mkdirSync(ws, { recursive: true });
+    writeFileSync(join(ws, 'report.md'), 'hello');
+    writeFileSync(join(ws, 'chart.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]));
+    writeFileSync(join(ws, '.env'), 'SECRET=1');
+    writeFileSync(join(dir, 'outside.txt'), 'nope');
+    // 生产由 gateway.agents 提供；测试注入同名映射
+    (harness.g as unknown as { agents: Map<string, unknown> }).agents = new Map([
+      ['assistant', { workspace: ws }],
+    ]);
+    harness.g.channels.set('feishu', {
+      send: harness.send,
+      capabilities: { attachments: true },
+    });
+    addEndpoint(harness.registry, 'endpoint-att');
+    return { ...harness, received, ws };
+  }
+
+  it('send_message 附件：校验→绝对路径→adapter.send（含元数据）+ 出站审计（不含路径）', async () => {
+    const { g, outboundLog, received, ws } = await withWorkspace();
+    const got = await g.messageToolDeps().send('endpoint-att', '见附件', {
+      agentId: 'assistant',
+      sentBySessionId: 'sess-1',
+      attachments: ['report.md', 'chart.png'],
+    });
+    expect(got.ref).toMatch(/^msg-/);
+    expect(received).toHaveLength(1);
+    expect(received[0]?.attachments).toEqual([
+      {
+        path: await realpath(join(ws, 'report.md')),
+        name: 'report.md',
+        mime: 'text/markdown',
+        kind: 'file',
+        sizeBytes: 5,
+      },
+      {
+        path: await realpath(join(ws, 'chart.png')),
+        name: 'chart.png',
+        mime: 'image/png',
+        kind: 'image',
+        sizeBytes: 8,
+      },
+    ]);
+    const entry = outboundLog.list().entries[0];
+    expect(entry?.attachments).toEqual([
+      { name: 'report.md', mime: 'text/markdown', sizeBytes: 5, kind: 'file' },
+      { name: 'chart.png', mime: 'image/png', sizeBytes: 8, kind: 'image' },
+    ]);
+    expect(JSON.stringify(entry)).not.toContain(ws);
+  });
+
+  it('越界 / 敏感文件 / 不存在 fail-loud（attachment_rejected），不发不记', async () => {
+    const { g, outboundLog, received } = await withWorkspace();
+    await expect(
+      g.messageToolDeps().send('endpoint-att', 'x', {
+        agentId: 'assistant',
+        sentBySessionId: 'sess-1',
+        attachments: [join(dir, 'outside.txt')],
+      }),
+    ).rejects.toThrow(/attachment_rejected.*PATH_FORBIDDEN/);
+    await expect(
+      g.messageToolDeps().send('endpoint-att', 'x', {
+        agentId: 'assistant',
+        sentBySessionId: 'sess-1',
+        attachments: ['.env'],
+      }),
+    ).rejects.toThrow(/attachment_rejected.*SENSITIVE_PATH/);
+    await expect(
+      g.messageToolDeps().send('endpoint-att', 'x', {
+        agentId: 'assistant',
+        sentBySessionId: 'sess-1',
+        attachments: ['missing.md'],
+      }),
+    ).rejects.toThrow(/attachment_rejected.*file not found/);
+    expect(received).toHaveLength(0);
+    expect(outboundLog.list().entries).toHaveLength(0);
+  });
+
+  it('adapter 未声明 capabilities.attachments → attachments_unsupported（绝不静默丢附件）', async () => {
+    const { g, outboundLog, received } = await withWorkspace();
+    g.channels.set('feishu', {
+      send: async (msg) => {
+        received.push(msg);
+      },
+    });
+    await expect(
+      g.messageToolDeps().send('endpoint-att', 'x', {
+        agentId: 'assistant',
+        sentBySessionId: 'sess-1',
+        attachments: ['report.md'],
+      }),
+    ).rejects.toThrow(/attachments_unsupported/);
+    expect(received).toHaveLength(0);
+    expect(outboundLog.list().entries).toHaveLength(0);
+  });
+
+  it('附件缺 agent/session 上下文 → attachments_requires_agent_context（不猜根）', async () => {
+    const { g, received } = await withWorkspace();
+    await expect(
+      g.messageToolDeps().send('endpoint-att', 'x', {
+        sentBySessionId: '',
+        attachments: ['report.md'],
+      }),
+    ).rejects.toThrow(/attachments_requires_agent_context/);
+    expect(received).toHaveLength(0);
+  });
+
+  it('入站附件收编：插件中转文件 → 会话附件区（同一附件根，宿主水合/只读/回发闭环）', async () => {
+    const { g } = await withWorkspace();
+    const prevHome = process.env.OCTOPI_HOME;
+    process.env.OCTOPI_HOME = join(dir, 'octopi-home');
+    try {
+      const pluginInbound = join(dir, 'plugin-inbound');
+      mkdirSync(pluginInbound, { recursive: true });
+      const src = join(pluginInbound, 'shot.png');
+      const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 8, 7, 6]);
+      writeFileSync(src, bytes);
+      const refs = await (
+        g as unknown as {
+          adoptInboundAttachments: (
+            sessionId: string,
+            raw: unknown,
+          ) => Promise<Array<{ id: string; name: string; path: string; kind?: string }>>;
+        }
+      ).adoptInboundAttachments('sess-in', [
+        {
+          id: 'feishu:fk',
+          name: 'shot.png',
+          mime: 'image/png',
+          sizeBytes: bytes.length,
+          path: src,
+          kind: 'image',
+        },
+        { id: 'feishu:missing', name: 'ghost.png', path: join(pluginInbound, 'missing.png'), kind: 'image' },
+      ]);
+      expect(refs).toHaveLength(2);
+      const adopted = refs[0]!;
+      expect(adopted.id).not.toBe('feishu:fk');
+      expect(adopted.path).toContain(join('sessions', 'sess-in', 'attachments'));
+      expect(adopted.kind).toBe('image');
+      expect(await readFile(adopted.path)).toEqual(bytes);
+      // 宿主是复制不是搬移：插件中转文件原样保留（由插件保留期清理）
+      expect(await readFile(src)).toEqual(bytes);
+      // 单条失败保留原 ref（不丢消息上的附件信息；水合阶段会显式标注原因）
+      expect(refs[1]?.path).toBe(join(pluginInbound, 'missing.png'));
+    } finally {
+      if (prevHome === undefined) delete process.env.OCTOPI_HOME;
+      else process.env.OCTOPI_HOME = prevHome;
+    }
   });
 });

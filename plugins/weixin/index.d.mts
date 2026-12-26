@@ -9,6 +9,15 @@ export interface WeixinOptions {
   loginTimeoutMs?: number;
   /** Extra trusted host names (beyond *.weixin.qq.com) for baseurl/redirect. */
   allowHosts?: string[];
+  /** Inbound media download limits / retention (downloaded under `<stateDir>/inbound`). */
+  media?: {
+    /** Max size per inbound media file in bytes (default 20 MiB). */
+    maxInboundBytes?: number;
+    /** Max size per outbound attachment in bytes (adapter-side safety cap; default 100 MiB). */
+    maxOutboundBytes?: number;
+    /** Days to keep downloaded inbound media (0 = never prune; default 7). */
+    retentionDays?: number;
+  };
 }
 
 export interface WeixinAdapterContext {
@@ -29,6 +38,8 @@ export interface WeixinFetchDeps {
   secrets?: { get(key: string): Promise<string | null>; set(key: string, value: string): Promise<void>; delete(key: string): Promise<boolean> };
   /** P6-4: host-provided default state file path (api.stateDir). */
   defaultStatePath?: string;
+  /** Plugin state dir (inbound media lives under `<stateDir>/inbound`). */
+  stateDir?: string;
 }
 
 export interface WeixinPairResult {
@@ -56,6 +67,7 @@ export function rememberConversationIn(
 
 export interface WeixinChannelAdapter {
   name: string;
+  capabilities?: { attachments?: boolean };
   /** Resolves when background pairing completes (null before pair()). */
   pairingPromise: Promise<void> | null;
   /** Health probe (P6-2): dormant (unpaired/not started) | degraded (poll failing) | running. */
@@ -80,7 +92,53 @@ export function makeWechatUin(): string;
 export function isTrustedHost(urlString: string): boolean;
 
 /** Parse and validate `options` from one channels entry. Fails loud. */
-export function parseOptions(raw: unknown): Required<Pick<WeixinOptions, 'statePath' | 'loginTimeoutMs' | 'allowHosts'>> & Pick<WeixinOptions, 'verifyCode'>;
+export function parseOptions(raw: unknown): Required<
+  Pick<WeixinOptions, 'statePath' | 'loginTimeoutMs' | 'allowHosts'>
+> &
+  Pick<WeixinOptions, 'verifyCode'> & {
+    media: Required<NonNullable<WeixinOptions['media']>>;
+  };
+
+/** Normalize persisted per-user context_token map (keeps newest `max`). */
+export function normalizeContextTokens(raw: unknown, max?: number): Record<string, { token: string; updatedAt: number }>;
+
+/** Record the latest context_token for one user (mutates map; oldest evicted over cap). */
+export function rememberUserTokenIn(
+  map: Record<string, { token: string; updatedAt: number }>,
+  userId: string,
+  token: string,
+  updatedAt?: number,
+  max?: number,
+): Record<string, { token: string; updatedAt: number }>;
+
+/** Sanitize a display/stored filename. */
+export function safeFileName(name: unknown): string;
+
+/** Sniff common image magic bytes → MIME. */
+export function sniffImageMime(buf: Buffer): string | undefined;
+
+/** Guess MIME from image sniff / filename extension. */
+export function guessMime(name: string, type: string, buf: Buffer): string | undefined;
+
+/** Best-effort retention cleanup of downloaded inbound media. */
+export function pruneInboundDir(dir: string, retentionDays: number, log?: unknown): void;
+
+/** Read a fetch Response body with a hard byte cap (content-length + streaming). */
+export function readBodyWithCap(res: Response, limit: number, label: string): Promise<Buffer>;
+
+/** AES-128-ECB (PKCS#7 padding) encrypt/decrypt + padded size. */
+export function aesEcbEncrypt(plaintext: Buffer, key: Buffer): Buffer;
+export function aesEcbDecrypt(ciphertext: Buffer, key: Buffer): Buffer;
+export function aesEcbPaddedSize(plaintextSize: number): number;
+
+/** Parse CDNMedia.aes_key (base64 of raw 16 bytes or of a 32-char hex string). */
+export function parseAesKeyBase64(aesKeyBase64: string): Buffer;
+
+/** Parse a raw 32-char hex AES key (e.g. image_item.aeskey). */
+export function parseAesKeyHex(hex: string): Buffer;
+
+/** Downloadable media items (image/file/video; voice rides on its transcript). */
+export function extractInboundMediaItems(msg: Record<string, unknown>): Array<Record<string, unknown>>;
 
 /**
  * Parse an iLink response body preserving uint64 message ids (message_id /

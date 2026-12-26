@@ -34,6 +34,7 @@ import type { AgentDefinition, ModelConfig } from '@octopi-agent/engine/harness/
 import { normalizeOwnerKey } from '@octopi-agent/engine/harness/activation/ownership.js';
 import type {
   ChannelAdapter,
+  ChannelAttachment,
   ChannelMessage,
   ChannelConversation,
   ChannelPairingResult,
@@ -1097,23 +1098,9 @@ export class Gateway {
       providerLiveTtlMs: 90_000,
       persistCall: (call) => this.persistClientToolCall(call),
       releaseFile: async (input) => {
-        const agent = this.agents.get(input.agentId);
-        const { resolve: pathResolve } = await import('node:path');
-        const { getOctopiHome: homeFn, expandHomePath } = await import('@octopi-agent/engine/paths.js');
-        const { resolveSessionAttachmentsPaths } = await import(
-          '@octopi-agent/engine/harness/session/attachments/paths.js'
-        );
-        const workspace = agent?.workspace?.trim()
-          ? pathResolve(expandHomePath(agent.workspace.trim()))
-          : undefined;
-        const sessionSubdir = workspace ? pathResolve(workspace, input.sessionId) : undefined;
-        const sessionsDir = pathResolve(homeFn(), 'sessions');
-        const attachmentsRoot = resolveSessionAttachmentsPaths(sessionsDir, input.sessionId).root;
-        const allowedRoots = [workspace, sessionSubdir, pathResolve(attachmentsRoot)].filter(
-          (r): r is string => Boolean(r),
-        );
-        const resolveBases = [sessionSubdir, workspace, pathResolve(attachmentsRoot)].filter(
-          (r): r is string => Boolean(r),
+        const { allowedRoots, resolveBases } = await this.resolveOutboundRoots(
+          input.agentId,
+          input.sessionId,
         );
         const result = await this.fileReleases.release({
           sessionId: input.sessionId,
@@ -5882,6 +5869,8 @@ export class Gateway {
       requestedContent?: string;
       /** adapter 元数据（如 email subject）；不进出站记录 */
       metadata?: Record<string, unknown>;
+      /** 出站附件（宿主已校验绝对路径；adapter 须声明 capabilities.attachments） */
+      attachments?: ChannelAttachment[];
     },
   ): Promise<
     import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLogEntry
@@ -5967,12 +5956,28 @@ export class Gateway {
     if (!adapter) {
       throw new Error(`channel_not_found: ${ep.channel}`);
     }
+    const attachments =
+      opts.attachments !== undefined && opts.attachments.length > 0 ? opts.attachments : undefined;
+    // 能力闸（fail-loud，绝不静默丢附件）：adapter 必须显式声明 attachments 能力
+    if (attachments !== undefined && adapter.capabilities?.attachments !== true) {
+      throw new Error(`attachments_unsupported: channel "${ep.channel}" cannot send attachments`);
+    }
     const base = {
       endpointId,
       kind: opts.kind,
       channel: ep.channel,
       conversationId: ep.target,
       content,
+      ...(attachments === undefined
+        ? {}
+        : {
+            attachments: attachments.map((a) => ({
+              name: a.name ?? a.path.split(/[\\/]/).pop() ?? a.path,
+              mime: a.mime ?? 'application/octet-stream',
+              sizeBytes: a.sizeBytes ?? 0,
+              ...(a.kind === undefined ? {} : { kind: a.kind }),
+            })),
+          }),
       ...(opts.sentBySessionId === undefined ? {} : { sentBySessionId: opts.sentBySessionId }),
       ...(opts.sentByTaskId === undefined ? {} : { sentByTaskId: opts.sentByTaskId }),
       ...(opts.awaitDegraded === true ? { awaitDegraded: true as const } : {}),
@@ -5989,6 +5994,7 @@ export class Gateway {
         channel: ep.channel,
         conversationId: ep.target,
         content,
+        ...(attachments === undefined ? {} : { attachments }),
         ...(opts.metadata === undefined ? {} : { metadata: opts.metadata }),
       });
     } catch (err) {
@@ -6210,16 +6216,188 @@ export class Gateway {
     return callerTenant === this.channelTenant(channel);
   }
 
+  /**
+   * 出站文件路径策略的允许根（单源：send_file 与 send_message 附件同用）：
+   * 工作区 + 会话工作区子目录 + 会话附件根（OP-15）。`resolveBases` 顺序 = 子目录优先。
+   */
+  private async resolveOutboundRoots(
+    agentId: string,
+    sessionId: string,
+  ): Promise<{
+    workspace?: string;
+    sessionSubdir?: string;
+    attachmentsRoot: string;
+    allowedRoots: string[];
+    resolveBases: string[];
+  }> {
+    // sessionId 会拼进允许根（workspace/<sessionId>）——拒绝路径分隔符/点段，
+    // 防构造出的会话 id 把 containment 根放宽到工作区之外（单源守卫：send_file 同受益）
+    if (
+      typeof sessionId !== 'string' ||
+      sessionId === '' ||
+      sessionId === '.' ||
+      sessionId === '..' ||
+      /[\\/\0]/.test(sessionId)
+    ) {
+      throw new Error('invalid_arguments: session id is not a single safe path segment');
+    }
+    const agent = this.agents.get(agentId);
+    const { resolve: pathResolve } = await import('node:path');
+    const { getOctopiHome: homeFn, expandHomePath } = await import('@octopi-agent/engine/paths.js');
+    const { resolveSessionAttachmentsPaths } = await import(
+      '@octopi-agent/engine/harness/session/attachments/paths.js'
+    );
+    const workspace = agent?.workspace?.trim()
+      ? pathResolve(expandHomePath(agent.workspace.trim()))
+      : undefined;
+    const sessionSubdir = workspace ? pathResolve(workspace, sessionId) : undefined;
+    const sessionsDir = pathResolve(homeFn(), 'sessions');
+    const attachmentsRoot = resolveSessionAttachmentsPaths(sessionsDir, sessionId).root;
+    const allowedRoots = [workspace, sessionSubdir, pathResolve(attachmentsRoot)].filter(
+      (r): r is string => Boolean(r),
+    );
+    const resolveBases = [sessionSubdir, workspace, pathResolve(attachmentsRoot)].filter(
+      (r): r is string => Boolean(r),
+    );
+    return {
+      ...(workspace ? { workspace } : {}),
+      ...(sessionSubdir ? { sessionSubdir } : {}),
+      attachmentsRoot,
+      allowedRoots,
+      resolveBases,
+    };
+  }
+
+  /**
+   * `send_message` 附件路径校验（单源 = `checkOutboundFile`，与 send_file 同一策略）：
+   * 相对路径按会话根探测 → realpath → allowed roots → 敏感名拦截 → 大小上限。
+   * 任何一条失败 fail-loud（错误含原始路径与原因，供模型纠正）。
+   *
+   * @param agentId - 调用方 agent（决定工作区根）
+   * @param sessionId - 调用方会话（决定会话子目录与附件根）
+   * @param paths - 工具入参的附件路径（已由执行器做过非空/数量闸）
+   * @returns 宿主校验后的附件清单（绝对路径 + 元数据）
+   */
+  private async resolveChannelAttachments(
+    agentId: string,
+    sessionId: string,
+    paths: string[],
+  ): Promise<ChannelAttachment[]> {
+    if (paths.length === 0) return [];
+    if (!agentId || !sessionId) {
+      throw new Error('attachments_requires_agent_context: agent/session context missing for attachment validation');
+    }
+    const { checkOutboundFile, MAX_FILE_BYTES_DEFAULT } = await import('./file-release.js');
+    const { allowedRoots, resolveBases } = await this.resolveOutboundRoots(agentId, sessionId);
+    const maxBytes = this.config.fileSend?.maxBytes ?? MAX_FILE_BYTES_DEFAULT;
+    const out: ChannelAttachment[] = [];
+    for (const p of paths) {
+      const checked = await checkOutboundFile({ path: p, allowedRoots, resolveBases, maxBytes });
+      if (!checked.ok) {
+        throw new Error(`attachment_rejected: ${p}: ${checked.detail}`);
+      }
+      const kind: ChannelAttachment['kind'] = checked.mime.startsWith('image/')
+        ? 'image'
+        : checked.mime.startsWith('audio/')
+          ? 'audio'
+          : checked.mime.startsWith('video/')
+            ? 'video'
+            : 'file';
+      out.push({
+        path: checked.absPath,
+        name: checked.name,
+        mime: checked.mime,
+        kind,
+        sizeBytes: checked.sizeBytes,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * 渠道入站附件收编：插件把媒体下载到自己的 stateDir 作临时中转
+   * （`ChannelMessage.metadata.attachments`），宿主在派发前把字节复制进会话附件区
+   * （OP-15）并改写 ref.path 到附件根内——图片水合（imageAttachRoot）、只读工具根、
+   * 出站附件 allowedRoots 全部只认会话附件区，原地引用会成孤岛。
+   * 单条失败保留原 ref 并告警（不丢消息上的附件信息；hydration 会显式标注原因）。
+   */
+  private async adoptInboundAttachments(
+    sessionId: string,
+    raw: unknown,
+  ): Promise<
+    Array<{ id: string; name: string; mime?: string; sizeBytes?: number; path: string; kind?: string }>
+  > {
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const { readFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const refs: Array<{ id: string; name: string; mime?: string; sizeBytes?: number; path: string; kind?: string }> = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const ref = item as {
+        id?: unknown;
+        name?: unknown;
+        mime?: unknown;
+        sizeBytes?: unknown;
+        path?: unknown;
+        kind?: unknown;
+      };
+      if (typeof ref.path !== 'string' || ref.path === '') continue;
+      const name = typeof ref.name === 'string' && ref.name ? ref.name : 'attachment';
+      const kind = typeof ref.kind === 'string' ? ref.kind : undefined;
+      const mime = typeof ref.mime === 'string' ? ref.mime : undefined;
+      try {
+        const data = await readFile(ref.path);
+        const svc = await this.getAttachmentService();
+        const saved = await svc.save(sessionId, {
+          name,
+          ...(mime === undefined ? {} : { mime }),
+          data,
+          allowAnyExtension: true,
+        });
+        refs.push({
+          id: saved.id,
+          name: saved.name,
+          ...(saved.mime ? { mime: saved.mime } : {}),
+          sizeBytes: saved.sizeBytes,
+          path: join(svc.attachmentRoot(sessionId), saved.path),
+          ...(kind === undefined ? {} : { kind }),
+        });
+      } catch (error) {
+        console.warn(
+          `[Gateway] inbound attachment adopt failed (${name}): ${error instanceof Error ? error.message : String(error)}`,
+        );
+        refs.push({
+          id: typeof ref.id === 'string' ? ref.id : `inbound:${name}`,
+          name,
+          ...(mime === undefined ? {} : { mime }),
+          ...(typeof ref.sizeBytes === 'number' ? { sizeBytes: ref.sizeBytes } : {}),
+          path: ref.path,
+          ...(kind === undefined ? {} : { kind }),
+        });
+      }
+    }
+    return refs;
+  }
+
   /** send_message/read_replies/list_endpoints 工具执行器依赖（arch/outbound-messaging.md §1/§5）：桥到 sendViaEndpoint 单源发送链 + 回复收件箱 + 端点发现面 */
   private messageToolDeps(): import(
     '@octopi-agent/engine/harness/activation/notifications/tools.js'
   ).MessageToolDeps {
     return {
       send: async (endpointId, content, opts) => {
+        // 附件：路径策略单源校验（checkOutboundFile）→ 绝对路径清单；失败在发送前 fail-loud
+        const attachments = opts.attachments?.length
+          ? await this.resolveChannelAttachments(
+              opts.agentId ?? '',
+              opts.sentBySessionId ?? '',
+              opts.attachments,
+            )
+          : undefined;
         const sendOpts = {
           kind: 'tool' as const,
           ...(opts.sentBySessionId === undefined ? {} : { sentBySessionId: opts.sentBySessionId }),
           ...(opts.unattended === true ? { unattended: true as const } : {}),
+          ...(attachments !== undefined ? { attachments } : {}),
         };
         if (opts.awaitReply !== true) {
           const r = await this.sendViaEndpoint(endpointId, content, sendOpts);
@@ -9052,6 +9230,19 @@ export class Gateway {
         dispatchAgentId,
       );
       return;
+    }
+    // 渠道插件入站媒体（metadata.attachments，插件 stateDir 暂存）→ 收编进派发会话的
+    // 附件区（OP-15）：图片水合 / 只读工具根 / 出站 allowedRoots 全部闭环
+    const adoptedInbound = await this.adoptInboundAttachments(
+      routed.dispatchSessionId,
+      (msg.metadata as { attachments?: unknown } | undefined)?.attachments,
+    );
+    if (adoptedInbound.length > 0) {
+      const prior = (attachMetadata as { attachments?: unknown }).attachments;
+      attachMetadata = {
+        ...attachMetadata,
+        attachments: [...(Array.isArray(prior) ? prior : []), ...adoptedInbound],
+      };
     }
     const dispatchResult = await dispatchChannelMessage({
       runtime: this.runtime,

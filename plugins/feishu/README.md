@@ -64,6 +64,9 @@ folder into your plugin load path).
 | `options.policy.groupAllowlist` | `string[]` | Chat ids (`oc_…`) the bot responds in. Unset = all groups it is added to. |
 | `options.policy.requireMention` | boolean | Groups: respond only when @-mentioned. Default `true`. |
 | `options.policy.respondToMentionAll` | boolean | Respond to @all. Default `false` (spams). |
+| `options.media.maxInboundBytes` | number | Max size per inbound media file in bytes. Default `20971520` (20 MiB). Enforced after the SDK's `downloadResource` returns a Buffer (the SDK exposes no streaming hook). |
+| `options.media.maxOutboundBytes` | number | Max size per outbound attachment in bytes (adapter-side safety cap). Default `104857600` (100 MiB). |
+| `options.media.retentionDays` | number | Days to keep downloaded inbound media under `<stateDir>/inbound`. `0` = never prune. Default `7`. |
 
 **Security note.** A Feishu channel lets whoever can message the bot drive an
 agent with real tools. A self-built app is visible to its creator only by
@@ -84,16 +87,38 @@ REST port); a plugin-only `channels` setup has no listener to poll — keep a
 
 ## Behavior notes
 
-- **Text and post messages** are forwarded. Media and card messages are
-  skipped (logged) — the SDK normalizes them into placeholder text
-  (`![image](key)`, `[file]`, …) which would fabricate user input; they are
-  never forwarded as text.
+- **Text and post messages** are forwarded. Other message types never forward
+  the SDK's placeholder text (`![image](key)`, `[file]`, …) — that would
+  fabricate user input. Media (image / file / audio / video / sticker) is
+  downloaded via the SDK's `downloadResource` into `<stateDir>/inbound` (0600)
+  and delivered as `metadata.attachments` (`TriggerAttachmentRef[]`), subject
+  to `options.media`. The plugin state dir is a **transit area only**: before
+  dispatch the Host copies these files into the session attachment area
+  (`sessions/<sid>/attachments`) and rewrites `path`, so images hydrate into
+  vision, read tools can read them, and the agent can send them back out.
+  A media-only message whose downloads all fail is skipped
+  (logged), never turned into fake text; a message with text keeps the text.
+- **Outbound attachments** are supported (`capabilities.attachments: true`):
+  `ChannelReply.attachments` items are sent after the markdown text as SDK
+  `image` / `file` / `audio` / `video` sends (images by kind, files keep their
+  `name`). `replyTo` anchors only the first outbound message of a multi-part
+  reply; the receipt is the first provider message id. Size is checked before
+  any message is sent (`options.media.maxOutboundBytes`); if a provider failure
+  happens mid-batch the error is a `PartialDeliveryError` whose message starts
+  with `partial_delivery: X of Y parts already delivered` — do not blindly
+  resend.
+- **Management surface**: `status()` mirrors the SDK WebSocket lifecycle
+  (`connected` → running, `connecting` / `reconnecting` / `failed` →
+  degraded), and `listConversations()` returns recent inbound chats (persisted
+  under `<stateDir>/feishu-recent.<channelName>.json`) as the notification
+  endpoint picker source.
 - Replies are sent as Feishu **markdown** messages (post `md` element: bold /
   code / links / headings / lists / code fences render natively; the SDK falls
   back to plain text automatically if the format is rejected).
-- One channel instance per contribution id (`feishu`) in v1. A second Feishu
-  app needs a separate plugin copy with its own contribution id (or a separate
-  gateway deployment).
+- Multiple Feishu apps are supported as multiple `channels` entries under the
+  same `feishu` contribution via `channels[].name` (e.g. `feishu-work` /
+  `feishu-personal`); each instance gets its own lifecycle, health entry and
+  recent-conversations file.
 - The connection is established at gateway start and fails the start loudly
   when the handshake cannot complete (bad credentials show up here).
 
@@ -105,3 +130,7 @@ REST port); a plugin-only `channels` setup has no listener to poll — keep a
 | `im:message:send_as_bot` | reply |
 | `im:message.group_at_msg:readonly` | receive group @-mentions |
 | `im:message.p2p_msg:readonly` | receive p2p messages |
+| `im:resource` | upload / download media for outbound attachments and inbound media |
+
+(Exact permission names follow the Feishu developer console; publish a new app
+version after changing permissions.)

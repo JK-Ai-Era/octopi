@@ -12,17 +12,37 @@
  * Secret always arrives via the credential channel (`apiKey`).
  */
 
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
 const POLICY_MODES = new Set(['open', 'allowlist', 'pair', 'disabled']);
 const POLICY_KEYS = ['dmMode', 'dmAllowlist', 'groupAllowlist', 'requireMention', 'respondToMentionAll'];
+const OPTION_KEYS = ['appId', 'policy', 'media'];
+const MEDIA_KEYS = ['maxInboundBytes', 'maxOutboundBytes', 'retentionDays'];
 // Only real user-authored text is forwarded. The SDK normalizes media/cards
 // into placeholder text (`![image](img_key)`, `[file]`, `[sticker]`, …);
-// forwarding those would fabricate user input.
+// forwarding those would fabricate user input. Media rides as attachments instead.
 const FORWARDABLE_TYPES = new Set(['text', 'post']);
+const INBOUND_DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
+const OUTBOUND_DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
+const INBOUND_DEFAULT_RETENTION_DAYS = 7;
+const MAX_INBOUND_ATTACHMENTS = 10;
+const RECENT_CONVERSATIONS_MAX = 20;
 
 /** Parse and validate `options` from one channels entry. Fails loud. */
 export function parseOptions(raw) {
   const opts = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const unknown = Object.keys(opts).filter((k) => k !== 'appId' && k !== 'policy');
+  const unknown = Object.keys(opts).filter((k) => !OPTION_KEYS.includes(k));
   if (unknown.length > 0) {
     throw new Error(`feishu-channel: unknown option(s): ${unknown.join(', ')}`);
   }
@@ -56,6 +76,38 @@ export function parseOptions(raw) {
       throw new Error(`feishu-channel: options.policy.${key} must be a boolean`);
     }
   }
+  const mediaRaw = opts.media ?? {};
+  if (typeof mediaRaw !== 'object' || Array.isArray(mediaRaw) || mediaRaw === null) {
+    throw new Error('feishu-channel: options.media must be an object');
+  }
+  const unknownMedia = Object.keys(mediaRaw).filter((k) => !MEDIA_KEYS.includes(k));
+  if (unknownMedia.length > 0) {
+    throw new Error(`feishu-channel: unknown media option(s): ${unknownMedia.join(', ')}`);
+  }
+  if (
+    mediaRaw.maxInboundBytes !== undefined &&
+    (typeof mediaRaw.maxInboundBytes !== 'number' ||
+      !Number.isFinite(mediaRaw.maxInboundBytes) ||
+      mediaRaw.maxInboundBytes <= 0)
+  ) {
+    throw new Error('feishu-channel: options.media.maxInboundBytes must be a positive number');
+  }
+  if (
+    mediaRaw.maxOutboundBytes !== undefined &&
+    (typeof mediaRaw.maxOutboundBytes !== 'number' ||
+      !Number.isFinite(mediaRaw.maxOutboundBytes) ||
+      mediaRaw.maxOutboundBytes <= 0)
+  ) {
+    throw new Error('feishu-channel: options.media.maxOutboundBytes must be a positive number');
+  }
+  if (
+    mediaRaw.retentionDays !== undefined &&
+    (typeof mediaRaw.retentionDays !== 'number' ||
+      !Number.isFinite(mediaRaw.retentionDays) ||
+      mediaRaw.retentionDays < 0)
+  ) {
+    throw new Error('feishu-channel: options.media.retentionDays must be a non-negative number');
+  }
   return {
     appId: opts.appId,
     policy: {
@@ -64,7 +116,196 @@ export function parseOptions(raw) {
       respondToMentionAll: false,
       ...policy,
     },
+    media: {
+      maxInboundBytes: mediaRaw.maxInboundBytes ?? INBOUND_DEFAULT_MAX_BYTES,
+      maxOutboundBytes: mediaRaw.maxOutboundBytes ?? OUTBOUND_DEFAULT_MAX_BYTES,
+      retentionDays: mediaRaw.retentionDays ?? INBOUND_DEFAULT_RETENTION_DAYS,
+    },
   };
+}
+
+/** Sanitize a display/stored filename (no path separators / control chars / dot prefixes). */
+export function safeFileName(name) {
+  const base = typeof name === 'string' ? name.split(/[\\/]/).pop() : '';
+  const cleaned = String(base ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 128);
+  return cleaned || '';
+}
+
+const EXT_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.zip': 'application/zip',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+};
+
+function sniffImageMime(buf) {
+  if (!buf || buf.length < 4) return undefined;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    return 'image/webp';
+  }
+  return undefined;
+}
+
+function guessMime(name, type, buf) {
+  if (type === 'image') {
+    const sniffed = sniffImageMime(buf);
+    if (sniffed) return sniffed;
+  }
+  const lower = String(name ?? '').toLowerCase();
+  const dot = lower.lastIndexOf('.');
+  if (dot >= 0) return EXT_MIME[lower.slice(dot)] ?? undefined;
+  return undefined;
+}
+
+/** Best-effort retention cleanup of downloaded inbound media (older than retentionDays). */
+export function pruneInboundDir(dir, retentionDays, log = console) {
+  if (!(retentionDays > 0)) return;
+  const cutoff = Date.now() - retentionDays * 86_400_000;
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return; // directory missing/unreadable — nothing to prune
+  }
+  for (const name of entries) {
+    const filePath = join(dir, name);
+    try {
+      if (statSync(filePath).mtimeMs < cutoff) unlinkSync(filePath);
+    } catch (error) {
+      log.warn?.(`feishu-channel: inbound cleanup skipped ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+/**
+ * Download inbound message resources (image/file/audio/video) into the inbound
+ * directory and map them to Host TriggerAttachmentRef shapes (metadata.attachments).
+ * Failures are per-resource: one failed download never drops the text message.
+ */
+/** Keep only well-formed resource descriptors (shared by mapping + download). */
+export function filterResources(resources) {
+  if (!Array.isArray(resources)) return [];
+  return resources.filter(
+    (r) => r && typeof r === 'object' && typeof r.fileKey === 'string' && r.fileKey !== '',
+  );
+}
+
+export async function downloadInboundResources(chan, resources, dir, maxBytes, log = console) {
+  if (!dir || typeof chan?.downloadResource !== 'function') return [];
+  const all = filterResources(resources);
+  if (all.length > MAX_INBOUND_ATTACHMENTS) {
+    log.warn?.(
+      `feishu-channel: ${all.length} inbound resources; only the first ${MAX_INBOUND_ATTACHMENTS} are downloaded`,
+    );
+  }
+  const out = [];
+  for (const r of all.slice(0, MAX_INBOUND_ATTACHMENTS)) {
+    try {
+      // SDK downloadResource returns a Buffer (no streaming hook): maxBytes is a
+      // post-download cap here; the weixin CDN path streams and caps before buffering.
+      const buf = await chan.downloadResource(r.fileKey, r.type === 'image' ? 'image' : 'file');
+      if (!buf || typeof buf.length !== 'number') continue;
+      if (buf.length > maxBytes) {
+        log.warn?.(`feishu-channel: inbound ${r.type} ${r.fileKey} skipped (${buf.length} bytes > max ${maxBytes})`);
+        continue;
+      }
+      const displayName =
+        safeFileName(r.fileName) || safeFileName(`${r.type}-${r.fileKey}`) || `${r.type}-attachment`;
+      const filePath = join(dir, `${randomUUID().slice(0, 8)}-${displayName}`);
+      writeFileSync(filePath, buf, { mode: 0o600 });
+      try {
+        chmodSync(filePath, 0o600);
+      } catch {
+        /* non-POSIX filesystems may not support chmod */
+      }
+      const mime = guessMime(displayName, r.type, buf);
+      out.push({
+        id: `feishu:${r.fileKey}`,
+        name: displayName,
+        ...(mime ? { mime } : {}),
+        sizeBytes: buf.length,
+        path: filePath,
+        kind:
+          r.type === 'image'
+            ? 'image'
+            : r.type === 'video'
+              ? 'video'
+              : r.type === 'audio'
+                ? 'audio'
+                : 'file',
+      });
+    } catch (error) {
+      log.error?.(
+        `feishu-channel: failed to download resource ${r.fileKey}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return out;
+}
+
+/** Map one Host ChannelAttachment to the SDK `send()` SendInput variant. */
+export function attachmentSendInput(att) {
+  if (!att || typeof att.path !== 'string' || att.path === '') {
+    throw new Error('feishu-channel: attachment is missing a readable path');
+  }
+  const kind = att.kind ?? 'file';
+  const name = safeFileName(att.name) || safeFileName(att.path) || 'attachment';
+  if (kind === 'image') return { image: { source: att.path } };
+  if (kind === 'audio') return { audio: { source: att.path } };
+  if (kind === 'video') return { video: { source: att.path } };
+  return { file: { source: att.path, fileName: name } };
+}
+
+/** Cap for the management-surface recent-conversations picker (state file field). */
+export function normalizeRecentConversations(raw, max = RECENT_CONVERSATIONS_MAX) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const conversationId = typeof item?.conversationId === 'string' ? item.conversationId : '';
+    const lastSeenMs = typeof item?.lastSeenMs === 'number' ? item.lastSeenMs : 0;
+    if (!conversationId || seen.has(conversationId)) continue;
+    seen.add(conversationId);
+    out.push({ conversationId, lastSeenMs });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Record a conversation sighting: newest first, dedup by id, capped (in-place). */
+export function rememberConversationIn(list, conversationId, lastSeenMs, max = RECENT_CONVERSATIONS_MAX) {
+  if (typeof conversationId !== 'string' || conversationId === '') return list;
+  const idx = list.findIndex((c) => c.conversationId === conversationId);
+  if (idx >= 0) list.splice(idx, 1);
+  list.unshift({ conversationId, lastSeenMs });
+  if (list.length > max) list.length = max;
+  return list;
 }
 
 /**
@@ -72,14 +313,16 @@ export function parseOptions(raw) {
  *
  * @param channelName - Host channel id (must equal adapter.name)
  * @param msg - SDK normalized message
- * @returns Host ChannelMessage, or null when the message carries no text
- *   (e.g. media-only) — such messages are skipped, never given fabricated text
+ * @returns Host ChannelMessage, or null when the message carries neither
+ *   user-authored text nor a downloadable resource — never fabricated text
  */
 export function toChannelMessage(channelName, msg) {
   const rawType = typeof msg.rawContentType === 'string' ? msg.rawContentType : 'unknown';
-  if (!FORWARDABLE_TYPES.has(rawType)) return null;
-  const content = typeof msg.content === 'string' ? msg.content.trim() : '';
-  if (!content) return null;
+  const resources = filterResources(msg.resources);
+  // Only real user-authored text is forwarded; non-text msg types arrive with
+  // SDK placeholder text (`![image](...)`, `[file]`) which must never be used.
+  const content = FORWARDABLE_TYPES.has(rawType) && typeof msg.content === 'string' ? msg.content.trim() : '';
+  if (!content && resources.length === 0) return null;
   return {
     id: msg.messageId,
     channel: channelName,
@@ -109,7 +352,7 @@ export function toChannelMessage(channelName, msg) {
  * @param lark - Module exposing `createLarkChannel(opts)` (the real SDK or a test fake)
  * @returns Host ChannelAdapter bound to ctx.channelName
  */
-export function createFeishuChannelAdapter(ctx, lark) {
+export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
   const options = parseOptions(ctx.options);
   const appSecret = typeof ctx.apiKey === 'string' ? ctx.apiKey : '';
   if (!appSecret) {
@@ -118,16 +361,47 @@ export function createFeishuChannelAdapter(ctx, lark) {
   if (typeof lark?.createLarkChannel !== 'function') {
     throw new Error('feishu-channel: SDK module does not expose createLarkChannel');
   }
-
+  const inboundDir = typeof deps.stateDir === 'string' && deps.stateDir ? join(deps.stateDir, 'inbound') : null;
+  const recentPath =
+    typeof deps.stateDir === 'string' && deps.stateDir
+      ? join(deps.stateDir, `feishu-recent.${ctx.channelName}.json`)
+      : null;
   let channel = null;
   let handler = null;
+  /** @type {{conversationId: string, lastSeenMs: number}[]} */
+  let recentConversations = [];
+  function loadRecent() {
+    if (!recentPath) return;
+    try {
+      recentConversations = normalizeRecentConversations(JSON.parse(readFileSync(recentPath, 'utf8')));
+    } catch {
+      recentConversations = []; // missing/corrupt picker state → empty, not fatal
+    }
+  }
+  function persistRecent() {
+    if (!recentPath) return;
+    try {
+      writeFileSync(recentPath, `${JSON.stringify(recentConversations, null, 2)}\n`, { mode: 0o600 });
+      try {
+        chmodSync(recentPath, 0o600);
+      } catch {
+        /* non-POSIX filesystems may not support chmod */
+      }
+    } catch {
+      /* picker state is best-effort; never breaks message flow */
+    }
+  }
 
   return {
     name: ctx.channelName,
 
+    /** Capability declaration (Channel SPI): send() maps attachments to SDK media sends. */
+    capabilities: { attachments: true },
+
     async start(handle) {
       if (channel) throw new Error(`feishu-channel: channel "${ctx.channelName}" already started`);
       handler = handle;
+      loadRecent();
       const chan = lark.createLarkChannel({
         appId: options.appId,
         appSecret,
@@ -136,6 +410,16 @@ export function createFeishuChannelAdapter(ctx, lark) {
         source: 'octopi-plugin:feishu',
       });
       channel = chan;
+      if (inboundDir) {
+        try {
+          mkdirSync(inboundDir, { recursive: true, mode: 0o700 });
+          pruneInboundDir(inboundDir, options.media.retentionDays, chan.logger ?? console);
+        } catch (error) {
+          chan.logger?.warn?.(
+            `feishu-channel: inbound media dir unavailable (${error instanceof Error ? error.message : String(error)}); media downloads will be skipped`,
+          );
+        }
+      }
       chan.on('message', (msg) => {
         // Stale SDK callbacks after stop()/restart are ignored explicitly.
         if (channel !== chan) return;
@@ -144,9 +428,34 @@ export function createFeishuChannelAdapter(ctx, lark) {
           chan.logger?.debug?.(`skip non-text message ${msg.messageId} (type=${msg.rawContentType})`);
           return;
         }
+        rememberConversationIn(recentConversations, mapped.conversationId, mapped.timestamp ?? Date.now());
+        persistRecent();
+        const resources = filterResources(msg.resources);
         // Handler errors must never kill the SDK event chain / WS connection.
         Promise.resolve()
-          .then(() => handler(mapped))
+          .then(async () => {
+            let deliverable = mapped;
+            if (resources.length > 0) {
+              const attachments = await downloadInboundResources(
+                chan,
+                resources,
+                inboundDir,
+                options.media.maxInboundBytes,
+                chan.logger ?? console,
+              );
+              if (attachments.length === 0 && mapped.content === '') {
+                chan.logger?.warn?.(`skip media message ${msg.messageId}: no attachment could be downloaded`);
+                return;
+              }
+              if (attachments.length > 0) {
+                deliverable = {
+                  ...mapped,
+                  metadata: { ...(mapped.metadata ?? {}), attachments },
+                };
+              }
+            }
+            await handler(deliverable);
+          })
           .catch((error) => {
             chan.logger?.error?.(
               `inbound message ${msg.messageId} failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -176,17 +485,91 @@ export function createFeishuChannelAdapter(ctx, lark) {
 
     async send(reply) {
       if (!channel) throw new Error('feishu-channel: channel not started');
-      // markdown → post 消息（tag:'md' 原生渲染）；SDK 的 sendOneWithFallback
-      // 在格式被拒时自动降级纯文本。
-      const sent = await channel.send(
-        reply.conversationId,
-        { markdown: reply.content },
-        reply.replyToId ? { replyTo: reply.replyToId } : undefined,
-      );
+      const attachments = Array.isArray(reply.attachments) ? reply.attachments : [];
+      // 先整体校验附件（映射失败 fail-loud）再发任何消息——避免「文本已发、附件才报错」的部分发送
+      const attachmentInputs = attachments.map((att) => attachmentSendInput(att));
+      // 出站体积闸（渠道侧保守上限，配置可调）：发任何消息之前检查，防 SDK 整文件读入内存
+      for (const att of attachments) {
+        let st;
+        try {
+          st = statSync(att.path);
+        } catch {
+          st = null;
+        }
+        if (!st || !st.isFile()) {
+          throw new Error(`feishu-channel: attachment is missing or not a file: ${att.name ?? att.path}`);
+        }
+        if (st.size > options.media.maxOutboundBytes) {
+          throw new Error(
+            `feishu-channel: attachment too large (${st.size} bytes > max ${options.media.maxOutboundBytes}): ${att.name ?? att.path}`,
+          );
+        }
+      }
+      let replyOpts = reply.replyToId ? { replyTo: reply.replyToId } : undefined;
+      let providerMessageId;
+      const sendOne = async (input) => {
+        const sent = await channel.send(reply.conversationId, input, replyOpts);
+        // replyTo anchors only the first outbound message of a multi-part reply.
+        replyOpts = undefined;
+        if (providerMessageId === undefined) {
+          const messageId = sent?.messageId;
+          if (typeof messageId === 'string' && messageId !== '') providerMessageId = messageId;
+        }
+      };
+      const textPart = String(reply.content ?? '').trim() !== '' || attachments.length === 0;
+      const totalParts = (textPart ? 1 : 0) + attachmentInputs.length;
+      let deliveredParts = 0;
+      try {
+        // markdown → post 消息（tag:'md' 原生渲染）；SDK 的 sendOneWithFallback
+        // 在格式被拒时自动降级纯文本。
+        if (textPart) {
+          await sendOne({ markdown: reply.content });
+          deliveredParts += 1;
+        }
+        for (const input of attachmentInputs) {
+          await sendOne(input);
+          deliveredParts += 1;
+        }
+      } catch (error) {
+        if (deliveredParts === 0) throw error;
+        // 部分已送达：明说已发几段，避免调用方按整条失败盲重发（用户会收到重复文本）
+        const partial = new Error(
+          `partial_delivery: ${deliveredParts} of ${totalParts} parts already delivered before failure — do not blindly resend; original error: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        partial.name = 'PartialDeliveryError';
+        throw partial;
+      }
       // 回执 = provider 出站消息 id（SendResult.messageId），回复关联 L1 回锚面
       //（与入站 replyTo.messageId 同域）；无回执时如实缺省
-      const messageId = sent?.messageId;
-      return typeof messageId === 'string' && messageId !== '' ? { providerMessageId: messageId } : {};
+      return providerMessageId !== undefined ? { providerMessageId } : {};
+    },
+
+    /** Health probe (Channel SPI): truth from the SDK WebSocket lifecycle when available. */
+    status() {
+      if (!channel) return { state: 'dormant', detail: 'not started' };
+      const ws = typeof channel.getConnectionStatus === 'function' ? channel.getConnectionStatus() : undefined;
+      if (!ws) return { state: 'running', detail: 'SDK connection status unavailable' };
+      switch (ws.state) {
+        case 'connected':
+          return { state: 'running' };
+        case 'connecting':
+          return { state: 'degraded', detail: 'connecting to Feishu' };
+        case 'reconnecting':
+          return {
+            state: 'degraded',
+            detail: `reconnecting to Feishu (attempt ${ws.reconnectAttempts ?? 0})`,
+          };
+        case 'failed':
+          return { state: 'degraded', detail: 'Feishu WebSocket connection failed' };
+        case 'idle':
+        default:
+          return { state: 'dormant', detail: `Feishu connection ${ws.state ?? 'idle'}` };
+      }
+    },
+
+    /** Management-surface picker source: recent inbound chats (most recent first). */
+    async listConversations() {
+      return normalizeRecentConversations(recentConversations);
     },
 
     async stop() {
@@ -217,7 +600,8 @@ export default {
           `feishu-channel: failed to load "@larksuiteoapi/node-sdk" (${detail}) — if the package is missing, run \`npm install\` in the plugin directory`,
         );
       }
-      return createFeishuChannelAdapter(context, lark);
+      const stateDir = await api.ensureStateDir();
+      return createFeishuChannelAdapter(context, lark, { stateDir });
     });
   },
 };

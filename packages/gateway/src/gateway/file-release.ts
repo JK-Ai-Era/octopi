@@ -143,7 +143,7 @@ const SENSITIVE_PATH_PATTERNS: RegExp[] = [
   /(^|[\\/])\.kube([\\/]|$)/i,
 ];
 
-const MAX_FILE_BYTES_DEFAULT = 2 * 1024 * 1024 * 1024; // 2GB
+export const MAX_FILE_BYTES_DEFAULT = 2 * 1024 * 1024 * 1024; // 2GB
 /** 会话 release 次数：0 / 缺省 = 不限 */
 const MAX_RELEASES_PER_SESSION_DEFAULT = 0;
 /** 内存/持久索引条数上限（防长会话无界膨胀；与 quota 无关） */
@@ -259,6 +259,152 @@ function underRoot(abs: string, root: string): boolean {
   const r = norm(root);
   const prefix = r.endsWith(sep) ? r : r + sep;
   return p === r || p.startsWith(prefix);
+}
+
+/**
+ * 出站文件路径策略校验（**单源**）：file-release（send_file）与渠道附件
+ * （send_message attachments）共用同一套逻辑路径解析 / realpath / 允许根 /
+ * 敏感名 / 大小上限判定——两处各写一份必然漂移。
+ */
+export interface OutboundPathCheckInput {
+  path: string;
+  allowedRoots: string[];
+  resolveBases: string[];
+  maxBytes?: number;
+  /** sourceKind 归类的 attachments 根；缺省从 allowedRoots 推断（以 attachments 结尾者） */
+  attachmentRoot?: string;
+}
+
+export type OutboundPathCheckFailureReason =
+  | 'empty_path'
+  | 'path_forbidden'
+  | 'sensitive_path'
+  | 'not_file'
+  | 'not_found'
+  | 'too_large';
+
+export interface OutboundPathCheckFailure {
+  ok: false;
+  reason: OutboundPathCheckFailureReason;
+  /** 人读理由（含历史错误前缀，供上层审计/报错复用） */
+  detail: string;
+  sourcePolicy: string;
+  candidate?: string;
+  sizeBytes?: number;
+  sensitiveHit?: string | null;
+}
+
+export type OutboundPathCheckResult =
+  | {
+      ok: true;
+      /** realpath 后的绝对路径 */
+      absPath: string;
+      name: string;
+      mime: string;
+      sizeBytes: number;
+      sourceKind: FileReleaseSourceKind;
+    }
+  | OutboundPathCheckFailure;
+
+export async function checkOutboundFile(
+  input: OutboundPathCheckInput,
+): Promise<OutboundPathCheckResult> {
+  const fail = (
+    reason: OutboundPathCheckFailureReason,
+    detail: string,
+    sourcePolicy: string,
+    extra: Partial<OutboundPathCheckFailure> = {},
+  ): OutboundPathCheckFailure => ({ ok: false, reason, detail, sourcePolicy, ...extra });
+
+  const raw = input.path.trim();
+  if (!raw) {
+    return fail('empty_path', 'empty path', 'path');
+  }
+
+  // 逻辑路径解析（相对路径按 resolveBases 探测）
+  let logical: string;
+  if (isAbsolute(raw)) {
+    logical = resolve(raw);
+  } else {
+    const cleaned = raw.replace(/^[/\\]+/, '');
+    let found: string | undefined;
+    for (const base of input.resolveBases) {
+      const tryPath = resolve(base, cleaned);
+      try {
+        await stat(tryPath);
+        found = tryPath;
+        break;
+      } catch {
+        // next base
+      }
+    }
+    logical = found ?? resolve(input.resolveBases[0] ?? process.cwd(), cleaned);
+  }
+
+  // realpath：展开 symlink 后再做路径/敏感判定（防 notes.md → id_rsa 逃逸）
+  let candidate: string;
+  try {
+    candidate = await realpath(logical);
+  } catch {
+    candidate = logical;
+  }
+  // allowedRoots 也展开一次（根目录本身可能是链接）
+  const allowedResolved = await Promise.all(
+    input.allowedRoots.map(async (r) => {
+      try {
+        return await realpath(r);
+      } catch {
+        return resolve(r);
+      }
+    }),
+  );
+
+  if (!allowedResolved.some((r) => underRoot(candidate, r))) {
+    return fail('path_forbidden', 'PATH_FORBIDDEN: path not under allowed roots', 'allowed_roots', {
+      candidate,
+    });
+  }
+
+  // 敏感判定：逻辑名 + realpath 双查
+  const sensitiveHit =
+    findSensitiveHit(raw, candidate) || findSensitiveHit(basename(logical), logical);
+  if (sensitiveHit) {
+    return fail('sensitive_path', `SENSITIVE_PATH: blocked by policy (${sensitiveHit})`, 'sensitive_blocklist', {
+      candidate,
+      sensitiveHit,
+    });
+  }
+
+  let sizeBytes: number;
+  try {
+    const st = await stat(candidate);
+    if (!st.isFile()) {
+      return fail('not_file', `not a file: ${basename(candidate)}`, 'not_file', { candidate });
+    }
+    sizeBytes = st.size;
+  } catch {
+    return fail('not_found', `file not found: ${basename(candidate)}`, 'not_found', { candidate });
+  }
+
+  if (input.maxBytes !== undefined && sizeBytes > input.maxBytes) {
+    return fail(
+      'too_large',
+      `file too large: ${sizeBytes} bytes (max ${input.maxBytes})`,
+      'max_size',
+      { candidate, sizeBytes },
+    );
+  }
+
+  const attachmentRoot =
+    input.attachmentRoot ?? input.allowedRoots.find((r) => /attachments$/i.test(r));
+  return {
+    ok: true,
+    absPath: candidate,
+    name: basename(candidate),
+    mime: detectMime(candidate),
+    sizeBytes,
+    sourceKind: classifySourceKind(candidate, attachmentRoot),
+  };
 }
 
 function makeFileId(): string {
@@ -455,116 +601,36 @@ export class FileReleaseService {
       );
     }
 
+    // 路径策略单源：checkOutboundFile（与渠道附件 send_message 共用同一实现）
     const raw = input.path.trim();
-    if (!raw) {
-      await reject('empty path', { pathAllowed: false });
+    const checked = await checkOutboundFile({
+      path: input.path,
+      allowedRoots: input.allowedRoots,
+      resolveBases: input.resolveBases,
+      maxBytes: this.maxBytes,
+    });
+    if (!checked.ok) {
+      const policy: FileAuditEvent['policy'] =
+        checked.reason === 'path_forbidden'
+          ? { pathAllowed: false, sourcePolicy: checked.sourcePolicy }
+          : checked.reason === 'sensitive_path'
+            ? { pathAllowed: true, sensitiveHit: checked.sensitiveHit ?? null, sourcePolicy: checked.sourcePolicy }
+            : checked.reason === 'too_large'
+              ? { pathAllowed: true, sensitiveHit: null, sourcePolicy: checked.sourcePolicy }
+              : checked.reason === 'empty_path'
+                ? { pathAllowed: false }
+                : { pathAllowed: true, sensitiveHit: null };
+      await reject(checked.detail, policy, {
+        ...(checked.candidate !== undefined ? { sourcePath: checked.candidate } : {}),
+        ...(checked.sizeBytes !== undefined ? { sizeBytes: checked.sizeBytes } : {}),
+      });
+      throw new Error(checked.detail); // reject 恒 throw；此句仅满足 TS 控制流收窄
     }
-
-    // 逻辑路径解析（相对路径按 resolveBases 探测）
-    let logical: string;
-    if (isAbsolute(raw)) {
-      logical = resolve(raw);
-    } else {
-      const cleaned = raw.replace(/^[/\\]+/, '');
-      let found: string | undefined;
-      for (const base of input.resolveBases) {
-        const tryPath = resolve(base, cleaned);
-        try {
-          await stat(tryPath);
-          found = tryPath;
-          break;
-        } catch {
-          // next
-        }
-      }
-      logical = found ?? resolve(input.resolveBases[0] ?? process.cwd(), cleaned);
-    }
-
-    // realpath：展开 symlink 后再做路径/敏感判定（防 notes.md → id_rsa 逃逸）
-    let candidate: string;
-    try {
-      candidate = await realpath(logical);
-    } catch {
-      candidate = logical;
-    }
-    // allowedRoots 也展开一次（根目录本身可能是链接）
-    const allowedResolved = await Promise.all(
-      input.allowedRoots.map(async (r) => {
-        try {
-          return await realpath(r);
-        } catch {
-          return resolve(r);
-        }
-      }),
-    );
-
-    const pathAllowed = allowedResolved.some((r) => underRoot(candidate, r));
-    if (!pathAllowed) {
-      await reject(
-        `PATH_FORBIDDEN: path not under allowed roots`,
-        { pathAllowed: false, sourcePolicy: 'allowed_roots' },
-        { sourcePath: candidate },
-      );
-    }
-
-    // 敏感判定：逻辑名 + realpath 双查
-    const sensitiveHit =
-      findSensitiveHit(raw, candidate) || findSensitiveHit(basename(logical), logical);
-    if (sensitiveHit) {
-      await reject(
-        `SENSITIVE_PATH: blocked by policy (${sensitiveHit})`,
-        {
-          pathAllowed: true,
-          sensitiveHit,
-          sourcePolicy: 'sensitive_blocklist',
-        },
-        { sourcePath: candidate },
-      );
-    }
-
-    let sizeBytes = 0;
-    try {
-      const st = await stat(candidate);
-      if (!st.isFile()) {
-        await reject(
-          `not a file: ${basename(candidate)}`,
-          { pathAllowed: true, sensitiveHit: null },
-          { sourcePath: candidate },
-        );
-      }
-      sizeBytes = st.size;
-    } catch (err) {
-      if (
-        err instanceof Error &&
-        (err.message.startsWith('invalid_arguments') ||
-          err.message.startsWith('PATH_FORBIDDEN') ||
-          err.message.startsWith('SENSITIVE'))
-      ) {
-        throw err;
-      }
-      await reject(
-        `file not found: ${basename(candidate)}`,
-        { pathAllowed: true, sensitiveHit: null },
-        { sourcePath: candidate },
-      );
-    }
-
-    if (sizeBytes > this.maxBytes) {
-      await reject(
-        `file too large: ${sizeBytes} bytes (max ${this.maxBytes})`,
-        {
-          pathAllowed: true,
-          sensitiveHit: null,
-          sourcePolicy: 'max_size',
-        },
-        { sourcePath: candidate, sizeBytes },
-      );
-    }
-
-    const attachmentRoot = input.allowedRoots.find((r) => /attachments$/i.test(r));
-    const sourceKind = classifySourceKind(candidate, attachmentRoot);
-    const name = (input.name?.trim() || basename(candidate)).slice(0, 256);
-    const mime = detectMime(candidate);
+    const candidate = checked.absPath;
+    const sizeBytes = checked.sizeBytes;
+    const sourceKind = checked.sourceKind;
+    const name = (input.name?.trim() || checked.name).slice(0, 256);
+    const mime = checked.mime;
     const fileId = makeFileId();
     const now = Date.now();
 

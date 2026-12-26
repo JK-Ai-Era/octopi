@@ -42,6 +42,8 @@ export interface OutboundLogEntry {
   conversationId: string;
   /** 发送内容（quotedText 关联的比对面；0600 目录下同端点 target 同级敏感度） */
   content: string;
+  /** 出站附件审计（仅名称/类型/大小——不落绝对路径） */
+  attachments?: Array<{ name: string; mime: string; sizeBytes: number; kind?: string }>;
   /** 发起会话（工具发送时；resume-origin/trigger 元数据来源） */
   sentBySessionId?: string;
   /** 发起定时任务（job-notify 时） */

@@ -3,7 +3,7 @@
   "apiVersion": "1",
   "version": "0.1.0",
   "name": "Feishu Channel",
-  "description": "Channel contribution `feishu`: Feishu (Lark) bot via the official Node SDK long connection (WebSocket). Receives im.message.receive_v1 events and replies as the bot. Per-instance config lives in channels[].options (non-secret); the App Secret arrives via the credential channel (apiKey).",
+  "description": "Channel contribution `feishu`: Feishu (Lark) bot via the official Node SDK long connection (WebSocket). Receives im.message.receive_v1 events (text + media attachments) and replies as the bot (markdown + file/image sends). Per-instance config lives in channels[].options (non-secret); the App Secret arrives via the credential channel (apiKey).",
   "entry": "index.mjs",
   "engine": { "octopi": ">=0.104.0" },
   "configSchema": {
@@ -40,6 +40,31 @@
           "respondToMentionAll": {
             "type": "boolean",
             "description": "@所有人 也视为提及"
+          }
+        },
+        "additionalProperties": false
+      },
+      "media": {
+        "type": "object",
+        "description": "入站媒体下载限额与保留（下载到插件 stateDir/inbound）",
+        "properties": {
+          "maxInboundBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 20971520,
+            "description": "单个入站媒体文件大小上限（字节，默认 20 MiB）"
+          },
+          "maxOutboundBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 104857600,
+            "description": "单个出站附件大小上限（适配器侧安全上限，字节，默认 100 MiB）"
+          },
+          "retentionDays": {
+            "type": "number",
+            "minimum": 0,
+            "default": 7,
+            "description": "入站媒体本地保留天数（0 = 不清理）"
           }
         },
         "additionalProperties": false

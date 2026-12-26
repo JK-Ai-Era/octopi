@@ -63,6 +63,11 @@ export interface AttachmentUploadInput {
   mime?: string;
   /** 文件内容 */
   data: Buffer | Uint8Array | string;
+  /**
+   * 渠道入站附件收编专用：跳过 Web 上传的扩展名白名单（渠道已接收该媒体；
+   * 大小/数量/总量限额仍照常执行）。默认 false = 白名单闸生效。
+   */
+  allowAnyExtension?: boolean;
 }
 
 export interface AttachmentLimits {

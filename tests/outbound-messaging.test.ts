@@ -260,6 +260,48 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('attachments：数组 trim 后透传给 deps.send（带 agentId），结果回附件数', async () => {
+    const send = vi.fn(async () => ({ ref: 'msg-att' }));
+    const got = (await executeMessageToolAction(
+      'send',
+      { endpoint: 'endpoint-a', content: '报告见附件', attachments: [' report.md ', 'out/chart.png'] },
+      actor,
+      { send, readReplies: emptyRead, listEndpoints: emptyList },
+    )) as Record<string, unknown>;
+    expect(got).toEqual({ messageRef: 'msg-att', delivered: true, attachments: 2 });
+    expect((send.mock.calls[0] as unknown[] | undefined)?.[2]).toMatchObject({
+      sentBySessionId: 'sess-1',
+      agentId: 'default',
+      attachments: ['report.md', 'out/chart.png'],
+    });
+  });
+
+  it('attachments：非数组 / 空数组 / 非字符串项 / 超上限 fail-loud（不调 deps.send）', async () => {
+    const send = vi.fn(async () => ({ ref: 'x' }));
+    const deps = { send, readReplies: emptyRead, listEndpoints: emptyList };
+    await expect(
+      executeMessageToolAction('send', { endpoint: 'e', content: 'c', attachments: 'a.md' }, actor, deps),
+    ).rejects.toThrow(/attachments must be an array/);
+    await expect(
+      executeMessageToolAction('send', { endpoint: 'e', content: 'c', attachments: [] }, actor, deps),
+    ).rejects.toThrow(/must not be empty/);
+    await expect(
+      executeMessageToolAction('send', { endpoint: 'e', content: 'c', attachments: ['ok.md', 7] }, actor, deps),
+    ).rejects.toThrow(/attachments\[1\]/);
+    await expect(
+      executeMessageToolAction('send', { endpoint: 'e', content: 'c', attachments: ['  '] }, actor, deps),
+    ).rejects.toThrow(/attachments\[0\]/);
+    await expect(
+      executeMessageToolAction(
+        'send',
+        { endpoint: 'e', content: 'c', attachments: Array.from({ length: 11 }, (_, i) => `f${i}.md`) },
+        actor,
+        deps,
+      ),
+    ).rejects.toThrow(/at most 10/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('read_replies：过滤参数透传 + 返回 { replies, total, errors }', async () => {
     const readReplies = vi.fn(async (filter: Record<string, unknown>) => {
       expect(filter).toEqual({ ref: 'msg-1', endpointId: 'e1', includeConsumed: true, limit: 5 });

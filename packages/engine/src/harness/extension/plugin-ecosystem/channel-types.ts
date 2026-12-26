@@ -66,11 +66,35 @@ export interface ChannelMessage {
   onDelivery?: (delivery: ChannelMessageDelivery) => void;
 }
 
+/**
+ * 出站附件（宿主已做路径策略校验后的绝对路径 + 元数据）。
+ * adapter 在 `send()` 中读取 `path`（源文件为宿主校验过的可读绝对路径）；
+ * 不能发附件的 adapter 必须在 `capabilities.attachments` 声明能力缺失——
+ * 宿主据此在调用 send() 前 fail-loud 拒绝，绝不静默丢附件。
+ */
+export interface ChannelAttachment {
+  /** 可读绝对路径（realpath 后；宿主已过 allowed roots + 敏感名拦截） */
+  path: string;
+  /** 展示文件名；缺省用 basename(path)（由 adapter 决定） */
+  name?: string;
+  /** MIME 类型（宿主导出提示；adapter 可据此选媒体类型） */
+  mime?: string;
+  /** 语义分类；adapter 映射到 provider 媒体类型 */
+  kind?: 'image' | 'file' | 'audio' | 'video';
+  /** 文件字节数（宿主 stat；审计与 provider 长度字段用） */
+  sizeBytes?: number;
+}
+
 export interface ChannelReply {
   channel: string;
   conversationId: string;
   content: string;
   replyToId?: string;
+  /**
+   * 可选出站附件：adapter 在文本内容之后发送。仅在 adapter 声明
+   * `capabilities.attachments === true` 时可达（宿主先闸后调 send）。
+   */
+  attachments?: ChannelAttachment[];
   metadata?: Record<string, unknown>;
 }
 
@@ -88,6 +112,14 @@ export interface ChannelAdapterStatus {
 export interface ChannelAdapter {
   name: string;
   start(handler: (msg: ChannelMessage) => Promise<void>): Promise<void>;
+  /**
+   * 可选能力声明（缺失/未声明 = 不支持）。宿主在调用 send() 前按此拒绝
+   * 超出能力的请求（如带 attachments 的回复发往未声明能力的 adapter）。
+   */
+  capabilities?: {
+    /** 支持 ChannelReply.attachments（按 file/image 等发送，不静默丢弃） */
+    attachments?: boolean;
+  };
   /**
    * 发送出站消息。返回 {@link ChannelSendReceipt}（provider 消息 id）供出站
    * 记录回锚（回复关联 L1）；provider 无 id 或 adapter 未实现时返回空回执

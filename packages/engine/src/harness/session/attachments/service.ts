@@ -128,11 +128,13 @@ export class SessionAttachmentService {
     return serializeSessionWrite(sessionId, async () => {
     const name = sanitizeAttachmentName(input.name);
     const ext = attachmentExtension(name);
-    if (this.limits.allowedExtensions.length > 0 && ext && !this.limits.allowedExtensions.includes(ext)) {
-      throw new Error(`file type not allowed: ${ext}`);
-    }
-    if (!ext && this.limits.allowedExtensions.length > 0) {
-      throw new Error('file type not allowed: missing extension');
+    if (input.allowAnyExtension !== true) {
+      if (this.limits.allowedExtensions.length > 0 && ext && !this.limits.allowedExtensions.includes(ext)) {
+        throw new Error(`file type not allowed: ${ext}`);
+      }
+      if (!ext && this.limits.allowedExtensions.length > 0) {
+        throw new Error('file type not allowed: missing extension');
+      }
     }
 
     const data = Buffer.isBuffer(input.data)
