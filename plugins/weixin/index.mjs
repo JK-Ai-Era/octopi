@@ -1562,9 +1562,19 @@ export function createWeixinChannelAdapter(ctx, deps) {
       pendingKeys.add(entry.key);
       fresh.push(entry);
     }
+    const prevCursor = session.get_updates_buf;
+    const prevJournalLen = journal.length;
     if (newCursor !== undefined) session.get_updates_buf = newCursor;
     if (fresh.length > 0) journal.push(...fresh);
-    if (newCursor !== undefined || fresh.length > 0) await saveState();
+    try {
+      if (newCursor !== undefined || fresh.length > 0) await saveState();
+    } catch (error) {
+      // m6：落盘失败时回滚内存推进，保持本批以整批重试（不静默丢消息）
+      if (prevCursor === undefined) delete session.get_updates_buf;
+      else session.get_updates_buf = prevCursor;
+      if (fresh.length > 0) journal.splice(prevJournalLen);
+      throw error;
+    }
     for (const entry of fresh) enqueueJournalEntry(entry);
     pollHintMs = typeof data.longpolling_timeout_ms === 'number' ? data.longpolling_timeout_ms : undefined;
     return;

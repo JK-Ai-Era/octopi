@@ -77,6 +77,8 @@ export interface ChannelInteraction {
   messageId?: string;
   /** Selected answer (option text) for question cards. */
   answer?: string;
+  /** Correlation id echoed from `ChannelQuestionCard.contextId` (stale-card guard). */
+  contextId?: string;
 }
 
 export interface ChannelMessage {

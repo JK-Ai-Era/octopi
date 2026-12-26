@@ -1084,7 +1084,7 @@ describe('send_message attachments（宿主路径策略 + 能力闸 + 审计）'
     const prevHome = process.env.OCTOPI_HOME;
     process.env.OCTOPI_HOME = join(dir, 'octopi-home');
     try {
-      const pluginInbound = join(dir, 'plugin-inbound');
+      const pluginInbound = join(dir, 'octopi-home', 'plugin-state', 'feishu', 'inbound');
       mkdirSync(pluginInbound, { recursive: true });
       const src = join(pluginInbound, 'shot.png');
       const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 8, 7, 6]);

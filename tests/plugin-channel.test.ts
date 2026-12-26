@@ -1008,6 +1008,7 @@ describe('feishu example plugin — media / management surface', () => {
         userId: 'ou_clicker',
         messageId: 'om-out',
         answer: '甲',
+        contextId: 'q-1',
       },
     ]);
     await adapter.stop();
@@ -1446,20 +1447,34 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
     await new Promise((r) => setTimeout(r, 0));
     expect(textSent).toHaveLength(0); // 卡片已发，不再发文本
     expect(cards).toEqual([{ conversationId: 'oc_card', card: expect.objectContaining({ question: '选一个', options: ['甲', '乙'] }) }]);
+    const cardCtx = (cards[0]?.card as { contextId?: string } | undefined)?.contextId;
+    expect(cardCtx).toBeTruthy();
     // 非提问人点击不认领
     await interactionHandler?.({
       channel: 'chan-card',
       conversationId: 'oc_card',
       userId: 'ou_intruder',
       messageId: 'om-card-1',
+      contextId: cardCtx,
       answer: '甲',
     });
+    // M1：错配 contextId（旧卡片）不认领
+    await interactionHandler?.({
+      channel: 'chan-card',
+      conversationId: 'oc_card',
+      userId: 'ou_card',
+      messageId: 'om-card-1',
+      contextId: 'q-old',
+      answer: '甲',
+    });
+    expect(marked).toHaveLength(0);
     // 提问人点击 → 答案 + 卡片回显已选
     await interactionHandler?.({
       channel: 'chan-card',
       conversationId: 'oc_card',
       userId: 'ou_card',
       messageId: 'om-card-1',
+      contextId: cardCtx,
       answer: '乙',
     });
     await expect(answerP).resolves.toBe('乙');
@@ -1519,15 +1534,36 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
     });
     await new Promise((r) => setTimeout(r, 0));
     expect(cards).toHaveLength(1);
-    const approvalCard = cards[0]?.card as { question?: string; options?: string[] } | undefined;
+    const approvalCard = cards[0]?.card as
+      | { question?: string; options?: string[]; contextId?: string }
+      | undefined;
     expect(String(approvalCard?.question)).toContain('需要审批：bash');
     expect(approvalCard?.options).toEqual(['批准（本次）', '批准（本会话）', '始终批准', '拒绝']);
-    // 非提问人点击不认领
+    // 非提问人点击不认领；空 userId（M4）也不认领
     await interactionHandler?.({
       channel: 'chan-appr',
       conversationId: 'oc_appr',
       userId: 'ou_other',
       messageId: 'om-appr-1',
+      contextId: approvalCard?.contextId,
+      answer: '批准（本次）',
+    });
+    await interactionHandler?.({
+      channel: 'chan-appr',
+      conversationId: 'oc_appr',
+      userId: '',
+      messageId: 'om-appr-1',
+      contextId: approvalCard?.contextId,
+      answer: '批准（本次）',
+    });
+    expect([...g.pendingApprovals.values()][0]?.status).toBe('pending');
+    // M1：旧卡片/错配 contextId 不认领
+    await interactionHandler?.({
+      channel: 'chan-appr',
+      conversationId: 'oc_appr',
+      userId: 'ou_appr',
+      messageId: 'om-appr-1',
+      contextId: 'approval:old',
       answer: '批准（本次）',
     });
     expect([...g.pendingApprovals.values()][0]?.status).toBe('pending');
@@ -1537,10 +1573,32 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
       conversationId: 'oc_appr',
       userId: 'ou_appr',
       messageId: 'om-appr-1',
+      contextId: approvalCard?.contextId,
       answer: '批准（本次）',
     });
     await expect(decisionP).resolves.toMatchObject({ decision: 'approve' });
-    expect(marked[0]).toMatchObject({ messageId: 'om-appr-1', card: { selected: '批准（本次）' } });
+    expect(marked[0]).toMatchObject({ messageId: 'om-appr-1', card: { selected: '已批准（本次）' } });
+    // M3：cancelPendingApprovals 清理渠道待答并回显卡片
+    const secondApproval = gateway.requestApproval({
+      sessionId: 'sess-appr',
+      agentId: 'tester',
+      request: {
+        kind: 'high_risk',
+        toolName: 'bash',
+        arguments: { command: 'rm -rf /tmp/y' },
+        riskLevel: 'high',
+        riskDescription: '删除目录',
+        actionDescription: '执行 rm -rf /tmp/y',
+      },
+      timeoutMs: 60_000,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const pendingMap = (gateway as unknown as { channelPendingQuestions: Map<string, unknown> })
+      .channelPendingQuestions;
+    expect(pendingMap.size).toBe(1);
+    gateway.cancelPendingApprovals('sess-appr');
+    expect(pendingMap.size).toBe(0);
+    await expect(secondApproval).resolves.toMatchObject({ decision: 'deny' });
     await gateway.stop();
   });
 });

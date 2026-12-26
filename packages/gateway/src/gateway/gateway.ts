@@ -664,7 +664,7 @@ export class Gateway {
    */
   private channelRunOrigins = new Map<
     string,
-    { channel: string; conversationId: string; senderId: string; messageId: string }
+    { channel: string; conversationId: string; senderId: string; messageId: string; refs?: number }
   >();
   /**
    * 渠道侧待答问题（单飞：channel + conversationId → 问题）。
@@ -6072,6 +6072,10 @@ export class Gateway {
       }
       const redacted = new Error(message);
       if (err instanceof Error && err.name) redacted.name = err.name;
+      const errCode = (err as { code?: unknown } | null | undefined)?.code;
+      if (typeof errCode === 'string' && errCode !== '') {
+        (redacted as Error & { code?: string }).code = errCode;
+      }
       throw redacted;
     }
     // 已送达（发送事实成立）：记账失败各自 fail-loud 且语义分明，绝不回写
@@ -6389,8 +6393,18 @@ export class Gateway {
     Array<{ id: string; name: string; mime?: string; sizeBytes?: number; path: string; kind?: string }>
   > {
     if (!Array.isArray(raw) || raw.length === 0) return [];
-    const { readFile } = await import('node:fs/promises');
-    const { join } = await import('node:path');
+    const { readFile, realpath, stat } = await import('node:fs/promises');
+    const { join, sep } = await import('node:path');
+    const { getOctopiHome } = await import('@octopi-agent/engine/paths.js');
+    // m5：只收编插件 stateDir（<octopiHome>/plugin-state 下）的常规文件，
+    // realpath 复核防符号链接逃逸，并设宿主侧字节上限（不盲信插件自守）。
+    const pluginRoot = join(getOctopiHome(), 'plugin-state');
+    let realPluginRoot: string;
+    try {
+      realPluginRoot = await realpath(pluginRoot);
+    } catch {
+      realPluginRoot = pluginRoot;
+    }
     const refs: Array<{ id: string; name: string; mime?: string; sizeBytes?: number; path: string; kind?: string }> = [];
     for (const item of raw) {
       if (!item || typeof item !== 'object') continue;
@@ -6407,7 +6421,16 @@ export class Gateway {
       const kind = typeof ref.kind === 'string' ? ref.kind : undefined;
       const mime = typeof ref.mime === 'string' ? ref.mime : undefined;
       try {
-        const data = await readFile(ref.path);
+        const real = await realpath(ref.path);
+        if (real !== realPluginRoot && !real.startsWith(realPluginRoot + sep)) {
+          throw new Error('inbound attachment is outside the plugin state dir');
+        }
+        const fileStat = await stat(real);
+        if (!fileStat.isFile()) throw new Error('inbound attachment is not a regular file');
+        if (fileStat.size > 100 * 1024 * 1024) {
+          throw new Error(`inbound attachment too large (${fileStat.size} bytes > 104857600)`);
+        }
+        const data = await readFile(real);
         const svc = await this.getAttachmentService();
         const saved = await svc.save(sessionId, {
           name,
@@ -8502,6 +8525,7 @@ export class Gateway {
       a.updatedAt = now;
       const finish = this.approvalResolvers.get(id);
       this.approvalResolvers.delete(id);
+      this.dropChannelApproval(id, '已取消（Run 中止）');
       // 取消 ≠ 人工拒绝：带来源标注（引擎据此如实报 aborted，不冒充人工拒绝）
       finish?.({ decision: 'deny', reason: 'cancelled' });
       this.broadcastApprovalEvent(a);
@@ -8551,6 +8575,7 @@ export class Gateway {
         this.pendingApprovals.delete(a.id);
         const finish = this.approvalResolvers.get(a.id);
         this.approvalResolvers.delete(a.id);
+        this.dropChannelApproval(a.id, '已取消（淘汰）');
         // 取消 ≠ 人工拒绝：带来源标注（同上）
         finish?.({ decision: 'deny', reason: 'cancelled' });
         this.broadcastApprovalEvent(a);
@@ -8640,29 +8665,19 @@ export class Gateway {
       lines.push('');
       lines.push('Reply with the number or your answer.');
     }
-    // F6：带选项且适配器支持卡片时，优先发按钮卡片；失败则回落文本（回答仍可文本认领）
-    let cardMessageId: string | undefined;
-    let cardSent = false;
-    let card: ChannelQuestionCard | undefined;
-    if (
-      view.options !== undefined &&
-      view.options.length > 0 &&
-      adapter.capabilities?.cards === true &&
-      typeof adapter.sendQuestionCard === 'function'
-    ) {
-      card = { question: view.question, options: [...view.options], contextId: questionId };
-      try {
-        const receipt = await adapter.sendQuestionCard(origin.conversationId, card);
-        cardSent = true;
-        const id = (receipt as { providerMessageId?: unknown } | void)?.providerMessageId;
-        if (typeof id === 'string' && id !== '') cardMessageId = id;
-      } catch (error) {
-        console.warn(
-          `[Gateway] ask_user question card failed (${origin.channel}:${origin.conversationId}), falling back to text: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
-    this.channelPendingQuestions.set(key, {
+    // M2：先同步占位（单飞判定与登记之间不跨 await），再异步发送；
+    // 发送期间被结算/取消则在返回后发现登记已不在，不再复活。
+    const entry: {
+      kind: 'question';
+      questionId: string;
+      sessionId: string;
+      channel: string;
+      conversationId: string;
+      senderId: string;
+      options?: string[];
+      messageId?: string;
+      card?: ChannelQuestionCard;
+    } = {
       kind: 'question',
       questionId,
       sessionId: view.sessionId,
@@ -8670,10 +8685,36 @@ export class Gateway {
       conversationId: origin.conversationId,
       senderId: origin.senderId,
       ...(view.options === undefined ? {} : { options: view.options }),
-      ...(cardSent && card !== undefined ? { card } : {}),
-      ...(cardMessageId === undefined ? {} : { messageId: cardMessageId }),
-    });
-    if (cardSent) return;
+    };
+    this.channelPendingQuestions.set(key, entry);
+    if (
+      view.options !== undefined &&
+      view.options.length > 0 &&
+      adapter.capabilities?.cards === true &&
+      typeof adapter.sendQuestionCard === 'function'
+    ) {
+      const card: ChannelQuestionCard = { question: view.question, options: [...view.options], contextId: questionId };
+      try {
+        const receipt = await adapter.sendQuestionCard(origin.conversationId, card);
+        const id = (receipt as { providerMessageId?: unknown } | void)?.providerMessageId;
+        const providerMessageId = typeof id === 'string' && id !== '' ? id : undefined;
+        if (this.channelPendingQuestions.get(key) !== entry) {
+          // 卡片发出前已被结算/取消：不再登记，尽力回显已处理
+          if (providerMessageId !== undefined) {
+            this.markChannelCardBestEffort(origin.channel, origin.conversationId, providerMessageId, card, '已处理');
+          }
+          return;
+        }
+        entry.card = card;
+        if (providerMessageId !== undefined) entry.messageId = providerMessageId;
+        return;
+      } catch (error) {
+        if (this.channelPendingQuestions.get(key) !== entry) return;
+        console.warn(
+          `[Gateway] ask_user question card failed (${origin.channel}:${origin.conversationId}), falling back to text: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     try {
       await adapter.send({
         channel: origin.channel,
@@ -8683,7 +8724,7 @@ export class Gateway {
       });
     } catch (error) {
       // 发送失败：撤回渠道待答登记，保留 Web UI 通道（留痕不静默）
-      this.channelPendingQuestions.delete(key);
+      if (this.channelPendingQuestions.get(key) === entry) this.channelPendingQuestions.delete(key);
       console.warn(
         `[Gateway] ask_user channel delivery failed (${origin.channel}:${origin.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -8697,27 +8738,43 @@ export class Gateway {
     const key = this.channelQuestionKey(evt.channel, evt.conversationId);
     const pending = this.channelPendingQuestions.get(key);
     if (!pending) return;
-    if (evt.userId !== '' && evt.userId !== pending.senderId) return;
+    // M4：同会话+原提问人，空 userId 一律拒绝（不 fail-open）
+    if (evt.userId === '' || evt.userId !== pending.senderId) return;
+    // M1：旧卡片防护——contextId 与卡片消息 id 必须匹配当前待答
+    if (pending.card !== undefined && evt.contextId !== pending.card.contextId) return;
+    if (pending.messageId !== undefined && evt.messageId !== undefined && evt.messageId !== pending.messageId) {
+      return;
+    }
     const answer = typeof evt.answer === 'string' ? evt.answer.trim() : '';
     if (answer === '') return;
     this.settleChannelPending(key, pending, answer, evt.userId);
   }
 
   /** 卡片回显已选（best effort，失败只告警）。 */
+  private markChannelCardBestEffort(
+    channel: string,
+    conversationId: string,
+    messageId: string,
+    card: ChannelQuestionCard,
+    selected: string,
+  ): void {
+    const adapter = this.channels.get(channel);
+    if (!adapter || typeof adapter.markQuestionCardAnswered !== 'function') return;
+    void Promise.resolve()
+      .then(() => adapter.markQuestionCardAnswered!(messageId, { ...card, selected }))
+      .catch((error) => {
+        console.warn(
+          `[Gateway] channel card update failed (${channel}:${conversationId}): ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+  }
+
   private updateChannelPendingCard(
     pending: { channel: string; conversationId: string; messageId?: string; card?: ChannelQuestionCard },
     selected: string,
   ): void {
     if (pending.messageId === undefined || pending.card === undefined) return;
-    const adapter = this.channels.get(pending.channel);
-    if (!adapter || typeof adapter.markQuestionCardAnswered !== 'function') return;
-    void Promise.resolve()
-      .then(() => adapter.markQuestionCardAnswered!(pending.messageId!, { ...pending.card!, selected }))
-      .catch((error) => {
-        console.warn(
-          `[Gateway] channel card update failed (${pending.channel}:${pending.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
+    this.markChannelCardBestEffort(pending.channel, pending.conversationId, pending.messageId, pending.card, selected);
   }
 
   /**
@@ -8747,22 +8804,25 @@ export class Gateway {
     if (pending.kind === 'approval') {
       const mapped = CHANNEL_APPROVAL_ACTIONS[answer];
       if (!mapped || pending.approvalId === undefined) return false;
-      const approvalId = pending.approvalId;
-      this.channelPendingQuestions.delete(key);
-      this.updateChannelPendingCard(pending, answer);
-      this.resolvePendingApproval(approvalId, {
+      const resolved = this.resolvePendingApproval(pending.approvalId, {
         action: mapped.action,
         ...(mapped.scope === undefined ? {} : { scope: mapped.scope }),
         approver: `channel:${userId}`,
         channel: 'gateway',
       });
+      if (resolved === null) {
+        // 目标已终结（取消/淘汰）：清掉过期登记但不吞这条消息
+        if (this.channelPendingQuestions.get(key) === pending) this.channelPendingQuestions.delete(key);
+        return false;
+      }
       return true;
     }
     if (pending.questionId === undefined) return false;
-    const questionId = pending.questionId;
-    this.channelPendingQuestions.delete(key);
-    this.updateChannelPendingCard(pending, answer);
-    this.resolvePendingQuestion(questionId, { answer });
+    const resolved = this.resolvePendingQuestion(pending.questionId, { answer });
+    if (resolved === null) {
+      if (this.channelPendingQuestions.get(key) === pending) this.channelPendingQuestions.delete(key);
+      return false;
+    }
     return true;
   }
 
@@ -8802,23 +8862,18 @@ export class Gateway {
       `风险：${r.riskLevel}${r.riskDescription ? ` · ${r.riskDescription}` : ''}`,
     ].join('\n');
     const options = [...CHANNEL_APPROVAL_OPTIONS];
-    let cardSent = false;
-    let cardMessageId: string | undefined;
-    let card: ChannelQuestionCard | undefined;
-    if (adapter.capabilities?.cards === true && typeof adapter.sendQuestionCard === 'function') {
-      card = { question: text, options, contextId: `approval:${approvalId}` };
-      try {
-        const receipt = await adapter.sendQuestionCard(origin.conversationId, card);
-        cardSent = true;
-        const id = (receipt as { providerMessageId?: unknown } | void)?.providerMessageId;
-        if (typeof id === 'string' && id !== '') cardMessageId = id;
-      } catch (error) {
-        console.warn(
-          `[Gateway] approval question card failed (${origin.channel}:${origin.conversationId}), falling back to text: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
-    this.channelPendingQuestions.set(key, {
+    // M2：先同步占位再发送（同问题路径）
+    const entry: {
+      kind: 'approval';
+      approvalId: string;
+      sessionId: string;
+      channel: string;
+      conversationId: string;
+      senderId: string;
+      options: string[];
+      messageId?: string;
+      card?: ChannelQuestionCard;
+    } = {
       kind: 'approval',
       approvalId,
       sessionId: view.sessionId,
@@ -8826,10 +8881,30 @@ export class Gateway {
       conversationId: origin.conversationId,
       senderId: origin.senderId,
       options,
-      ...(cardSent && card !== undefined ? { card } : {}),
-      ...(cardMessageId === undefined ? {} : { messageId: cardMessageId }),
-    });
-    if (cardSent) return;
+    };
+    this.channelPendingQuestions.set(key, entry);
+    if (adapter.capabilities?.cards === true && typeof adapter.sendQuestionCard === 'function') {
+      const card: ChannelQuestionCard = { question: text, options, contextId: `approval:${approvalId}` };
+      try {
+        const receipt = await adapter.sendQuestionCard(origin.conversationId, card);
+        const id = (receipt as { providerMessageId?: unknown } | void)?.providerMessageId;
+        const providerMessageId = typeof id === 'string' && id !== '' ? id : undefined;
+        if (this.channelPendingQuestions.get(key) !== entry) {
+          if (providerMessageId !== undefined) {
+            this.markChannelCardBestEffort(origin.channel, origin.conversationId, providerMessageId, card, '已处理');
+          }
+          return;
+        }
+        entry.card = card;
+        if (providerMessageId !== undefined) entry.messageId = providerMessageId;
+        return;
+      } catch (error) {
+        if (this.channelPendingQuestions.get(key) !== entry) return;
+        console.warn(
+          `[Gateway] approval question card failed (${origin.channel}:${origin.conversationId}), falling back to text: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     const numbered = [
       text,
       '',
@@ -8845,18 +8920,19 @@ export class Gateway {
         replyToId: origin.messageId,
       });
     } catch (error) {
-      this.channelPendingQuestions.delete(key);
+      if (this.channelPendingQuestions.get(key) === entry) this.channelPendingQuestions.delete(key);
       console.warn(
         `[Gateway] approval channel delivery failed (${origin.channel}:${origin.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
 
-  /** 清理某问题的渠道待答登记；通知渠道时 fire-and-forget。 */
-  private dropChannelQuestion(questionId: string, notice?: string): void {
+  /** 清理某问题的渠道待答登记；selected 存在时回显卡片，notice 走渠道文本通知。 */
+  private dropChannelQuestion(questionId: string, notice?: string, selected?: string): void {
     for (const [key, pending] of this.channelPendingQuestions) {
       if (pending.kind !== 'question' || pending.questionId !== questionId) continue;
       this.channelPendingQuestions.delete(key);
+      if (selected !== undefined) this.updateChannelPendingCard(pending, selected);
       if (notice) {
         const adapter = this.channels.get(pending.channel);
         if (adapter) {
@@ -8883,6 +8959,8 @@ export class Gateway {
     if (msg.senderId !== pending.senderId) return false;
     const content = String(msg.content ?? '').trim();
     if (content === '') return false;
+    // 控制命令（/stop、/compact …）交回命令路由，不当作答案消费
+    if (content.startsWith('/')) return false;
     return this.settleChannelPending(key, pending, content, msg.senderId);
   }
 
@@ -8899,7 +8977,7 @@ export class Gateway {
 
     const resolve = this.questionResolvers.get(questionId);
     this.questionResolvers.delete(questionId);
-    this.dropChannelQuestion(questionId);
+    this.dropChannelQuestion(questionId, undefined, input.answer);
     resolve?.(input.answer);
     this.broadcastQuestionEvent(q);
     return q;
@@ -8919,7 +8997,7 @@ export class Gateway {
       q.updatedAt = now;
       const resolve = this.questionResolvers.get(id);
       this.questionResolvers.delete(id);
-      this.dropChannelQuestion(id, '问题已取消：本次运行已结束。');
+      this.dropChannelQuestion(id, '问题已取消：本次运行已结束。', '已取消');
       // 哨兵唤醒：工具侧识别为取消，不当作用户回答
       resolve?.(ASK_USER_CANCELLED);
       this.broadcastQuestionEvent(q);
@@ -9610,12 +9688,19 @@ export class Gateway {
         });
     };
     setChannelTyping('start');
-    this.channelRunOrigins.set(routed.dispatchSessionId, {
-      channel: msg.channel,
-      conversationId: msg.conversationId,
-      senderId: msg.senderId,
-      messageId: msg.id,
-    });
+    const existingOrigin = this.channelRunOrigins.get(routed.dispatchSessionId);
+    if (existingOrigin) {
+      // M5：同会话被插话/并发派发时不覆盖仍在进行的 Run 来源，仅加引用计数
+      existingOrigin.refs = (existingOrigin.refs ?? 1) + 1;
+    } else {
+      this.channelRunOrigins.set(routed.dispatchSessionId, {
+        channel: msg.channel,
+        conversationId: msg.conversationId,
+        senderId: msg.senderId,
+        messageId: msg.id,
+        refs: 1,
+      });
+    }
     const dispatchResult = await dispatchChannelMessage({
       runtime: this.runtime,
       msg: {
@@ -9658,8 +9743,11 @@ export class Gateway {
       },
     }).finally(() => {
       setChannelTyping('stop');
-      const origin = this.channelRunOrigins.get(routed.dispatchSessionId);
-      if (origin && origin.messageId === msg.id) this.channelRunOrigins.delete(routed.dispatchSessionId);
+      const cur = this.channelRunOrigins.get(routed.dispatchSessionId);
+      if (cur) {
+        cur.refs = (cur.refs ?? 1) - 1;
+        if (cur.refs <= 0) this.channelRunOrigins.delete(routed.dispatchSessionId);
+      }
     });
 
     // trigger 去向延迟落账（review M5）：dispatch 结果已知才记账——failed/skipped

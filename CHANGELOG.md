@@ -6,6 +6,21 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.9 (2026-12-27)
+
+### fix(channels): independent review fixes for v0.162.1–v0.162.8
+
+Independent review `del-ea6c674d` (5 MAJOR / 10 MINOR / 10 test gaps), findings verified against code and fixed:
+
+- **M1 stale-card guard**: `ChannelInteraction.contextId` added; feishu `cardAction` forwards `value.qid`; gateway requires `contextId` to match the pending card and ignores mismatched card `messageId`.
+- **M2 race-free channel pending registration**: channel pending entries are reserved synchronously before any `await` (card send); a settlement/cancel during the send no longer resurrects a stale registration (card is marked 已处理 instead); `settleChannelPending` consumes a message only when `resolvePendingQuestion` / `resolvePendingApproval` actually resolves it.
+- **M3 cleanup paths**: `cancelPendingApprovals` and `evictOldApprovals` now drop the channel pending entry and mark the card (已取消); cancelled approvals no longer swallow the next user message.
+- **M4 strict asker check**: card interactions with an empty `userId` are rejected (no fail-open); same-conversation + original-asker required.
+- **M5 origin refcount**: `channelRunOrigins` is reference-counted per session so interrupted/continued dispatches neither overwrite nor clear an active run's channel origin.
+- **Minors fixed**: gateway send-error redaction preserves `error.code`; feishu card methods wrap SDK errors with `classifyFeishuError`; `/`-prefixed control commands are never claimed as ask_user answers; `adoptInboundAttachments` restricts refs to `<octopiHome>/plugin-state` (realpath containment + 100 MiB cap); weixin `pollOnce` rolls back the in-memory cursor/journal when the state write fails; `dropChannelQuestion` marks the card for web-answered/cancelled questions; weixin README default state filename corrected; feishu manifest `dedup.ttl` minimum aligned with validation; answered card uses plain text for the selected option.
+- **Known follow-ups (not in this patch)**: `decisionChannel` vocabulary still `'gateway'` (approver carries `channel:<id>`); weixin large-state per-message rewrite amplification; feishu group `requireMention` text-answer caveat not yet documented; channel ask_user/approval prompts do not enter OutboundLog.
+- **Verification**: `tests/plugin-channel.test.ts` (updated for `contextId`, plus M1 stale context/messageId, M4 empty userId, M3 cancel cleanup assertions), `tests/send-message-guard.test.ts` (adopt path under `plugin-state`); `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,891 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.8 (2026-12-27)
 
 ### feat(weixin/feishu): small-item cleanup — W10 underscore escape, F13 senderName, F14 permissions checklist

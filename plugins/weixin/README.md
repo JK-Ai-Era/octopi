@@ -34,7 +34,7 @@ messages arrive over HTTP **long polling**.
 
 | Option | Meaning |
 |---|---|
-| `options.statePath` | Where `{baseurl, get_updates_buf, recent_conversations, context_tokens, inbound_journal, recent_inbound_ids, quote_cache}` is persisted (chmod 600, atomic tmp+rename). Default `<api.stateDir>/weixin-clawbot-state.json` (P6-4). `bot_token` lives in the Host credentials vault via `api.secrets`; without vault injection (standalone use) the token stays inline in this file (legacy mode). |
+| `options.statePath` | Where `{baseurl, get_updates_buf, recent_conversations, context_tokens, inbound_journal, recent_inbound_ids, quote_cache}` is persisted (chmod 600, atomic tmp+rename). Default `<api.stateDir>/weixin-clawbot-state.<channelName>.json` (P6-4). `bot_token` lives in the Host credentials vault via `api.secrets`; without vault injection (standalone use) the token stays inline in this file (legacy mode). |
 | `options.verifyCode` | Numeric pairing code shown on the phone, when the flow asks for one. |
 | `options.loginTimeoutMs` | Pairing wait budget (default 5 minutes). |
 | `options.allowHosts` | Extra trusted host names beyond `*.weixin.qq.com` (server-provided `baseurl` / redirect hosts are validated). |

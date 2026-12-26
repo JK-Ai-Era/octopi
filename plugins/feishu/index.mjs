@@ -520,7 +520,7 @@ export function buildAnsweredQuestionCard(card) {
     config: { wide_screen_mode: true },
     header: { title: { tag: 'plain_text', content: String(card.question) }, template: 'grey' },
     elements: [
-      { tag: 'div', text: { tag: 'lark_md', content: `已选择：**${String(card.selected)}**` } },
+      { tag: 'div', text: { tag: 'plain_text', content: `已选择：${String(card.selected)}` } },
     ],
   };
 }
@@ -677,7 +677,12 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
       if (!card || typeof card !== 'object' || typeof card.question !== 'string' || !Array.isArray(card.options)) {
         throw new Error('feishu-channel: question card requires { question, options, contextId }');
       }
-      const sent = await channel.send(conversationId, { card: buildQuestionCard(card) });
+      let sent;
+      try {
+        sent = await channel.send(conversationId, { card: buildQuestionCard(card) });
+      } catch (error) {
+        throw classifyFeishuError(error);
+      }
       const providerMessageId =
         typeof sent?.messageId === 'string' && sent.messageId !== '' ? sent.messageId : undefined;
       return providerMessageId === undefined ? {} : { providerMessageId };
@@ -689,7 +694,11 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
       if (typeof channel.updateCard !== 'function') {
         throw new Error('feishu-channel: SDK updateCard unavailable');
       }
-      await channel.updateCard(messageId, buildAnsweredQuestionCard(card));
+      try {
+        await channel.updateCard(messageId, buildAnsweredQuestionCard(card));
+      } catch (error) {
+        throw classifyFeishuError(error);
+      }
     },
 
     /** F6: gateway registers the cardAction → interaction handler after start(). */
@@ -782,6 +791,10 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
         const value = evt?.action?.value;
         const answer =
           value && typeof value === 'object' && typeof value.answer === 'string' ? value.answer : undefined;
+        const contextId =
+          value && typeof value === 'object' && typeof value.qid === 'string' && value.qid !== ''
+            ? value.qid
+            : undefined;
         const userId = evt?.operator?.openId ?? evt?.operator?.userId ?? '';
         void Promise.resolve()
           .then(() =>
@@ -793,6 +806,7 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
                 ? { messageId: evt.messageId }
                 : {}),
               ...(answer === undefined ? {} : { answer }),
+              ...(contextId === undefined ? {} : { contextId }),
             }),
           )
           .catch((error) => {

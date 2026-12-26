@@ -110,7 +110,7 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "ttl": { "type": "number", "minimum": 0 },
+              "ttl": { "type": "number", "minimum": 1 },
               "maxEntries": { "type": "integer", "minimum": 1 }
             }
           },
