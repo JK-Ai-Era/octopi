@@ -1855,4 +1855,71 @@ describe('weixin plugin — reliability (W6/W7/W8)', () => {
     const onDisk = JSON.parse(readFileSync(statePath(), 'utf8'));
     expect(onDisk.quote_cache['user@im.wechat:7001']?.text).toBe('原问题内容');
   });
+
+  it('W4: typing start fetches a ticket via getconfig + sendtyping 1; stop cancels with the cached ticket', async () => {
+    writeFileSync(statePath(), paired());
+    const t = fakeTransport();
+    let configCalls = 0;
+    t.on((url) => {
+      if (url.includes('getupdates')) return { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+      if (url.includes('getconfig')) {
+        configCalls += 1;
+        return { ret: 0, typing_ticket: 'ticket-1' };
+      }
+      if (url.includes('sendtyping')) return { ret: 0 };
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    await adapter.start(async () => {});
+    adapter.typing?.('user@im.wechat', 'start');
+    await flush();
+    adapter.typing?.('user@im.wechat', 'stop');
+    await flush();
+    await adapter.stop();
+    expect(configCalls).toBe(1);
+    const getconfig = t.calls.find((c) => c.url.includes('getconfig'));
+    expect(getconfig?.url).toContain('ilink/bot/getconfig');
+    expect(getconfig?.headers.Authorization).toBe('Bearer tok-1');
+    expect(getconfig?.body).toMatchObject({
+      ilink_user_id: 'user@im.wechat',
+      base_info: { channel_version: '2.4.10/octopi' },
+    });
+    const typingCalls = t.calls.filter((c) => c.url.includes('sendtyping'));
+    expect(typingCalls.map((c) => c.body?.status)).toEqual([1, 2]);
+    expect(typingCalls[0]?.body).toMatchObject({
+      ilink_user_id: 'user@im.wechat',
+      typing_ticket: 'ticket-1',
+      status: 1,
+    });
+    expect(typingCalls[1]?.body).toMatchObject({ typing_ticket: 'ticket-1', status: 2 });
+  });
+
+  it('W4: typing failures are silent (no getconfig ticket → no sendtyping; unpaired → no calls)', async () => {
+    // unpaired adapter: typing is a no-op
+    const t0 = fakeTransport();
+    const unpaired = createWeixinChannelAdapter(ctxFor(join(root, 'unpaired-state.json')), fastDeps(t0));
+    await unpaired.start(async () => {});
+    unpaired.typing?.('user@im.wechat', 'start');
+    await flush();
+    await unpaired.stop();
+    expect(t0.calls).toHaveLength(0);
+
+    // paired but getconfig refuses (ret != 0): returns no ticket → no sendtyping, nothing thrown
+    writeFileSync(statePath(), paired());
+    const t = fakeTransport();
+    t.on((url) => {
+      if (url.includes('getupdates')) return { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+      if (url.includes('getconfig')) return { ret: -1, errmsg: 'config unavailable' };
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    await adapter.start(async () => {});
+    expect(() => adapter.typing?.('user@im.wechat', 'start')).not.toThrow();
+    await flush();
+    adapter.typing?.('user@im.wechat', 'stop');
+    await flush();
+    await adapter.stop();
+    expect(t.calls.some((c) => c.url.includes('getconfig'))).toBe(true);
+    expect(t.calls.some((c) => c.url.includes('sendtyping'))).toBe(false);
+  });
 });

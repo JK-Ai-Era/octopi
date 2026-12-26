@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.2 (2026-12-27)
+
+### feat(channels): typing process signal — H3 SPI + W4 weixin typing
+
+- **Channel SPI (H3)**: optional `ChannelAdapter.typing?(conversationId, state: 'start' | 'stop')` (also on `PluginChannelAdapterLike`). The gateway calls it fire-and-forget around `dispatchChannelMessage` — `start` as the run begins, `stop` when it settles (success, failure, or skip); failures are logged and never affect dispatch. Adapters without a native typing concept omit it (feishu does).
+- **weixin (W4)**: `typing` fetches a per-user `typing_ticket` via `getconfig` (cached 10 min, cleared on re-login) and posts `sendtyping` `status: 1`; `stop` posts `status: 2` with the cached ticket. Requests are serialized (cancel never overtakes typing); failures are swallowed with a warning; unpaired adapters ignore the call.
+- **Docs**: `docs/plugin-system.md` (+ `.zh.md`) document the typing SPI; weixin README documents W4.
+- **Verification**: `tests/plugin-weixin-channel.test.ts` (+2: typing start/stop wire + silent-failure paths), `tests/plugin-channel.test.ts` (+1: gateway start/settle ordering); `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,881 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.1 (2026-12-27)
 
 ### feat(channels): weixin inbound journal/dedupe + quote cache + configurable protocol version; feishu SDK safety/error options

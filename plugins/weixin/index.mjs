@@ -69,6 +69,9 @@ const MAX_RECENT_INBOUND_IDS = 5000;
 /** Quote cache (W7): upstream defaults — 30 days / 10000 entries; we cap at 5000. */
 const MAX_QUOTE_CACHE = 5000;
 const QUOTE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Typing tickets (W4): per-user getconfig cache. */
+const TYPING_TICKET_TTL_MS = 10 * 60 * 1000;
+const MAX_TYPING_TICKETS = 200;
 const UPLOAD_MAX_ATTEMPTS = 3;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
@@ -728,6 +731,10 @@ export function createWeixinChannelAdapter(ctx, deps) {
   /** @type {Map<string, string>} message_id → context_token (in-memory only) */
   const contextTokens = new Map();
   const CONTEXT_TOKEN_CAP = 1000;
+  /** @type {Map<string, {ticket: string, fetchedAt: number}>} user id → typing ticket */
+  const typingTickets = new Map();
+  /** Serializes start→stop typing requests so the cancel never races ahead. */
+  let typingChain = Promise.resolve();
   /** Inbound media download dir (plugin stateDir/inbound); null when no stateDir injected. */
   const stateDir = typeof deps?.stateDir === 'string' && deps.stateDir ? deps.stateDir : null;
   const inboundDir = stateDir ? join(stateDir, 'inbound') : null;
@@ -832,6 +839,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
       ),
     };
     contextTokens.clear();
+    typingTickets.clear();
     await saveState();
   }
   async function loadState() {
@@ -1321,6 +1329,42 @@ export function createWeixinChannelAdapter(ctx, deps) {
       contextTokens.delete(contextTokens.keys().next().value);
     }
   }
+  // ── typing (W4): getconfig ticket → sendtyping (best-effort process signal) ──
+  async function getTypingTicket(userId) {
+    const cached = typingTickets.get(userId);
+    if (cached && now() - cached.fetchedAt < TYPING_TICKET_TTL_MS) return cached.ticket;
+    const data = await requestJson(
+      'POST',
+      apiUrl(session.baseurl, 'ilink/bot/getconfig'),
+      { ilink_user_id: userId, base_info: baseInfo().base_info },
+      { token: session.bot_token, timeoutMs: 10_000 },
+    );
+    // protocol: the config cache accepts a response only when ret === 0
+    if (!data || data.ret !== 0) return undefined;
+    const ticket = typeof data.typing_ticket === 'string' && data.typing_ticket !== '' ? data.typing_ticket : undefined;
+    if (ticket === undefined) return undefined;
+    typingTickets.delete(userId);
+    typingTickets.set(userId, { ticket, fetchedAt: now() });
+    if (typingTickets.size > MAX_TYPING_TICKETS) typingTickets.delete(typingTickets.keys().next().value);
+    return ticket;
+  }
+  async function sendTypingStatus(userId, status) {
+    if (!running || !session?.bot_token || !session.baseurl || stopping) return;
+    const ticket = status === 1 ? await getTypingTicket(userId) : typingTickets.get(userId)?.ticket;
+    if (ticket === undefined) return; // nothing to cancel / no ticket yet
+    await requestJson(
+      'POST',
+      apiUrl(session.baseurl, 'ilink/bot/sendtyping'),
+      {
+        ilink_user_id: userId,
+        typing_ticket: ticket,
+        status,
+        base_info: baseInfo().base_info,
+      },
+      { token: session.bot_token, timeoutMs: 10_000 },
+    );
+  }
+
   // ── inbound journal + delivery (W6/W7) ──
   let journalSeq = 0;
   /** Serializes journal settlement so entries are delivered and settled in order. */
@@ -1648,6 +1692,31 @@ export function createWeixinChannelAdapter(ctx, deps) {
         pollLoopPromise = pollLoop();
       }
       // Not paired: stay dormant. The operator clicks Pair in the WebUI (集成页) to fetch a QR code.
+    },
+
+    /**
+     * W4 process signal (SPI `ChannelAdapter.typing`): `start` → getconfig
+     * ticket (cached per user, 10 min TTL) + sendtyping status 1; `stop` →
+     * sendtyping status 2 with the cached ticket. Fire-and-forget; serialized
+     * so cancel never overtakes typing; failures are logged, never thrown.
+     */
+    typing(conversationId, state) {
+      const userId = typeof conversationId === 'string' ? conversationId.trim() : '';
+      if (userId === '' || (state !== 'start' && state !== 'stop')) return;
+      if (!running || !session || stopping) return;
+      typingChain = typingChain
+        .then(async () => {
+          try {
+            await sendTypingStatus(userId, state === 'start' ? 1 : 2);
+          } catch (error) {
+            log.warn?.(
+              `weixin-channel: typing(${state}) failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        })
+        .catch(() => {
+          /* typing is fire-and-forget; the chain must keep moving */
+        });
     },
 
     async send(reply) {

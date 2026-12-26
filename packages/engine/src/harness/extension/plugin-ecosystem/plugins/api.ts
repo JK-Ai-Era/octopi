@@ -267,6 +267,8 @@ export interface PluginChannelAdapterLike {
     void | import('../channel-types.js').ChannelSendReceipt
   >;
   stop(): Promise<void>;
+  /** Optional ephemeral process signal (mirrors ChannelAdapter.typing). */
+  typing?(conversationId: string, state: 'start' | 'stop'): Promise<void> | void;
   /** Optional capability flags (mirrors ChannelAdapter.capabilities). */
   capabilities?: {
     attachments?: boolean;

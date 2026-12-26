@@ -83,6 +83,8 @@ export interface WeixinChannelAdapter {
   start(handler: (msg: ChannelMessage) => Promise<void>): Promise<void>;
   /** Sends; returns the provider message id receipt when the server issues one. */
   send(reply: ChannelReply): Promise<void | ChannelSendReceipt>;
+  /** Ephemeral process indicator: getconfig ticket → sendtyping status 1 (start) / 2 (stop). */
+  typing?(conversationId: string, state: 'start' | 'stop'): Promise<void> | void;
   stop(): Promise<void>;
 }
 

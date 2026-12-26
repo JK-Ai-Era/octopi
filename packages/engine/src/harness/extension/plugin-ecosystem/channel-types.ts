@@ -128,6 +128,14 @@ export interface ChannelAdapter {
   send(reply: ChannelReply): Promise<void | ChannelSendReceipt>;
   stop(): Promise<void>;
   /**
+   * Optional ephemeral process signal ("typing" / working indicator) for a
+   * conversation. The Host calls it when an inbound message's run starts
+   * (`'start'`) and when that run settles — success, failure, or skip
+   * (`'stop'`). Fire-and-forget: failures are logged and never affect the run.
+   * Adapters without a native typing concept omit this method.
+   */
+  typing?(conversationId: string, state: 'start' | 'stop'): Promise<void> | void;
+  /**
    * Optional health probe. Adapters that do not implement it are reported as
    * `running` after a successful start() — the contract guarantees start/stop
    * symmetry, so "started" is the truthful default, not a placeholder.

@@ -372,6 +372,12 @@ api.registerChannel('feishu', async (context) => {
   (settings 体检). It is heavier than `status()`: call it on demand only, never
   from health polling; it must report honestly (`degraded` when the probe cannot
   confirm connectivity).
+- Adapters may implement an optional `typing(conversationId, state: 'start' | 'stop')`
+  — an ephemeral process signal (typing indicator / "working") that the Host
+  calls when an inbound message's run starts and again when that run settles
+  (success, failure, or skip). Best-effort and fire-and-forget: a failure is
+  logged and never affects the run; adapters without a native typing concept
+  omit it.
 - Outbound attachments ride an optional SPI face: an adapter that can send files
   declares `capabilities.attachments: true` and maps `ChannelReply.attachments`
   (host-validated absolute paths + `{ name?, mime?, kind?, sizeBytes? }`) to its

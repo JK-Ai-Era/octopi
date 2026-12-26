@@ -9244,6 +9244,21 @@ export class Gateway {
         attachments: [...(Array.isArray(prior) ? prior : []), ...adoptedInbound],
       };
     }
+    // H3: 过程态提示（typing）——Run 开始点亮、结束（成功/失败/跳过）熄灭；
+    // fire-and-forget，插件可省略 typing()；失败只记录，绝不影响派发。
+    const typingAdapter = this.channels.get(msg.channel);
+    const setChannelTyping = (state: 'start' | 'stop'): void => {
+      const typing = typingAdapter?.typing;
+      if (typeof typing !== 'function') return;
+      void Promise.resolve()
+        .then(() => typing.call(typingAdapter, msg.conversationId, state))
+        .catch((error) => {
+          console.warn(
+            `[Gateway] channel typing(${state}) failed (${msg.channel}:${msg.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+    };
+    setChannelTyping('start');
     const dispatchResult = await dispatchChannelMessage({
       runtime: this.runtime,
       msg: {
@@ -9284,7 +9299,7 @@ export class Gateway {
         // 彻底失败的提示统一由下方 dispatchResult.status==='failed' 分支兜底：
         // 抛异常路径的 engine.error 不进事件流（onEvent 看不到），在此设哨兵会漏
       },
-    });
+    }).finally(() => setChannelTyping('stop'));
 
     // trigger 去向延迟落账（review M5）：dispatch 结果已知才记账——failed/skipped
     // 如实记 inbox/trigger-failed，不假记 triggered

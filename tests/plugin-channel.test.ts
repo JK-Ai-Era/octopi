@@ -1066,4 +1066,36 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
       error.mockRestore();
     }
   });
+
+  it('H3: dispatch calls adapter.typing(start) before the run and typing(stop) once it settles', async () => {
+    const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
+    const typing: Array<{ conversationId: string; state: string }> = [];
+    let inboundHandler: ((msg: ChannelMessage) => Promise<void>) | undefined;
+    gateway.registerChannel({
+      name: 'chan-t',
+      start: async (handler) => {
+        inboundHandler = handler;
+      },
+      send: async () => {},
+      stop: async () => {},
+      typing: (conversationId, state) => {
+        typing.push({ conversationId, state });
+      },
+    });
+    await gateway.start();
+    await inboundHandler!({
+      id: 'om-typing',
+      channel: 'chan-t',
+      senderId: 'ou_1',
+      content: 'hello',
+      conversationId: 'oc_typing',
+      timestamp: 2,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(typing).toEqual([
+      { conversationId: 'oc_typing', state: 'start' },
+      { conversationId: 'oc_typing', state: 'stop' },
+    ]);
+    await gateway.stop();
+  });
 });

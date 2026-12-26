@@ -75,6 +75,12 @@ so an unattended dead token degrades to idle instead of churning.
   are ignored (loop guard). **Group messages are skipped explicitly** — the
   in-group reply target is unverified and answering via DM to the sender would
   silently mis-deliver.
+- **Typing (W4, SPI `typing(conversationId, state)`)**: when the Host starts a
+  run for an inbound message the adapter fetches a per-user `typing_ticket` via
+  `getconfig` (cached 10 minutes, cleared on re-login) and posts `sendtyping`
+  with `status: 1`; when the run settles it posts `status: 2` with the cached
+  ticket. Requests are serialized so cancel never overtakes typing; failures
+  are logged and never thrown; unpaired adapters ignore the call.
 - **Outbound attachments** (`capabilities.attachments: true`): each item is
   uploaded to the iLink CDN (`getuploadurl` → AES-128-ECB ciphertext POST →
   `x-encrypted-param`) and sent as its own `sendmessage` (protocol: one item
