@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.4 (2026-12-27)
+
+### feat(feishu): forward more real content types (F5) + SDK outbound/safety config passthrough (F10)
+
+- **F5**: `FORWARDABLE_TYPES` now also accepts `merge_forward` (real forwarded conversation), `interactive` (card text pieces), `vote`, `todo`, `video_chat`, `location`, `calendar` / `general_calendar` / `share_calendar_event`, and `share_chat` / `share_user` (identity card markers with the real chat/user id — names never invented); SDK-normalized content is forwarded verbatim. Placeholder-only/media types (image/file/audio/video/sticker/folder/hongbao/system/unknown) remain excluded (media rides as attachments).
+- **F10 remaining**: `options.outbound` (`textChunkLimit`, `ssrfGuard`, `retry.{maxAttempts, baseDelayMs}`) and `options.safety` (`dedup.{ttl, maxEntries}`, `chatQueue.enabled`, `batch.text` / `batch.media` merge windows) are validated (unknown keys / wrong types fail loud) and forwarded to the SDK (`outbound` merged with `allowedFileDirs`). `textChunkLimit` exposes the SDK's long-markdown split limit (default 3500).
+- **Docs**: feishu README (F5 types, outbound/safety options); weixin long-reply chunking is explicitly parked per decision.
+- **Verification**: `tests/plugin-channel.test.ts` (+2: F5 forwardable types, F10 outbound/safety validation + forwarding); `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,886 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.3 (2026-12-27)
 
 ### feat(channels): structured mentions + thread replies (F9)

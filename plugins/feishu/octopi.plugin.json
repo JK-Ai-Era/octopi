@@ -83,6 +83,68 @@
         "type": "array",
         "items": { "type": "string", "minLength": 1 },
         "description": "额外本地文件目录白名单（SDK outbound.allowedFileDirs；纵深防御）"
+      },
+      "outbound": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "SDK outbound 配置透传（textChunkLimit/ssrfGuard/retry）",
+        "properties": {
+          "textChunkLimit": { "type": "integer", "minimum": 1 },
+          "ssrfGuard": { "type": "boolean" },
+          "retry": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "maxAttempts": { "type": "integer", "minimum": 1 },
+              "baseDelayMs": { "type": "number", "minimum": 0 }
+            }
+          }
+        }
+      },
+      "safety": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "SDK safety 配置透传（dedup/chatQueue/batch）",
+        "properties": {
+          "dedup": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ttl": { "type": "number", "minimum": 0 },
+              "maxEntries": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "chatQueue": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "enabled": { "type": "boolean" } }
+          },
+          "batch": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "delayMs": { "type": "number", "minimum": 0 },
+                  "longThresholdChars": { "type": "number", "minimum": 0 },
+                  "longDelayMs": { "type": "number", "minimum": 0 },
+                  "maxMessages": { "type": "number", "minimum": 0 },
+                  "maxChars": { "type": "number", "minimum": 0 }
+                }
+              },
+              "media": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "delayMs": { "type": "number", "minimum": 0 },
+                  "maxItems": { "type": "number", "minimum": 0 }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "required": ["appId"],

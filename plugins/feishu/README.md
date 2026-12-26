@@ -70,6 +70,8 @@ folder into your plugin load path).
 | `options.domain` | string | Open-platform domain (`"feishu"`, `"lark"` for international, or a custom base URL). Default: SDK default (Feishu China). |
 | `options.handshakeTimeoutMs` | number | WebSocket handshake timeout in ms. Unset = SDK leaves the handshake unbounded. |
 | `options.allowedFileDirs` | string[] | Extra local-file directory allowlist forwarded to SDK `outbound.allowedFileDirs` (defense in depth on top of the Host's outbound path policy). Unset = SDK's POSIX critical-dir blocklist only. |
+| `options.outbound` | object | SDK outbound passthrough: `textChunkLimit` (long markdown split limit in chars; SDK default `3500`), `ssrfGuard` (boolean), `retry.{maxAttempts, baseDelayMs}`. Unknown keys/non-numbers fail loud. Merged with `allowedFileDirs`. |
+| `options.safety` | object | SDK safety passthrough: `dedup.{ttl, maxEntries}`, `chatQueue.enabled`, `batch.text` (`delayMs`, `longThresholdChars`, `longDelayMs`, `maxMessages`, `maxChars`) and `batch.media` (`delayMs`, `maxItems`). Unknown keys fail loud. |
 
 **Security note.** A Feishu channel lets whoever can message the bot drive an
 agent with real tools. A self-built app is visible to its creator only by
@@ -90,8 +92,15 @@ REST port); a plugin-only `channels` setup has no listener to poll — keep a
 
 ## Behavior notes
 
-- **Text and post messages** are forwarded. Other message types never forward
-  the SDK's placeholder text (`![image](key)`, `[file]`, …) — that would
+- **Forwarded content types (F5)**: `text`, `post`, `merge_forward`
+  (real forwarded conversation), `interactive` (card text pieces), `vote`,
+  `todo`, `video_chat`, `location`, `calendar` / `general_calendar` /
+  `share_calendar_event` (formatted event fields), and `share_chat` /
+  `share_user` (identity card markers carrying the real chat/user id — names
+  are never invented) forward the SDK-normalized content verbatim. Media and
+  placeholder-only types (image / file / audio / video / sticker / folder /
+  hongbao / system / unknown) never forward the SDK's placeholder text
+  (`![image](key)`, `[file]`, …) — that would
   fabricate user input. Media (image / file / audio / video / sticker) is
   downloaded via the SDK's `downloadResource` into `<stateDir>/inbound` (0600)
   and delivered as `metadata.attachments` (`TriggerAttachmentRef[]`), subject

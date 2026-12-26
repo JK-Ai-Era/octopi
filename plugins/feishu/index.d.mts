@@ -40,6 +40,10 @@ export interface FeishuOptions {
   handshakeTimeoutMs?: number;
   /** Extra local file dir allowlist forwarded to SDK outbound.allowedFileDirs. */
   allowedFileDirs?: string[];
+  /** SDK outbound passthrough: textChunkLimit / ssrfGuard / retry. */
+  outbound?: Record<string, unknown>;
+  /** SDK safety passthrough: dedup / chatQueue / batch. */
+  safety?: Record<string, unknown>;
 }
 
 export interface FeishuAdapterContext {
@@ -76,7 +80,7 @@ export function parseOptions(raw: unknown): {
   appId: string;
   policy: Required<Pick<FeishuPolicyOptions, 'requireMention' | 'respondToMentionAll'>> & FeishuPolicyOptions;
   media: Required<FeishuMediaOptions>;
-} & Pick<FeishuOptions, 'domain' | 'handshakeTimeoutMs' | 'allowedFileDirs'>;
+} & Pick<FeishuOptions, 'domain' | 'handshakeTimeoutMs' | 'allowedFileDirs' | 'outbound' | 'safety'>;
 
 /** Sanitize a display/stored filename (no path separators / control chars / dot prefixes). */
 export function safeFileName(name: unknown): string;

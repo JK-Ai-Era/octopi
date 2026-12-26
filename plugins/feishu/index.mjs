@@ -27,12 +27,171 @@ import { randomUUID } from 'node:crypto';
 
 const POLICY_MODES = new Set(['open', 'allowlist', 'pair', 'disabled']);
 const POLICY_KEYS = ['dmMode', 'dmAllowlist', 'groupAllowlist', 'requireMention', 'respondToMentionAll'];
-const OPTION_KEYS = ['appId', 'policy', 'media', 'domain', 'handshakeTimeoutMs', 'allowedFileDirs'];
+const OPTION_KEYS = [
+  'appId',
+  'policy',
+  'media',
+  'domain',
+  'handshakeTimeoutMs',
+  'allowedFileDirs',
+  'outbound',
+  'safety',
+];
+const OUTBOUND_KEYS = ['textChunkLimit', 'retry', 'ssrfGuard'];
+const RETRY_KEYS = ['maxAttempts', 'baseDelayMs'];
+const SAFETY_KEYS = ['dedup', 'chatQueue', 'batch'];
+const DEDUP_KEYS = ['ttl', 'maxEntries'];
+const BATCH_KEYS = ['text', 'media'];
+const BATCH_TEXT_KEYS = ['delayMs', 'longThresholdChars', 'longDelayMs', 'maxMessages', 'maxChars'];
+const BATCH_MEDIA_KEYS = ['delayMs', 'maxItems'];
+
+function assertKnownKeys(obj, allowed, label) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.includes(key)) throw new Error(`feishu-channel: unknown ${label} option "${key}"`);
+  }
+}
+function assertPositiveNumber(value, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`feishu-channel: ${label} must be a positive number`);
+  }
+}
+function assertNonNegativeNumber(value, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error(`feishu-channel: ${label} must be a non-negative number`);
+  }
+}
+/** Validate the optional SDK config passthrough (F10): outbound + safety. */
+function parseOutboundAndSafety(opts) {
+  let outbound;
+  if (opts.outbound !== undefined) {
+    if (!opts.outbound || typeof opts.outbound !== 'object' || Array.isArray(opts.outbound)) {
+      throw new Error('feishu-channel: options.outbound must be an object');
+    }
+    assertKnownKeys(opts.outbound, OUTBOUND_KEYS, 'outbound');
+    outbound = {};
+    if (opts.outbound.textChunkLimit !== undefined) {
+      assertPositiveNumber(opts.outbound.textChunkLimit, 'options.outbound.textChunkLimit');
+      outbound.textChunkLimit = opts.outbound.textChunkLimit;
+    }
+    if (opts.outbound.ssrfGuard !== undefined) {
+      if (typeof opts.outbound.ssrfGuard !== 'boolean') {
+        throw new Error('feishu-channel: options.outbound.ssrfGuard must be a boolean');
+      }
+      outbound.ssrfGuard = opts.outbound.ssrfGuard;
+    }
+    if (opts.outbound.retry !== undefined) {
+      const retry = opts.outbound.retry;
+      if (!retry || typeof retry !== 'object' || Array.isArray(retry)) {
+        throw new Error('feishu-channel: options.outbound.retry must be an object');
+      }
+      assertKnownKeys(retry, RETRY_KEYS, 'outbound.retry');
+      outbound.retry = {};
+      if (retry.maxAttempts !== undefined) {
+        if (!Number.isInteger(retry.maxAttempts) || retry.maxAttempts <= 0) {
+          throw new Error('feishu-channel: options.outbound.retry.maxAttempts must be a positive integer');
+        }
+        outbound.retry.maxAttempts = retry.maxAttempts;
+      }
+      if (retry.baseDelayMs !== undefined) {
+        assertNonNegativeNumber(retry.baseDelayMs, 'options.outbound.retry.baseDelayMs');
+        outbound.retry.baseDelayMs = retry.baseDelayMs;
+      }
+    }
+  }
+  let safety;
+  if (opts.safety !== undefined) {
+    if (!opts.safety || typeof opts.safety !== 'object' || Array.isArray(opts.safety)) {
+      throw new Error('feishu-channel: options.safety must be an object');
+    }
+    assertKnownKeys(opts.safety, SAFETY_KEYS, 'safety');
+    safety = {};
+    if (opts.safety.dedup !== undefined) {
+      const dedup = opts.safety.dedup;
+      if (!dedup || typeof dedup !== 'object' || Array.isArray(dedup)) {
+        throw new Error('feishu-channel: options.safety.dedup must be an object');
+      }
+      assertKnownKeys(dedup, DEDUP_KEYS, 'safety.dedup');
+      safety.dedup = {};
+      if (dedup.ttl !== undefined) {
+        assertPositiveNumber(dedup.ttl, 'options.safety.dedup.ttl');
+        safety.dedup.ttl = dedup.ttl;
+      }
+      if (dedup.maxEntries !== undefined) {
+        if (!Number.isInteger(dedup.maxEntries) || dedup.maxEntries <= 0) {
+          throw new Error('feishu-channel: options.safety.dedup.maxEntries must be a positive integer');
+        }
+        safety.dedup.maxEntries = dedup.maxEntries;
+      }
+    }
+    if (opts.safety.chatQueue !== undefined) {
+      const chatQueue = opts.safety.chatQueue;
+      if (!chatQueue || typeof chatQueue !== 'object' || Array.isArray(chatQueue)) {
+        throw new Error('feishu-channel: options.safety.chatQueue must be an object');
+      }
+      assertKnownKeys(chatQueue, ['enabled'], 'safety.chatQueue');
+      safety.chatQueue = {};
+      if (chatQueue.enabled !== undefined) {
+        if (typeof chatQueue.enabled !== 'boolean') {
+          throw new Error('feishu-channel: options.safety.chatQueue.enabled must be a boolean');
+        }
+        safety.chatQueue.enabled = chatQueue.enabled;
+      }
+    }
+    if (opts.safety.batch !== undefined) {
+      const batch = opts.safety.batch;
+      if (!batch || typeof batch !== 'object' || Array.isArray(batch)) {
+        throw new Error('feishu-channel: options.safety.batch must be an object');
+      }
+      assertKnownKeys(batch, BATCH_KEYS, 'safety.batch');
+      safety.batch = {};
+      for (const kind of BATCH_KEYS) {
+        const section = batch[kind];
+        if (section === undefined) continue;
+        const allowed = kind === 'text' ? BATCH_TEXT_KEYS : BATCH_MEDIA_KEYS;
+        if (!section || typeof section !== 'object' || Array.isArray(section)) {
+          throw new Error(`feishu-channel: options.safety.batch.${kind} must be an object`);
+        }
+        assertKnownKeys(section, allowed, `safety.batch.${kind}`);
+        safety.batch[kind] = {};
+        for (const [key, value] of Object.entries(section)) {
+          if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+            throw new Error(`feishu-channel: options.safety.batch.${kind}.${key} must be a non-negative number`);
+          }
+          safety.batch[kind][key] = value;
+        }
+      }
+    }
+  }
+  return { outbound, safety };
+}
 const MEDIA_KEYS = ['maxInboundBytes', 'maxOutboundBytes', 'retentionDays'];
 // Only real user-authored text is forwarded. The SDK normalizes media/cards
 // into placeholder text (`![image](img_key)`, `[file]`, `[sticker]`, …);
 // forwarding those would fabricate user input. Media rides as attachments instead.
-const FORWARDABLE_TYPES = new Set(['text', 'post']);
+// Types whose SDK-normalized content carries provider-derived real content:
+// text/post (user text), merge_forward (real forwarded conversation),
+// interactive (card text pieces), vote/todo (topic/options, task fields),
+// video_chat (meeting topic/content), calendar* (formatted event fields),
+// location (name/coords), share_chat/share_user (identity card markers with
+// the real chat/user id — names are never invented).
+// Media/card placeholders (image/file/audio/video/sticker/folder/hongbao/
+// system/unknown) stay excluded: forwarding `![image](img_key)` or `[file]`
+// would present a placeholder as user input; media rides as attachments.
+const FORWARDABLE_TYPES = new Set([
+  'text',
+  'post',
+  'merge_forward',
+  'interactive',
+  'vote',
+  'todo',
+  'video_chat',
+  'location',
+  'share_chat',
+  'share_user',
+  'calendar',
+  'general_calendar',
+  'share_calendar_event',
+]);
 const INBOUND_DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 const OUTBOUND_DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
 const INBOUND_DEFAULT_RETENTION_DAYS = 7;
@@ -126,11 +285,14 @@ export function parseOptions(raw) {
   ) {
     throw new Error('feishu-channel: options.allowedFileDirs must be an array of non-empty directory paths');
   }
+  const { outbound, safety } = parseOutboundAndSafety(opts);
   return {
     appId: opts.appId,
     ...(opts.domain !== undefined ? { domain: opts.domain.trim() } : {}),
     ...(opts.handshakeTimeoutMs !== undefined ? { handshakeTimeoutMs: opts.handshakeTimeoutMs } : {}),
     ...(opts.allowedFileDirs !== undefined ? { allowedFileDirs: opts.allowedFileDirs } : {}),
+    ...(outbound !== undefined ? { outbound } : {}),
+    ...(safety !== undefined ? { safety } : {}),
     policy: {
       // Group hygiene defaults: only respond in groups when @-mentioned.
       requireMention: true,
@@ -489,11 +651,18 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
         source: 'octopi-plugin:feishu',
         ...(options.domain !== undefined ? { domain: options.domain } : {}),
         ...(options.handshakeTimeoutMs !== undefined ? { handshakeTimeoutMs: options.handshakeTimeoutMs } : {}),
-        // 额外的本地文件目录闸（纵深防御；宿主发送前已做 checkOutboundFile 路径策略）。
-        // 不设置时 SDK 只用 POSIX 关键目录黑名单兜底。
-        ...(options.allowedFileDirs !== undefined
-          ? { outbound: { allowedFileDirs: options.allowedFileDirs } }
+        // F10：SDK 配置透传（outbound/safety），与 allowedFileDirs 合并
+        ...(options.outbound !== undefined || options.allowedFileDirs !== undefined
+          ? {
+              outbound: {
+                ...(options.outbound ?? {}),
+                ...(options.allowedFileDirs !== undefined
+                  ? { allowedFileDirs: options.allowedFileDirs }
+                  : {}),
+              },
+            }
           : {}),
+        ...(options.safety !== undefined ? { safety: options.safety } : {}),
       });
       channel = chan;
       if (inboundDir) {

@@ -804,6 +804,43 @@ describe('feishu example plugin — media / management surface', () => {
       outbound: { allowedFileDirs: ['/tmp/attachments'] },
     });
     await adapter.stop();
+    const outboundAdapter = createFeishuChannelAdapter(
+      {
+        ...ctx,
+        options: {
+          appId: 'cli_1',
+          allowedFileDirs: ['/tmp/attachments'],
+          outbound: { textChunkLimit: 2000, ssrfGuard: true, retry: { maxAttempts: 2, baseDelayMs: 100 } },
+          safety: {
+            dedup: { ttl: 60000, maxEntries: 100 },
+            chatQueue: { enabled: true },
+            batch: { text: { delayMs: 50 }, media: { maxItems: 4 } },
+          },
+        },
+      },
+      lark,
+    );
+    await outboundAdapter.start(async () => {});
+    expect(calls.created[1]).toMatchObject({
+      outbound: {
+        textChunkLimit: 2000,
+        ssrfGuard: true,
+        retry: { maxAttempts: 2, baseDelayMs: 100 },
+        allowedFileDirs: ['/tmp/attachments'],
+      },
+      safety: {
+        dedup: { ttl: 60000, maxEntries: 100 },
+        chatQueue: { enabled: true },
+        batch: { text: { delayMs: 50 }, media: { maxItems: 4 } },
+      },
+    });
+    await outboundAdapter.stop();
+    expect(() => parseOptions({ appId: 'cli_1', outbound: { nope: 1 } })).toThrow(/unknown outbound option/);
+    expect(() => parseOptions({ appId: 'cli_1', outbound: { textChunkLimit: 0 } })).toThrow(/textChunkLimit/);
+    expect(() => parseOptions({ appId: 'cli_1', safety: { nope: 1 } })).toThrow(/unknown safety option/);
+    expect(() => parseOptions({ appId: 'cli_1', safety: { batch: { text: { delayMs: -1 } } } })).toThrow(
+      /delayMs/,
+    );
     const tagged = classifyFeishuError(Object.assign(new Error('rate limited'), { code: 'rate_limited' }));
     expect(tagged.message).toBe('feishu-channel: send failed [rate_limited]: rate limited');
     expect(tagged.code).toBe('rate_limited');
@@ -876,6 +913,52 @@ describe('feishu example plugin — media / management surface', () => {
     ).rejects.toThrow(/non-empty id/);
     expect(adapter.capabilities).toEqual({ attachments: true, mentions: true, replyInThread: true });
     await adapter.stop();
+  });
+
+  it('F5: real forwarded content types are forwarded verbatim; media placeholders stay excluded', () => {
+    const base = {
+      chatId: 'oc_g',
+      chatType: 'group',
+      senderId: 'ou_s',
+      createTime: 5,
+    };
+    const forward = toChannelMessage('feishu', {
+      ...base,
+      messageId: 'om-fwd',
+      rawContentType: 'merge_forward',
+      content: '<forwarded_messages>\n[2026-01-01] Alice:\n    hello\n</forwarded_messages>',
+    });
+    expect(forward?.content).toContain('<forwarded_messages>');
+    const share = toChannelMessage('feishu', {
+      ...base,
+      messageId: 'om-share',
+      rawContentType: 'share_chat',
+      content: '<group_card id="oc_target"/>',
+    });
+    expect(share?.content).toBe('<group_card id="oc_target"/>');
+    const card = toChannelMessage('feishu', {
+      ...base,
+      messageId: 'om-card',
+      rawContentType: 'interactive',
+      content: '卡片标题\n卡片正文',
+    });
+    expect(card?.content).toBe('卡片标题\n卡片正文');
+    const imagePlaceholder = toChannelMessage('feishu', {
+      ...base,
+      messageId: 'om-img',
+      rawContentType: 'image',
+      content: '![image](img_key)',
+      resources: [],
+    });
+    expect(imagePlaceholder).toBeNull();
+    const stickerPlaceholder = toChannelMessage('feishu', {
+      ...base,
+      messageId: 'om-sticker',
+      rawContentType: 'sticker',
+      content: '[sticker]',
+      resources: [],
+    });
+    expect(stickerPlaceholder).toBeNull();
   });
 });
 
