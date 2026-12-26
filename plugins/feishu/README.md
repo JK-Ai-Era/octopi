@@ -180,5 +180,11 @@ Notes:
   makes no extra contact lookup, so unnamed senders stay unnamed rather than
   being guessed.
 
+**Group chats caveat**: with the default `policy.requireMention: true` the SDK
+drops group messages that do not @ the bot — so a **text** answer to a channel
+`ask_user`/approval question in a group must @ the bot to reach the Host
+(card button clicks via `cardAction` are not subject to the mention gate and
+work without @-ing).
+
 (Exact permission/event names follow the Feishu developer console; publish a
 new app version after changing permissions.)

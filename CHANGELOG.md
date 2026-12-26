@@ -6,6 +6,18 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.10 (2026-12-27)
+
+### fix(channels): close the review leftovers (decision channel vocabulary, weixin state write amplification, NITs)
+
+- **decisionChannel vocabulary**: channel-approval decisions now record `decisionChannel: 'channel'` (was `'gateway'`; `approver` still `channel:<userId>`).
+- **weixin state write amplification (m9)**: `quote_cache` moved to a debounced sidecar `<statePath>.quotes.json` (loss-tolerant, flushed on stop; legacy inline `quote_cache` migrated on load); main state JSON is written compact (no pretty-print). Tests updated to assert the sidecar and that the main state no longer carries `quote_cache`.
+- **feishu README**: documented the group `policy.requireMention: true` caveat — text answers to channel ask_user/approval must @ the bot in groups; card clicks are unaffected.
+- **NITs**: card interaction handler registered before `adapter.start()` (no early-click window); warn when an origin channel is no longer registered; typing no longer stops early when a dispatch returns `continued` (stopped on the late-reply path instead).
+- **Tests**: `/stop` control command is not consumed as an ask_user answer; text-fallback approval path (invalid reply not consumed, numeric option approves); W7 quote-cache sidecar.
+- **Deliberately accepted debt**: channel ask_user/approval prompts are not written to OutboundLog (the ledger is endpointId/kind-modelled; requires a schema evolution); `normalizeQuoteCache` uses the real clock; `queryPairingState` token-check order asymmetry.
+- **Verification**: `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,892 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.9 (2026-12-27)
 
 ### fix(channels): independent review fixes for v0.162.1–v0.162.8

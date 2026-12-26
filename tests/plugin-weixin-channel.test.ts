@@ -1854,7 +1854,9 @@ describe('weixin plugin — reliability (W6/W7/W8)', () => {
     expect(replyTo?.messageId).toBe('7001');
     expect(replyTo?.quotedText).toBe('原问题内容');
     const onDisk = JSON.parse(readFileSync(statePath(), 'utf8'));
-    expect(onDisk.quote_cache['user@im.wechat:7001']?.text).toBe('原问题内容');
+    expect(onDisk.quote_cache).toBeUndefined();
+    const quoteDisk = JSON.parse(readFileSync(`${statePath()}.quotes.json`, 'utf8'));
+    expect(quoteDisk['user@im.wechat:7001']?.text).toBe('原问题内容');
   });
 
   it('W4: typing start fetches a ticket via getconfig + sendtyping 1; stop cancels with the cached ticket', async () => {

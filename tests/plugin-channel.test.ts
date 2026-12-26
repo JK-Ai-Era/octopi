@@ -1373,6 +1373,18 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
     expect(sent[0]?.content).toContain('继续吗？');
     expect(sent[0]?.content).toContain('1. 是');
     expect(sent[0]?.content).toContain('2. 否');
+    // m3：控制命令（/stop）不当作答案消费，待答仍在
+    await handler!({
+      id: 'om-cmd',
+      channel: 'chan-ask',
+      senderId: 'ou_ask',
+      content: '/stop',
+      conversationId: 'oc_ask',
+      timestamp: 7,
+    });
+    expect(
+      (gateway as unknown as { channelPendingQuestions: Map<string, unknown> }).channelPendingQuestions.size,
+    ).toBe(1);
     // 非原提问人（群聊其他人）不认领
     await handler!({
       id: 'om-other',
@@ -1599,6 +1611,72 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
     gateway.cancelPendingApprovals('sess-appr');
     expect(pendingMap.size).toBe(0);
     await expect(secondApproval).resolves.toMatchObject({ decision: 'deny' });
+    await gateway.stop();
+  });
+
+  it('H4 approval (text fallback): numbered options; invalid reply is not consumed; number approves', async () => {
+    const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
+    const texts: string[] = [];
+    let handler: ((msg: ChannelMessage) => Promise<void>) | undefined;
+    gateway.registerChannel({
+      name: 'chan-appr-text',
+      start: async (h) => {
+        handler = h;
+      },
+      send: async (reply) => {
+        texts.push(reply.content);
+      },
+      stop: async () => {},
+    });
+    await gateway.start();
+    const g = gateway as unknown as {
+      channelRunOrigins: Map<string, { channel: string; conversationId: string; senderId: string; messageId: string }>;
+      pendingApprovals: Map<string, { status: string }>;
+      channelPendingQuestions: Map<string, unknown>;
+    };
+    g.channelRunOrigins.set('sess-atxt', {
+      channel: 'chan-appr-text',
+      conversationId: 'oc_atxt',
+      senderId: 'ou_atxt',
+      messageId: 'om-q',
+    });
+    const decisionP = gateway.requestApproval({
+      sessionId: 'sess-atxt',
+      agentId: 'tester',
+      request: {
+        kind: 'high_risk',
+        toolName: 'bash',
+        arguments: { command: 'rm -rf /tmp/z' },
+        riskLevel: 'high',
+        riskDescription: '删除目录',
+        actionDescription: '执行 rm -rf /tmp/z',
+      },
+      timeoutMs: 60_000,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(texts[0]).toContain('1. 批准（本次）');
+    // 无效回答：不消费（待答仍在，审批仍 pending）
+    await handler!({
+      id: 'om-bad',
+      channel: 'chan-appr-text',
+      senderId: 'ou_atxt',
+      content: '免了吧',
+      conversationId: 'oc_atxt',
+      timestamp: 11,
+    });
+    expect(g.channelPendingQuestions.size).toBe(1);
+    expect([...g.pendingApprovals.values()][0]?.status).toBe('pending');
+    // 数字编号 → 批准（本次）
+    await handler!({
+      id: 'om-good',
+      channel: 'chan-appr-text',
+      senderId: 'ou_atxt',
+      content: '1',
+      conversationId: 'oc_atxt',
+      timestamp: 12,
+    });
+    await expect(decisionP).resolves.toMatchObject({ decision: 'approve' });
+    expect(g.channelPendingQuestions.size).toBe(0);
     await gateway.stop();
   });
 });

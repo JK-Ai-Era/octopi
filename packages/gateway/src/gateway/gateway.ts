@@ -212,7 +212,7 @@ export interface PendingApprovalView {
   /** ops P5：谁批的（宿主归因；未知缺省，不编造） */
   decidedBy?: string;
   /** ops P5：经哪条通道（gateway 事件 | webhook 回执） */
-  decisionChannel?: 'gateway' | 'webhook';
+  decisionChannel?: 'gateway' | 'webhook' | 'channel';
 }
 
 /** ask_user 待答问题视图 */
@@ -1863,12 +1863,12 @@ export class Gateway {
     for (const [name, adapter] of this.channels) {
       console.log(`[Gateway] Starting channel: ${name}`);
       try {
-        await adapter.start(async (msg) => {
-          await this.handleInboundMessage(msg);
-        });
         if (typeof adapter.setInteractionHandler === 'function') {
           adapter.setInteractionHandler((evt) => this.handleChannelInteraction(evt));
         }
+        await adapter.start(async (msg) => {
+          await this.handleInboundMessage(msg);
+        });
         startedChannels.push(adapter);
         this.activeChannels.add(adapter);
       } catch (error) {
@@ -4817,17 +4817,29 @@ export class Gateway {
           ? { replyInThread: true }
           : {}),
       };
+      const stopTyping = (): void => {
+        const typing = adapter?.typing;
+        if (typeof typing !== 'function') return;
+        void Promise.resolve()
+          .then(() => typing.call(adapter, msg.conversationId, 'stop'))
+          .catch(() => {});
+      };
       const vote = await this.pluginManager.getHookPort().vote('message_sending', {
         sessionId: sessionKey, agentId, reply: channelReply,
       });
-      if (vote.decision !== 'allow') return;
+      if (vote.decision !== 'allow') {
+        stopTyping();
+        return;
+      }
       if (adapter && channelReply.content) {
         try {
           await adapter.send(channelReply);
+          stopTyping();
           await this.pluginManager.getHookPort().observe('message_sent', {
             sessionId: sessionKey, agentId, reply: channelReply, success: true,
           });
         } catch (error) {
+          stopTyping();
           await this.pluginManager.getHookPort().observe('message_sent', {
             sessionId: sessionKey, agentId, reply: channelReply, success: false,
             error: error instanceof Error ? error.message : String(error),
@@ -8421,7 +8433,7 @@ export class Gateway {
       /** ops P5：谁批的（宿主归因；未知缺省） */
       approver?: string;
       /** ops P5：经哪条通道（缺省 gateway；webhook 回执标 webhook） */
-      channel?: 'gateway' | 'webhook';
+      channel?: 'gateway' | 'webhook' | 'channel';
     },
   ): PendingApprovalView | null {
     const approval = this.pendingApprovals.get(approvalId);
@@ -8650,7 +8662,12 @@ export class Gateway {
     const origin = this.channelRunOrigins.get(view.sessionId);
     if (!origin) return;
     const adapter = this.channels.get(origin.channel);
-    if (!adapter) return;
+    if (!adapter) {
+      console.warn(
+        `[Gateway] ask_user channel delivery skipped: channel "${origin.channel}" is not registered`,
+      );
+      return;
+    }
     const key = this.channelQuestionKey(origin.channel, origin.conversationId);
     if (this.channelPendingQuestions.has(key)) {
       console.warn(
@@ -8808,7 +8825,7 @@ export class Gateway {
         action: mapped.action,
         ...(mapped.scope === undefined ? {} : { scope: mapped.scope }),
         approver: `channel:${userId}`,
-        channel: 'gateway',
+        channel: 'channel',
       });
       if (resolved === null) {
         // 目标已终结（取消/淘汰）：清掉过期登记但不吞这条消息
@@ -8847,7 +8864,12 @@ export class Gateway {
     const origin = this.channelRunOrigins.get(view.sessionId);
     if (!origin) return;
     const adapter = this.channels.get(origin.channel);
-    if (!adapter) return;
+    if (!adapter) {
+      console.warn(
+        `[Gateway] approval channel delivery skipped: channel "${origin.channel}" is not registered`,
+      );
+      return;
+    }
     const key = this.channelQuestionKey(origin.channel, origin.conversationId);
     if (this.channelPendingQuestions.has(key)) {
       console.warn(
@@ -9742,7 +9764,8 @@ export class Gateway {
         // 抛异常路径的 engine.error 不进事件流（onEvent 看不到），在此设哨兵会漏
       },
     }).finally(() => {
-      setChannelTyping('stop');
+      // 插话/继续（continued）时原 Run 仍在进行：typing 由晚到回复路径熄灭，不提前 stop
+      if (!continuedDelivery) setChannelTyping('stop');
       const cur = this.channelRunOrigins.get(routed.dispatchSessionId);
       if (cur) {
         cur.refs = (cur.refs ?? 1) - 1;

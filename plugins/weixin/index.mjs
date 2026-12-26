@@ -69,6 +69,8 @@ const MAX_RECENT_INBOUND_IDS = 5000;
 /** Quote cache (W7): upstream defaults — 30 days / 10000 entries; we cap at 5000. */
 const MAX_QUOTE_CACHE = 5000;
 const QUOTE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** m9: quote cache is loss-tolerant — debounce its sidecar writes. */
+const QUOTE_CACHE_SAVE_DEBOUNCE_MS = 3000;
 /** Typing tickets (W4): per-user getconfig cache. */
 const TYPING_TICKET_TTL_MS = 10 * 60 * 1000;
 const MAX_TYPING_TICKETS = 200;
@@ -918,9 +920,29 @@ export function createWeixinChannelAdapter(ctx, deps) {
       }
       const token = vaultToken ?? fileToken;
       if (parsed && typeof token === 'string' && typeof parsed.baseurl === 'string') {
+        // m9: quote cache lives in a debounced sidecar (legacy state files may
+        // still carry it inline — fall back to that on migration).
+        let sidecarQuoteCache;
+        try {
+          sidecarQuoteCache = JSON.parse(readFileSync(`${options.statePath}.quotes.json`, 'utf8'));
+        } catch {
+          /* missing/corrupt sidecar → fall back to inline quote_cache */
+        }
         // A tampered state file must never point the bot token at an
         // arbitrary host — validate before trusting (review #6/#24).
-        await adoptCredentials({ ...parsed, bot_token: token }, undefined, { keepContextTokens: true });
+        await adoptCredentials(
+          {
+            ...parsed,
+            bot_token: token,
+            ...(sidecarQuoteCache !== undefined
+              ? { quote_cache: sidecarQuoteCache }
+              : parsed.quote_cache !== undefined
+                ? { quote_cache: parsed.quote_cache }
+                : {}),
+          },
+          undefined,
+          { keepContextTokens: true },
+        );
         return session;
       }
     } catch (error) {
@@ -935,9 +957,43 @@ export function createWeixinChannelAdapter(ctx, deps) {
     saveChain = saveChain.then(() => saveStateNow(), () => saveStateNow());
     return saveChain;
   }
+  const quoteCachePath = `${options.statePath}.quotes.json`;
+  let quoteSaveTimer = null;
+  /** m9: persist the loss-tolerant quote cache in its own sidecar (debounced). */
+  function writeQuoteCacheNow() {
+    if (!session) return;
+    try {
+      mkdirSync(dirname(quoteCachePath), { recursive: true, mode: 0o700 });
+      const tmp = `${quoteCachePath}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(session.quote_cache ?? {}), { mode: 0o600 });
+      restrictSecretFile(tmp);
+      renameSync(tmp, quoteCachePath);
+      restrictSecretFile(quoteCachePath);
+    } catch (error) {
+      log.warn?.(
+        `weixin-channel: quote cache save failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  function scheduleQuoteCacheSave() {
+    if (quoteSaveTimer) return;
+    quoteSaveTimer = setTimeout(() => {
+      quoteSaveTimer = null;
+      writeQuoteCacheNow();
+    }, QUOTE_CACHE_SAVE_DEBOUNCE_MS);
+    quoteSaveTimer.unref?.();
+  }
+  function flushQuoteCacheSave() {
+    if (quoteSaveTimer) {
+      clearTimeout(quoteSaveTimer);
+      quoteSaveTimer = null;
+    }
+    writeQuoteCacheNow();
+  }
+
   async function saveStateNow() {
     if (!session) return;
-    const { bot_token: token, ...runtime } = session;
+    const { bot_token: token, quote_cache: _quoteCache, ...runtime } = session;
     // Vault first: only after the vault has accepted the token may the file
     // drop it. If the vault write fails, the token stays inline (legacy form)
     // and the failure is logged loudly — never a silent token loss.
@@ -951,7 +1007,8 @@ export function createWeixinChannelAdapter(ctx, deps) {
     }
     const vaulted = Boolean(secrets) && persistedToken === token;
     mkdirSync(dirname(options.statePath), { recursive: true, mode: 0o700 });
-    const payload = `${JSON.stringify(vaulted ? runtime : session, null, 2)}\n`;
+    const persisted = vaulted ? runtime : { ...runtime, ...(token === undefined ? {} : { bot_token: token }) };
+    const payload = `${JSON.stringify(persisted)}\n`;
     // Atomic replace (W6): a crash mid-write must never leave a truncated
     // cursor/journal — write the sibling temp file, tighten it, then rename.
     const tmpPath = `${options.statePath}.${process.pid}.tmp`;
@@ -1453,6 +1510,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
     const quoteCache = (session.quote_cache ??= {});
     if (mapped.content !== '') {
       rememberQuoteIn(quoteCache, mapped.senderId, [msg.message_id, msg.client_id, msg.svr_id], mapped.content, now());
+      scheduleQuoteCacheSave();
     }
     const repliedId = mapped.replyTo?.messageId;
     if (repliedId !== undefined) {
@@ -1902,6 +1960,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
           timer.unref?.();
         }),
       ]);
+      flushQuoteCacheSave();
       await notifyConnection('notifystop');
       handler = null;
     },
