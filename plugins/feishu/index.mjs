@@ -305,6 +305,47 @@ export async function downloadInboundResources(chan, resources, dir, maxBytes, l
   return out;
 }
 
+/**
+ * Map provider mentions (SDK MentionInfo or Host ChannelMention) to the
+ * structured SPI shape `{ id, name?, isBot? }`; entries without a usable
+ * provider id are dropped (we never fall back to placeholder keys/text).
+ */
+export function normalizeMentions(source) {
+  if (!Array.isArray(source)) return [];
+  const out = [];
+  for (const m of source) {
+    if (!m || typeof m !== 'object') continue;
+    const id =
+      typeof m.openId === 'string' && m.openId.trim() !== ''
+        ? m.openId.trim()
+        : typeof m.userId === 'string' && m.userId.trim() !== ''
+          ? m.userId.trim()
+          : typeof m.id === 'string' && m.id.trim() !== ''
+            ? m.id.trim()
+            : '';
+    if (id === '') continue;
+    out.push({
+      id,
+      ...(typeof m.name === 'string' && m.name !== '' ? { name: m.name } : {}),
+      ...(typeof m.isBot === 'boolean' ? { isBot: m.isBot } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Host ChannelMention[] → SDK MentionInfo[] (structured mentions; the SDK
+ * renders real `<at user_id>` tokens — text must never hand-write `@name`).
+ */
+export function toSdkMentions(mentions) {
+  return normalizeMentions(mentions).map((m) => ({
+    key: m.id,
+    openId: m.id,
+    ...(m.name !== undefined ? { name: m.name } : {}),
+    ...(m.isBot !== undefined ? { isBot: m.isBot } : {}),
+  }));
+}
+
 /** Map one Host ChannelAttachment to the SDK `send()` SendInput variant. */
 export function attachmentSendInput(att) {
   if (!att || typeof att.path !== 'string' || att.path === '') {
@@ -359,6 +400,7 @@ export function toChannelMessage(channelName, msg) {
   // SDK placeholder text (`![image](...)`, `[file]`) which must never be used.
   const content = FORWARDABLE_TYPES.has(rawType) && typeof msg.content === 'string' ? msg.content.trim() : '';
   if (!content && resources.length === 0) return null;
+  const mentions = normalizeMentions(msg.mentions);
   return {
     id: msg.messageId,
     channel: channelName,
@@ -367,6 +409,7 @@ export function toChannelMessage(channelName, msg) {
     content,
     conversationId: msg.chatId,
     timestamp: msg.createTime,
+    ...(mentions.length > 0 ? { mentions } : {}),
     // 回复关联锚点（arch/outbound-messaging.md §2）：feishu 原生 reply
     // message_id 一族（NormalizedMessage.replyToMessageId）；出站回执
     // SendResult.messageId 与之同域，L1 直连
@@ -431,8 +474,8 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
   return {
     name: ctx.channelName,
 
-    /** Capability declaration (Channel SPI): send() maps attachments to SDK media sends. */
-    capabilities: { attachments: true },
+    /** Capability declaration (Channel SPI): attachments, structured mentions, thread replies. */
+    capabilities: { attachments: true, mentions: true, replyInThread: true },
 
     async start(handle) {
       if (channel) throw new Error(`feishu-channel: channel "${ctx.channelName}" already started`);
@@ -548,7 +591,35 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
           );
         }
       }
-      let replyOpts = reply.replyToId ? { replyTo: reply.replyToId } : undefined;
+      // F9: structured mentions + thread replies. Validate before sending anything.
+      if (reply.mentions !== undefined && !Array.isArray(reply.mentions)) {
+        throw new Error('feishu-channel: reply.mentions must be an array of { id, name?, isBot? }');
+      }
+      if (reply.replyInThread !== undefined && typeof reply.replyInThread !== 'boolean') {
+        throw new Error('feishu-channel: reply.replyInThread must be a boolean');
+      }
+      const sdkMentions = toSdkMentions(reply.mentions);
+      if (Array.isArray(reply.mentions) && reply.mentions.length > 0 && sdkMentions.length === 0) {
+        throw new Error('feishu-channel: reply.mentions must contain at least one entry with a non-empty id');
+      }
+      const textPart = String(reply.content ?? '').trim() !== '' || attachments.length === 0;
+      if (sdkMentions.length > 0 && !textPart) {
+        throw new Error(
+          'feishu-channel: mentions require a text body (attachments-only replies cannot @ mention)',
+        );
+      }
+      if (reply.replyInThread === true && !reply.replyToId) {
+        throw new Error('feishu-channel: replyInThread requires replyToId (thread replies anchor to a message)');
+      }
+      // replyTo / replyInThread / mentions anchor only the first outbound message.
+      let replyOpts =
+        reply.replyToId || reply.replyInThread === true || sdkMentions.length > 0
+          ? {
+              ...(reply.replyToId ? { replyTo: reply.replyToId } : {}),
+              ...(reply.replyInThread === true ? { replyInThread: true } : {}),
+              ...(sdkMentions.length > 0 ? { mentions: sdkMentions } : {}),
+            }
+          : undefined;
       let providerMessageId;
       const sendOne = async (input) => {
         let sent;
@@ -564,7 +635,6 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
           if (typeof messageId === 'string' && messageId !== '') providerMessageId = messageId;
         }
       };
-      const textPart = String(reply.content ?? '').trim() !== '' || attachments.length === 0;
       const totalParts = (textPart ? 1 : 0) + attachmentInputs.length;
       let deliveredParts = 0;
       try {

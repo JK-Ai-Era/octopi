@@ -31,6 +31,8 @@ export const DEFAULT_AWAIT_TIMEOUT_MS = 5 * 60_000;
 export const MAX_AWAIT_TIMEOUT_MS = 60 * 60_000;
 /** send_message 单次最多附件数（资源占用收窄面；超限 fail-loud 拒绝） */
 export const MAX_SEND_ATTACHMENTS = 10;
+/** send_message 单次最多结构化 @ 数（资源占用收窄面；超限 fail-loud 拒绝） */
+export const MAX_SEND_MENTIONS = 20;
 
 /**
  * 显式降级码（review L5：自由字符串拼错无类型拦截——收紧为联合）。
@@ -99,6 +101,11 @@ export interface MessageToolDeps {
        * 解析为绝对路径后再交由 adapter 发送）。空数组/缺省 = 无附件。
        */
       attachments?: string[];
+      /**
+       * 结构化 @ 的 provider 原生用户 id（能力闸与 provider 映射在网关/适配器侧；
+       * 绝不接受手写 `@username` 文本）。
+       */
+      mentions?: string[];
     },
   ): Promise<{
     ref: string;
@@ -282,6 +289,26 @@ export async function executeMessageToolAction(
       return path.trim();
     });
   }
+  // 结构化 @ 入参闸：非空字符串数组（provider id；能力闸/映射在网关/适配器侧）
+  let mentions: string[] | undefined;
+  const rawMentions = args.mentions;
+  if (rawMentions !== undefined) {
+    if (!Array.isArray(rawMentions)) {
+      throw new Error('send_message: mentions must be an array of provider user id strings when provided');
+    }
+    if (rawMentions.length === 0) {
+      throw new Error('send_message: mentions must not be empty when provided');
+    }
+    if (rawMentions.length > MAX_SEND_MENTIONS) {
+      throw new Error(`send_message: mentions supports at most ${MAX_SEND_MENTIONS} ids`);
+    }
+    mentions = rawMentions.map((id, i) => {
+      if (typeof id !== 'string' || id.trim() === '') {
+        throw new Error(`send_message: mentions[${i}] must be a non-empty string`);
+      }
+      return id.trim();
+    });
+  }
   const result = await deps.send(endpoint.trim(), content, {
     ...(actor.agentId ? { agentId: actor.agentId } : {}),
     sentBySessionId: actor.sessionId,
@@ -289,6 +316,7 @@ export async function executeMessageToolAction(
     ...(awaitReply === true ? { awaitReply: true } : {}),
     ...(typeof timeout === 'number' ? { timeoutMs: Math.ceil(timeout) } : {}),
     ...(attachments !== undefined ? { attachments } : {}),
+    ...(mentions !== undefined ? { mentions } : {}),
   });
   return {
     messageRef: result.ref,
@@ -296,6 +324,7 @@ export async function executeMessageToolAction(
     ...(result.reply !== undefined ? { reply: result.reply } : {}),
     ...(result.degraded === undefined ? {} : { degraded: result.degraded }),
     ...(attachments !== undefined ? { attachments: attachments.length } : {}),
+    ...(mentions !== undefined ? { mentions: mentions.length } : {}),
   };
 }
 
@@ -353,6 +382,13 @@ export function createMessageToolDefinitions(bridge: MessageToolBridge): Registe
             type: 'boolean',
             description:
               'Wait for the human\'s reply and return it in this tool result (default false = send and return immediately). If the channel is busy or another question is already pending on this conversation, the wait is explicitly degraded to the reply inbox instead of blocking.',
+            required: false,
+          },
+          mentions: {
+            type: 'array',
+            items: { type: 'string', description: 'Provider-native user id (e.g. Feishu open_id)' },
+            description:
+              'Structured @ mentions by provider-native user id (the channel maps them to its mention API; never write @name text yourself). The target channel must support structured mentions or the send fails explicitly. Up to 20 ids; requires a text body.',
             required: false,
           },
           timeout: {

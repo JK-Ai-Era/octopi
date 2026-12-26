@@ -302,6 +302,37 @@ describe('executeMessageToolAction（send_message 执行器）', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('mentions：校验（非数组/空/非字符串/超上限）fail-loud；合法数组透传并回传数量', async () => {
+    const send = vi.fn(async () => ({ ref: 'msg-m' }));
+    const deps = { send, readReplies: emptyRead, listEndpoints: emptyList };
+    await expect(
+      executeMessageToolAction('send', { endpoint: 'e', content: 'c', mentions: 'ou_a' }, actor, deps),
+    ).rejects.toThrow(/mentions must be an array/);
+    await expect(
+      executeMessageToolAction('send', { endpoint: 'e', content: 'c', mentions: [] }, actor, deps),
+    ).rejects.toThrow(/mentions must not be empty/);
+    await expect(
+      executeMessageToolAction('send', { endpoint: 'e', content: 'c', mentions: ['ou_a', ''] }, actor, deps),
+    ).rejects.toThrow(/mentions\[1\]/);
+    await expect(
+      executeMessageToolAction(
+        'send',
+        { endpoint: 'e', content: 'c', mentions: Array.from({ length: 21 }, (_, i) => `u${i}`) },
+        actor,
+        deps,
+      ),
+    ).rejects.toThrow(/at most 20/);
+    expect(send).not.toHaveBeenCalled();
+    const got = (await executeMessageToolAction(
+      'send',
+      { endpoint: 'e', content: 'c', mentions: [' ou_a ', 'ou_b'] },
+      actor,
+      deps,
+    )) as Record<string, unknown>;
+    expect(got).toEqual({ messageRef: 'msg-m', delivered: true, mentions: 2 });
+    expect((send.mock.calls[0] as unknown[] | undefined)?.[2]).toMatchObject({ mentions: ['ou_a', 'ou_b'] });
+  });
+
   it('read_replies：过滤参数透传 + 返回 { replies, total, errors }', async () => {
     const readReplies = vi.fn(async (filter: Record<string, unknown>) => {
       expect(filter).toEqual({ ref: 'msg-1', endpointId: 'e1', includeConsumed: true, limit: 5 });

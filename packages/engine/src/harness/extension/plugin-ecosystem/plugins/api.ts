@@ -272,6 +272,8 @@ export interface PluginChannelAdapterLike {
   /** Optional capability flags (mirrors ChannelAdapter.capabilities). */
   capabilities?: {
     attachments?: boolean;
+    mentions?: boolean;
+    replyInThread?: boolean;
   };
 }
 

@@ -24,6 +24,12 @@ export function filterResources(resources: unknown): Array<Record<string, unknow
 /** Tag an SDK error with its machine code (LarkChannelError.code). */
 export function classifyFeishuError(error: unknown): Error & { code?: string };
 
+/** Map provider/Host mentions to the structured SPI shape (entries without a provider id dropped). */
+export function normalizeMentions(source: unknown): Array<{ id: string; name?: string; isBot?: boolean }>;
+
+/** Host ChannelMention[] → SDK MentionInfo[]. */
+export function toSdkMentions(mentions: unknown): Array<Record<string, unknown>>;
+
 export interface FeishuOptions {
   appId: string;
   policy?: FeishuPolicyOptions;
@@ -49,7 +55,7 @@ export interface FeishuSdkLike {
 
 export interface FeishuChannelAdapter {
   name: string;
-  capabilities?: { attachments?: boolean };
+  capabilities?: { attachments?: boolean; mentions?: boolean; replyInThread?: boolean };
   start(handler: (msg: ChannelMessage) => Promise<void>): Promise<void>;
   /** Sends text + attachments; returns the provider message id receipt when available. */
   send(reply: ChannelReply): Promise<void | ChannelSendReceipt>;

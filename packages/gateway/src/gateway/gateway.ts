@@ -36,6 +36,7 @@ import type {
   ChannelAdapter,
   ChannelAttachment,
   ChannelMessage,
+  ChannelMention,
   ChannelConversation,
   ChannelPairingResult,
   ChannelReply,
@@ -4758,17 +4759,23 @@ export class Gateway {
     content: string,
   ): Promise<void> {
     try {
+      const adapter = this.channels.get(msg.channel);
+      const inboundThreadId = (msg.metadata as { threadId?: unknown } | undefined)?.threadId;
       const channelReply: ChannelReply = {
         channel: msg.channel,
         conversationId: msg.conversationId,
         content,
         replyToId: msg.id,
+        ...(typeof inboundThreadId === 'string' &&
+        inboundThreadId !== '' &&
+        adapter?.capabilities?.replyInThread === true
+          ? { replyInThread: true }
+          : {}),
       };
       const vote = await this.pluginManager.getHookPort().vote('message_sending', {
         sessionId: sessionKey, agentId, reply: channelReply,
       });
       if (vote.decision !== 'allow') return;
-      const adapter = this.channels.get(msg.channel);
       if (adapter && channelReply.content) {
         try {
           await adapter.send(channelReply);
@@ -5871,6 +5878,8 @@ export class Gateway {
       metadata?: Record<string, unknown>;
       /** 出站附件（宿主已校验绝对路径；adapter 须声明 capabilities.attachments） */
       attachments?: ChannelAttachment[];
+      /** 结构化 @（provider 原生 id；adapter 须声明 capabilities.mentions） */
+      mentions?: ChannelMention[];
     },
   ): Promise<
     import('@octopi-agent/engine/harness/activation/notifications/outbound-log.js').OutboundLogEntry
@@ -5962,6 +5971,12 @@ export class Gateway {
     if (attachments !== undefined && adapter.capabilities?.attachments !== true) {
       throw new Error(`attachments_unsupported: channel "${ep.channel}" cannot send attachments`);
     }
+    const mentions =
+      opts.mentions !== undefined && opts.mentions.length > 0 ? opts.mentions : undefined;
+    // 能力闸（fail-loud，绝不静默丢 @）：adapter 必须显式声明 mentions 能力
+    if (mentions !== undefined && adapter.capabilities?.mentions !== true) {
+      throw new Error(`mentions_unsupported: channel "${ep.channel}" cannot send structured mentions`);
+    }
     const base = {
       endpointId,
       kind: opts.kind,
@@ -5995,6 +6010,7 @@ export class Gateway {
         conversationId: ep.target,
         content,
         ...(attachments === undefined ? {} : { attachments }),
+        ...(mentions === undefined ? {} : { mentions }),
         ...(opts.metadata === undefined ? {} : { metadata: opts.metadata }),
       });
     } catch (err) {
@@ -6398,6 +6414,9 @@ export class Gateway {
           ...(opts.sentBySessionId === undefined ? {} : { sentBySessionId: opts.sentBySessionId }),
           ...(opts.unattended === true ? { unattended: true as const } : {}),
           ...(attachments !== undefined ? { attachments } : {}),
+          ...(opts.mentions !== undefined && opts.mentions.length > 0
+            ? { mentions: opts.mentions.map((id) => ({ id })) }
+            : {}),
         };
         if (opts.awaitReply !== true) {
           const r = await this.sendViaEndpoint(endpointId, content, sendOpts);
@@ -9337,11 +9356,19 @@ export class Gateway {
     }
 
     // 6. Plugin: message_sending Vote; no content mutation channel.
+    const adapter = this.channels.get(msg.channel);
+    // 话题内消息的回复留在同一话题（仅当 inbound 带 threadId 且适配器声明能力）
+    const inboundThreadId = (msg.metadata as { threadId?: unknown } | undefined)?.threadId;
     const channelReply: ChannelReply = {
       channel: msg.channel,
       conversationId: msg.conversationId,
       content: finalContent,
       replyToId: msg.id,
+      ...(typeof inboundThreadId === 'string' &&
+      inboundThreadId !== '' &&
+      adapter?.capabilities?.replyInThread === true
+        ? { replyInThread: true }
+        : {}),
     };
 
     const sendVote = await this.pluginManager.getHookPort().vote('message_sending', {
@@ -9365,7 +9392,6 @@ export class Gateway {
     }
 
     // 7. 发送回复（continued 的回复由晚到通道恰好发一次，这里不重复）
-    const adapter = this.channels.get(msg.channel);
     if (!continuedDelivery && adapter && channelReply.content) {
       try {
         await adapter.send(channelReply);

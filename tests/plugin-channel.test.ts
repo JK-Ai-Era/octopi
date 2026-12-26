@@ -810,6 +810,73 @@ describe('feishu example plugin — media / management surface', () => {
     const plain = new Error('plain');
     expect(classifyFeishuError(plain)).toBe(plain);
   });
+
+  it('F9: inbound mentions are structured; outbound mentions + replyInThread anchor only the first send', async () => {
+    const mapped = toChannelMessage('feishu', {
+      messageId: 'om-m',
+      chatId: 'oc_1',
+      chatType: 'group',
+      senderId: 'ou_sender',
+      content: '@_user_1 hi',
+      rawContentType: 'text',
+      createTime: 1,
+      mentions: [
+        { key: '@_user_1', openId: 'ou_a', name: 'Alice', isBot: false },
+        { key: '@_user_2', name: 'no-id' }, // dropped: no provider id
+        { key: '@_user_3', userId: 'u_b', name: 'Bob' },
+      ],
+    });
+    expect(mapped?.mentions).toEqual([
+      { id: 'ou_a', name: 'Alice', isBot: false },
+      { id: 'u_b', name: 'Bob' },
+    ]);
+    const { lark, calls } = fakeLark();
+    const adapter = createFeishuChannelAdapter(ctx, lark);
+    await adapter.start(async () => {});
+    const png = join(root, 'f9.png');
+    writeFileSync(png, 'x');
+    await adapter.send({
+      channel: 'feishu',
+      conversationId: 'oc_chat',
+      content: '看这里',
+      replyToId: 'om-1',
+      replyInThread: true,
+      mentions: [{ id: 'ou_a', name: 'Alice' }],
+      attachments: [{ path: png, kind: 'image', name: 'f9.png' }],
+    });
+    expect(calls.send[0]).toEqual({
+      to: 'oc_chat',
+      input: { markdown: '看这里' },
+      opts: {
+        replyTo: 'om-1',
+        replyInThread: true,
+        mentions: [{ key: 'ou_a', openId: 'ou_a', name: 'Alice' }],
+      },
+    });
+    expect(calls.send[1]?.opts).toBeUndefined();
+    await expect(
+      adapter.send({
+        channel: 'feishu',
+        conversationId: 'oc_chat',
+        content: '',
+        mentions: [{ id: 'ou_a' }],
+        attachments: [{ path: png, kind: 'image' }],
+      }),
+    ).rejects.toThrow(/mentions require a text body/);
+    await expect(
+      adapter.send({ channel: 'feishu', conversationId: 'oc_chat', content: 'x', replyInThread: true }),
+    ).rejects.toThrow(/replyInThread requires replyToId/);
+    await expect(
+      adapter.send({
+        channel: 'feishu',
+        conversationId: 'oc_chat',
+        content: 'x',
+        mentions: [{ id: '  ' }],
+      }),
+    ).rejects.toThrow(/non-empty id/);
+    expect(adapter.capabilities).toEqual({ attachments: true, mentions: true, replyInThread: true });
+    await adapter.stop();
+  });
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -1097,5 +1164,38 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
       { conversationId: 'oc_typing', state: 'stop' },
     ]);
     await gateway.stop();
+  });
+
+  it('F9: replies to an inbound thread message set replyInThread only when the adapter declares it', async () => {
+    for (const supported of [true, false]) {
+      const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
+      const replies: Array<Record<string, unknown>> = [];
+      let inboundHandler: ((msg: ChannelMessage) => Promise<void>) | undefined;
+      gateway.registerChannel({
+        name: 'chan-thread',
+        start: async (handler) => {
+          inboundHandler = handler;
+        },
+        send: async (reply) => {
+          replies.push(reply as unknown as Record<string, unknown>);
+        },
+        stop: async () => {},
+        ...(supported ? { capabilities: { replyInThread: true } } : {}),
+      });
+      await gateway.start();
+      await inboundHandler!({
+        id: 'om-thread',
+        channel: 'chan-thread',
+        senderId: 'ou_1',
+        content: 'hi',
+        conversationId: 'oc_thread',
+        timestamp: 3,
+        metadata: { chatType: 'group', threadId: 'omt_1' },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(replies.length).toBeGreaterThan(0);
+      expect(replies[0]?.replyInThread).toBe(supported ? true : undefined);
+      await gateway.stop();
+    }
   });
 });

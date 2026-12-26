@@ -47,7 +47,7 @@ type FakeChannels = Map<
   string,
   {
     send: (msg: Record<string, unknown>) => Promise<void | { providerMessageId?: string }>;
-    capabilities?: { attachments?: boolean };
+    capabilities?: { attachments?: boolean; mentions?: boolean; replyInThread?: boolean };
   }
 >;
 
@@ -961,11 +961,34 @@ describe('send_message attachments（宿主路径策略 + 能力闸 + 审计）'
     ]);
     harness.g.channels.set('feishu', {
       send: harness.send,
-      capabilities: { attachments: true },
+      capabilities: { attachments: true, mentions: true },
     });
     addEndpoint(harness.registry, 'endpoint-att');
     return { ...harness, received, ws };
   }
+
+  it('send_message 结构化 mentions：能力闸 fail-loud + 合法透传为 ChannelMention', async () => {
+    const { g, received, outboundLog } = await withWorkspace();
+    const got = await g.messageToolDeps().send('endpoint-att', 'hi', {
+      agentId: 'assistant',
+      sentBySessionId: 'sess-1',
+      mentions: ['ou_a', 'ou_b'],
+    });
+    expect(got.ref).toMatch(/^msg-/);
+    expect(received[0]?.mentions).toEqual([{ id: 'ou_a' }, { id: 'ou_b' }]);
+    expect(outboundLog.list().entries).toHaveLength(1);
+    // 未声明 mentions 能力的渠道 fail-loud，不发不记
+    g.channels.set('feishu', { send: g.channels.get('feishu')!.send, capabilities: { attachments: true } });
+    await expect(
+      g.messageToolDeps().send('endpoint-att', 'hi', {
+        agentId: 'assistant',
+        sentBySessionId: 'sess-1',
+        mentions: ['ou_a'],
+      }),
+    ).rejects.toThrow(/mentions_unsupported/);
+    expect(received).toHaveLength(1);
+    expect(outboundLog.list().entries).toHaveLength(1);
+  });
 
   it('send_message 附件：校验→绝对路径→adapter.send（含元数据）+ 出站审计（不含路径）', async () => {
     const { g, outboundLog, received, ws } = await withWorkspace();

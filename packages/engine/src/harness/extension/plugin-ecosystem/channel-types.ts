@@ -46,6 +46,19 @@ export interface ChannelSendReceipt {
  */
 export const BUILTIN_CHANNEL_IDS = ['http', 'ws'] as const;
 
+/**
+ * Structured @ mention (provider-native identity). Adapters map this to their
+ * provider's mention API — text must never hand-write `@username` placeholders.
+ */
+export interface ChannelMention {
+  /** Provider-native user id (e.g. Feishu open_id). */
+  id: string;
+  /** Optional display name (provider renders its canonical name when omitted). */
+  name?: string;
+  /** Provider hint that the mentioned account is a bot. */
+  isBot?: boolean;
+}
+
 export interface ChannelMessage {
   id: string;
   channel: string;
@@ -55,6 +68,8 @@ export interface ChannelMessage {
   conversationId: string;
   timestamp: number;
   metadata?: Record<string, unknown>;
+  /** Structured mentions extracted from the inbound provider message (never parsed from text). */
+  mentions?: ChannelMention[];
   /**
    * 回复关联锚点（可选）：本消息是对某条既有消息的回复/引用时由 adapter 提取
    * （详见 {@link ChannelReplyTo}）。无关回复不带此字段——绝不猜测性填充。
@@ -90,6 +105,10 @@ export interface ChannelReply {
   conversationId: string;
   content: string;
   replyToId?: string;
+  /** Structured @ mentions (provider-native ids); only valid with a text body. */
+  mentions?: ChannelMention[];
+  /** Reply inside the referenced message's thread/topic (provider-native). */
+  replyInThread?: boolean;
   /**
    * 可选出站附件：adapter 在文本内容之后发送。仅在 adapter 声明
    * `capabilities.attachments === true` 时可达（宿主先闸后调 send）。
@@ -119,6 +138,10 @@ export interface ChannelAdapter {
   capabilities?: {
     /** 支持 ChannelReply.attachments（按 file/image 等发送，不静默丢弃） */
     attachments?: boolean;
+    /** 支持 ChannelReply.mentions（结构化 @，provider 原生 mention API） */
+    mentions?: boolean;
+    /** 支持 ChannelReply.replyInThread（话题内回复） */
+    replyInThread?: boolean;
   };
   /**
    * 发送出站消息。返回 {@link ChannelSendReceipt}（provider 消息 id）供出站

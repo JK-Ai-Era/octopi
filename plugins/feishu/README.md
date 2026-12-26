@@ -101,6 +101,19 @@ REST port); a plugin-only `channels` setup has no listener to poll — keep a
   vision, read tools can read them, and the agent can send them back out.
   A media-only message whose downloads all fail is skipped
   (logged), never turned into fake text; a message with text keeps the text.
+- **Structured mentions & thread replies (F9)**:
+  inbound provider mentions arrive as `ChannelMessage.mentions`
+  (`{ id, name?, isBot? }` from `openId`/`userId`; entries without a provider
+  id are dropped). Outbound `ChannelReply.mentions` maps to SDK
+  `SendOptions.mentions` (rendered as real `<at user_id>` tokens — the text
+  never hand-writes `@name`), and `ChannelReply.replyInThread` maps to SDK
+  `replyInThread` (requires `replyToId`). Both anchor only the first outbound
+  message; mentions require a text body (attachments-only fails loud). The
+  adapter declares `capabilities: { attachments: true, mentions: true,
+  replyInThread: true }`; the gateway rejects `send_message mentions` on
+  channels without `capabilities.mentions` (`mentions_unsupported`). Replies to
+  inbound messages carrying `metadata.threadId` automatically set
+  `replyInThread`.
 - **Outbound attachments** are supported (`capabilities.attachments: true`):
   `ChannelReply.attachments` items are sent after the markdown text as SDK
   `image` / `file` / `audio` / `video` sends (images by kind, files keep their

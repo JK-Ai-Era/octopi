@@ -6,6 +6,16 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.3 (2026-12-27)
+
+### feat(channels): structured mentions + thread replies (F9)
+
+- **Channel SPI**: `ChannelMention` (`{ id, name?, isBot? }`); inbound `ChannelMessage.mentions`; outbound `ChannelReply.mentions` / `replyInThread`; capability flags `capabilities.mentions` / `capabilities.replyInThread` (also on `PluginChannelAdapterLike`). Host rejects mention replies for adapters that do not declare the capability (`mentions_unsupported`) — mentions are never silently dropped, and text never hand-writes `@username`.
+- **feishu plugin**: inbound `msg.mentions` mapped to structured `ChannelMessage.mentions` (provider id from `openId`/`userId`; entries without an id dropped); outbound maps `mentions` to SDK `SendOptions.mentions` (real `<at user_id>` tokens) and `replyInThread` to SDK `replyInThread`; both anchor only the first outbound message. Fail-loud validation: mentions require a text body, non-empty ids, `replyInThread` requires `replyToId`. Capabilities declare `{ attachments: true, mentions: true, replyInThread: true }`.
+- **Host**: `send_message` accepts optional `mentions?: string[]` (non-empty provider ids, max 20, validated fail-loud; result reports the count); gateway maps them to `ChannelMention[]` through `sendViaEndpoint` (capability gate). Replies to inbound messages carrying `metadata.threadId` automatically set `replyInThread` when the adapter declares it (both normal and late replies).
+- **Docs**: `docs/plugin-system.md` (+ `.zh.md`) document the mention/thread SPI; feishu README updated.
+- **Verification**: `tests/plugin-channel.test.ts` (+2: feishu F9 mapping/fail-loud, gateway thread reply), `tests/outbound-messaging.test.ts` (+1: mention arg validation/pass-through), `tests/send-message-guard.test.ts` (+1: capability gate + ChannelMention mapping); `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,885 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.2 (2026-12-27)
 
 ### feat(channels): typing process signal — H3 SPI + W4 weixin typing

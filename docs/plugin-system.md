@@ -391,6 +391,16 @@ api.registerChannel('feishu', async (context) => {
   area (`sessions/<sid>/attachments`) and rewrites `path` — a plugin state dir
   is a transit area only, so images hydrate into the model and files stay
   readable/sendable through the normal attachment roots.
+- Structured mentions and thread replies are separate optional capability faces:
+  an adapter that supports provider-native @ mentions declares
+  `capabilities.mentions: true` and maps `ChannelReply.mentions`
+  (`ChannelMention[]` — `{ id, name?, isBot? }`, provider-native id) to its
+  mention API; the Host rejects mention replies otherwise
+  (`mentions_unsupported`) — text must never hand-write `@username`. Inbound
+  messages expose provider mentions the same way on `ChannelMessage.mentions`.
+  For topics/threads the adapter declares `capabilities.replyInThread: true`;
+  the Host then sets `ChannelReply.replyInThread: true` when replying to an
+  inbound message that carries `metadata.threadId`.
 - Messages carry `channel === adapter.name`; replies and command short-replies
   route back through the same adapter. `channelBindings` key on the channel
   label, and `session.dmScope: "per-conversation"` keys sessions per chat (one
