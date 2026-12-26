@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.161.9 (2026-12-27)
+
+### fix(jobs): enabling a pending-approval script job no longer fakes "enabled" — rejected with `job_approval_required`
+
+- `PATCH /jobs/:id` with `enabled: true` on a script job that is still `pendingApproval` is now rejected fail-loud (`job_approval_required: … approve it (POST /jobs/:id/approve) instead of just enabling it`) with the update rolled back, instead of flipping `enabled` (which previously showed "enabled" while the approval gate kept the job from ever firing). `approve()` keeps working — it writes the approval and `enabled` in the same transition.
+- WebUI: the Enable button is disabled while `approvalState === 'pending'` with a title explaining that Approve is required; after Reject the job likewise re-arms only via Approve.
+- Docs: `docs/jobs.md` / `docs/jobs.zh.md` note the rule (plus arch/jobs.md A.4.1).
+- Tests: `tests/jobs-script.test.ts` +1 (31 total) — pending enable is rejected with state intact; approve still enables.
+
 ## v0.161.8 (2026-12-27)
 
 ### feat(jobs): script gate — pre-agent script with conditional wake, tiered output caps, human approval gate for agent-created script jobs

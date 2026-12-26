@@ -68,6 +68,8 @@ Job 在配置里、跨会话存续，在 WebUI 管理。
 项被改（agent、用户或手改文件）都会清空批准、回到待确认（手改漂移在 arm/fire 前被拦为
 `approval_stale`）。用户自己写的脚本（WebUI / 手写文件，`scriptAuthor: "user"`）不经此闸；
 **用户编辑 agent 稿不会自动算批准**——同样回到待确认，须再点「批准」。
+「启用」不能代替批准：对处于待确认的脚本任务 `PATCH /jobs/:id` 设
+`enabled: true` 会被显式拒绝（`job_approval_required`），WebUI 在待确认时禁用「启用」。
 
 脚本运行在**净化过的环境**里（deny-by-default 白名单：PATH / HOME / LANG / TMPDIR 等；
 宿主密钥与 API key 不继承），另给 `OCTOPI_JOB_RUN_ID`。输出仅本人可读地写到

@@ -751,3 +751,50 @@ describe('独立评审修正回归（2026-12-27）', () => {
     service.dispose();
   });
 });
+
+
+describe('「启用」不能代替「批准」回归（2026-12-27）', () => {
+  let dir: string;
+  let dbPath: string;
+  let workspace: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'octopi-jobs-enable-'));
+    dbPath = join(dir, 'jobs.db');
+    workspace = join(dir, 'ws');
+    mkdirSync(workspace, { recursive: true });
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('待确认脚本任务 enabled=true 的 update 显式报错；状态不被改坏；批准路径放行', async () => {
+    const service = new JobService({
+      jobsDir: join(dir, 'jobs'),
+      dbPath,
+      tickIntervalMs: 0,
+      resolveWorkspace: () => workspace,
+      ensureSession: async () => ({ sessionId: 'sess-1', created: true }),
+      wakeup: async () => ({ status: 'ran' }),
+    });
+    await service.open();
+    const { job } = service.create({
+      ...BASE_JOB,
+      prompt: '',
+      script: { command: NODE, args: ['-e', 'console.log(1)'], wakeWhen: 'never' },
+      createdBy: 'agent:assistant',
+    });
+    expect(() => service.update(job.id, (raw) => ({ ...raw, enabled: true }))).toThrow(
+      /job_approval_required/,
+    );
+    // 失败回滚：文件仍停用、仍待确认
+    const after = service.list().find((i) => i.job.id === job.id)!;
+    expect(after.job.enabled).toBe(false);
+    expect(after.approvalState).toBe('pending');
+    // 批准（内部同一次 mutate 带 approval + enabled）是唯一放行路径
+    const approved = service.approve(job.id);
+    expect(approved.job.enabled).toBe(true);
+    expect(service.list().find((i) => i.job.id === job.id)!.approvalState).toBe('approved');
+    service.dispose();
+  });
+});

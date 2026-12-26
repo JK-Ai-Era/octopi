@@ -416,7 +416,12 @@ export function JobsWorkspace(props: JobsWorkspaceProps): React.ReactElement {
                   <button
                     type="button"
                     className="btn-ghost"
-                    disabled={busyKey === selected.job.id}
+                    disabled={busyKey === selected.job.id || selected.approvalState === 'pending'}
+                    title={
+                      selected.approvalState === 'pending'
+                        ? t('jobs.detail.approvalEnableTitle')
+                        : undefined
+                    }
                     onClick={() => void toggleEnabled(selected)}
                   >
                     {selected.job.enabled ? t('jobs.detail.pause') : t('jobs.detail.enable')}

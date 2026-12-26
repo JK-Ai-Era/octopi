@@ -84,7 +84,10 @@ bound): changing any of them — by the agent, by the user, or by hand — clear
 the approval and returns the job to pending (a hand edit shows up as
 `approval_stale` at arm/fire time). Scripts the user wrote themselves (WebUI /
 hand-written files, `scriptAuthor: "user"`) need no approval, and a user edit of
-an agent's script does **not** auto-approve: it becomes pending again.
+an agent's script does **not** auto-approve: it becomes pending again. The
+Enable toggle does not substitute for approval: `PATCH /jobs/:id` with
+`enabled: true` on a pending script job is rejected (`job_approval_required`),
+and the UI disables Enable while the job is pending.
 
 Scripts run with a **scrubbed environment** (deny-by-default allowlist — PATH,
 HOME, LANG, TMPDIR and similar; host secrets and API keys are not inherited)

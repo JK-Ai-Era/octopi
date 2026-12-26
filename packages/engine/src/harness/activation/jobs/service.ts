@@ -503,26 +503,37 @@ export class JobService {
         delete next.script;
         delete next.scriptAuthor;
       }
-      return next;
-    }
-
-    // 执行指纹变化：旧审批全部作废
-    delete next.pendingApproval;
-    delete next.approval;
-    delete next.rejectedAt;
-    if (!nextJob.script) {
+    } else if (!nextJob.script) {
+      // 执行指纹变化且新声明没有脚本：旧审批全部作废
+      delete next.pendingApproval;
+      delete next.approval;
+      delete next.rejectedAt;
       delete next.script;
       delete next.scriptAuthor;
-      return next;
+    } else {
+      // 执行指纹变化：旧审批全部作废；脚本作者决定要不要重新过闸
+      delete next.pendingApproval;
+      delete next.approval;
+      delete next.rejectedAt;
+      // 脚本作者：agent 落笔（actor 是 agent，或原脚本已是 agent 稿）→ 必须人工批准。
+      // 用户编辑 agent 稿不自动算批准：重新回到待确认（批准仍由人点「批准」）。
+      const actorIsAgent = typeof actor === 'string' && actor.startsWith('agent:');
+      const author: 'user' | 'agent' =
+        actorIsAgent || prevJob?.scriptAuthor === 'agent' ? 'agent' : 'user';
+      next.scriptAuthor = author;
+      if (author === 'agent') {
+        next.pendingApproval = { requestedAt: nowTs, by: actor ?? 'user', execFingerprint: nextFp };
+        next.enabled = false;
+      }
     }
-    // 脚本作者：agent 落笔（actor 是 agent，或原脚本已是 agent 稿）→ 必须人工批准。
-    // 用户编辑 agent 稿不自动算批准：重新回到待确认（批准仍由人点「批准」）。
-    const actorIsAgent = typeof actor === 'string' && actor.startsWith('agent:');
-    const author: 'user' | 'agent' = actorIsAgent || prevJob?.scriptAuthor === 'agent' ? 'agent' : 'user';
-    next.scriptAuthor = author;
-    if (author === 'agent') {
-      next.pendingApproval = { requestedAt: nowTs, by: actor ?? 'user', execFingerprint: nextFp };
-      next.enabled = false;
+
+    // fail-loud：待人工确认的脚本任务不能被「启用」绕过——「启用」只翻开关，不构成批准。
+    // （否则会静默出现「enabled 但永不点火」的状态；批准走 approve()，会在同一 mutate 里带 approval）
+    const finalJob = validateJobDefinition(next, { id, now: nowTs });
+    if (finalJob.enabled && jobApprovalState(finalJob) === 'pending') {
+      throw new Error(
+        'job_approval_required: this script job is pending human approval — approve it (POST /jobs/:id/approve) instead of just enabling it',
+      );
     }
     return next;
   }

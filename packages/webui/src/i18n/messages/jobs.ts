@@ -56,6 +56,7 @@ export const zh = {
   'jobs.detail.script': '前置脚本',
   'jobs.detail.scriptExit': '脚本退出码',
   'jobs.detail.approvalStaleHint': '批准已失效：批准之后脚本或节奏被改过（执行指纹已变），需要重新批准。',
+  'jobs.detail.approvalEnableTitle': '待人工确认：请先点「批准」（「启用」不能代替批准）',
   'jobs.run.trigger': '触发',
   'jobs.run.triggerSchedule': '定时',
   'jobs.run.triggerManual': '手动',
@@ -196,6 +197,8 @@ export const en: Record<keyof typeof zh, string> = {
   'jobs.detail.scriptExit': 'Script exit code',
   'jobs.detail.approvalStaleHint':
     'Approval is stale: the script or schedule changed after approval (execution fingerprint drift) — re-approve to re-enable.',
+  'jobs.detail.approvalEnableTitle':
+    'Pending approval: click Approve first — enabling alone cannot arm this job',
   'jobs.run.trigger': 'Trigger',
   'jobs.run.triggerSchedule': 'Schedule',
   'jobs.run.triggerManual': 'Manual',
