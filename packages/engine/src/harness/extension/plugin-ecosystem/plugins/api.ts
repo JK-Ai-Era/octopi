@@ -274,7 +274,26 @@ export interface PluginChannelAdapterLike {
     attachments?: boolean;
     mentions?: boolean;
     replyInThread?: boolean;
+    cards?: boolean;
   };
+  /** Optional interactive question card methods (mirrors ChannelAdapter). */
+  sendQuestionCard?(
+    conversationId: string,
+    card: { question: string; options: string[]; contextId: string },
+  ): Promise<{ providerMessageId?: string } | void>;
+  markQuestionCardAnswered?(
+    messageId: string,
+    card: { question: string; options: string[]; contextId: string; selected: string },
+  ): Promise<void>;
+  setInteractionHandler?(
+    handler: (evt: {
+      channel: string;
+      conversationId: string;
+      userId: string;
+      messageId?: string;
+      answer?: string;
+    }) => Promise<void> | void,
+  ): void;
 }
 
 export interface PluginChannelRegistration {

@@ -59,6 +59,26 @@ export interface ChannelMention {
   isBot?: boolean;
 }
 
+/** Provider-neutral question card spec (adapters own the card schema/rendering). */
+export interface ChannelQuestionCard {
+  question: string;
+  options: string[];
+  /** Opaque correlation id echoed back in the interaction event. */
+  contextId: string;
+}
+
+/** Inbound card interaction (button click) normalized across providers. */
+export interface ChannelInteraction {
+  channel: string;
+  conversationId: string;
+  /** Provider-native user id of the person who clicked. */
+  userId: string;
+  /** Provider message id of the card message (when available). */
+  messageId?: string;
+  /** Selected answer (option text) for question cards. */
+  answer?: string;
+}
+
 export interface ChannelMessage {
   id: string;
   channel: string;
@@ -142,6 +162,8 @@ export interface ChannelAdapter {
     mentions?: boolean;
     /** 支持 ChannelReply.replyInThread（话题内回复） */
     replyInThread?: boolean;
+    /** 支持问答案卡片（sendQuestionCard / markQuestionCardAnswered / cardAction 回调） */
+    cards?: boolean;
   };
   /**
    * 发送出站消息。返回 {@link ChannelSendReceipt}（provider 消息 id）供出站
@@ -158,6 +180,22 @@ export interface ChannelAdapter {
    * Adapters without a native typing concept omit this method.
    */
   typing?(conversationId: string, state: 'start' | 'stop'): Promise<void> | void;
+  /**
+   * Optional interactive question card (F6): render `options` as provider
+   * buttons; a click arrives through the handler registered by
+   * `setInteractionHandler`. Returns the provider message id when available.
+   */
+  sendQuestionCard?(
+    conversationId: string,
+    card: ChannelQuestionCard,
+  ): Promise<{ providerMessageId?: string } | void>;
+  /** Optional: update a sent question card to reflect the chosen answer. */
+  markQuestionCardAnswered?(
+    messageId: string,
+    card: ChannelQuestionCard & { selected: string },
+  ): Promise<void>;
+  /** Optional: register the card-interaction handler (gateway calls after start). */
+  setInteractionHandler?(handler: (evt: ChannelInteraction) => Promise<void> | void): void;
   /**
    * Optional health probe. Adapters that do not implement it are reported as
    * `running` after a successful start() — the contract guarantees start/stop

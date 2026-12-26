@@ -65,7 +65,8 @@ function fakeLark() {
     connect: number;
     disconnect: number;
     send: Array<{ to: string; input: unknown; opts: unknown }>;
-  } = { created: [], connect: 0, disconnect: 0, send: [] };
+    updatedCards: Array<{ messageId: string; card: unknown }>;
+  } = { created: [], connect: 0, disconnect: 0, send: [], updatedCards: [] };
   const handlers = new Map<string, (payload: unknown) => void>();
   const channel = {
     logger: { debug() {}, info() {}, warn() {}, error() {} },
@@ -77,6 +78,9 @@ function fakeLark() {
     async send(to: string, input: unknown, opts: unknown) {
       calls.send.push({ to, input, opts });
       return { messageId: 'om-out' };
+    },
+    async updateCard(messageId: string, card: unknown) {
+      calls.updatedCards.push({ messageId, card });
     },
   };
   const lark = {
@@ -911,7 +915,12 @@ describe('feishu example plugin — media / management surface', () => {
         mentions: [{ id: '  ' }],
       }),
     ).rejects.toThrow(/non-empty id/);
-    expect(adapter.capabilities).toEqual({ attachments: true, mentions: true, replyInThread: true });
+    expect(adapter.capabilities).toEqual({
+      attachments: true,
+      mentions: true,
+      replyInThread: true,
+      cards: true,
+    });
     await adapter.stop();
   });
 
@@ -959,6 +968,47 @@ describe('feishu example plugin — media / management surface', () => {
       resources: [],
     });
     expect(stickerPlaceholder).toBeNull();
+  });
+
+  it('F6: question card send/update and cardAction → ChannelInteraction normalization', async () => {
+    const { lark, calls, handlers } = fakeLark();
+    const adapter = createFeishuChannelAdapter(ctx, lark);
+    await adapter.start(async () => {});
+    const interactions: Array<Record<string, unknown>> = [];
+    adapter.setInteractionHandler?.((evt) => {
+      interactions.push(evt as unknown as Record<string, unknown>);
+    });
+    const card = { question: '选一个', options: ['甲', '乙'], contextId: 'q-1' };
+    const receipt = await adapter.sendQuestionCard?.('oc_chat', card);
+    expect(receipt).toEqual({ providerMessageId: 'om-out' });
+    const sentCard = calls.send[0]?.input as { card: Record<string, unknown> } | undefined;
+    expect((sentCard?.card.header as { title: { content: string } }).title.content).toBe('选一个');
+    const actions = sentCard?.card.elements as Array<{ actions: Array<{ value: Record<string, unknown> }> }>;
+    expect(actions.map((a) => a.actions[0]?.value)).toEqual([
+      { qid: 'q-1', answer: '甲' },
+      { qid: 'q-1', answer: '乙' },
+    ]);
+    await adapter.markQuestionCardAnswered?.('om-out', { ...card, selected: '甲' });
+    expect(calls.updatedCards).toHaveLength(1);
+    expect(calls.updatedCards[0]?.messageId).toBe('om-out');
+    expect(JSON.stringify(calls.updatedCards[0]?.card)).toContain('甲');
+    handlers.get('cardAction')?.({
+      messageId: 'om-out',
+      chatId: 'oc_chat',
+      operator: { openId: 'ou_clicker' },
+      action: { value: { qid: 'q-1', answer: '甲' }, tag: 'button' },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(interactions).toEqual([
+      {
+        channel: 'feishu',
+        conversationId: 'oc_chat',
+        userId: 'ou_clicker',
+        messageId: 'om-out',
+        answer: '甲',
+      },
+    ]);
+    await adapter.stop();
   });
 });
 
@@ -1344,6 +1394,75 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
     gateway.cancelPendingQuestions('sess-ask');
     await expect(cancelledP).resolves.toBe('__ask_user_cancelled__');
     expect(sent.some((m) => m.content.includes('问题已取消'))).toBe(true);
+    await gateway.stop();
+  });
+
+  it('F6: ask_user with options sends a question card when supported; card click answers and updates the card', async () => {
+    const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
+    const textSent: string[] = [];
+    const cards: Array<Record<string, unknown>> = [];
+    const marked: Array<Record<string, unknown>> = [];
+    let interactionHandler: ((evt: Record<string, unknown>) => Promise<void> | void) | undefined;
+    gateway.registerChannel({
+      name: 'chan-card',
+      capabilities: { cards: true },
+      start: async () => {},
+      send: async (reply) => {
+        textSent.push(reply.content);
+      },
+      stop: async () => {},
+      sendQuestionCard: async (conversationId, card) => {
+        cards.push({ conversationId, card });
+        return { providerMessageId: 'om-card-1' };
+      },
+      markQuestionCardAnswered: async (messageId, card) => {
+        marked.push({ messageId, card });
+      },
+      setInteractionHandler: (handler) => {
+        interactionHandler = handler as unknown as (evt: Record<string, unknown>) => Promise<void> | void;
+      },
+    });
+    await gateway.start();
+    const g = gateway as unknown as {
+      channelRunOrigins: Map<
+        string,
+        { channel: string; conversationId: string; senderId: string; messageId: string }
+      >;
+    };
+    g.channelRunOrigins.set('sess-card', {
+      channel: 'chan-card',
+      conversationId: 'oc_card',
+      senderId: 'ou_card',
+      messageId: 'om-q',
+    });
+    const answerP = gateway.askUser({
+      sessionId: 'sess-card',
+      agentId: 'tester',
+      question: '选一个',
+      options: ['甲', '乙'],
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(textSent).toHaveLength(0); // 卡片已发，不再发文本
+    expect(cards).toEqual([{ conversationId: 'oc_card', card: expect.objectContaining({ question: '选一个', options: ['甲', '乙'] }) }]);
+    // 非提问人点击不认领
+    await interactionHandler?.({
+      channel: 'chan-card',
+      conversationId: 'oc_card',
+      userId: 'ou_intruder',
+      messageId: 'om-card-1',
+      answer: '甲',
+    });
+    // 提问人点击 → 答案 + 卡片回显已选
+    await interactionHandler?.({
+      channel: 'chan-card',
+      conversationId: 'oc_card',
+      userId: 'ou_card',
+      messageId: 'om-card-1',
+      answer: '乙',
+    });
+    await expect(answerP).resolves.toBe('乙');
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toMatchObject({ messageId: 'om-card-1', card: { selected: '乙' } });
     await gateway.stop();
   });
 });

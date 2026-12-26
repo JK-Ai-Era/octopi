@@ -495,6 +495,36 @@ export function normalizeMentions(source) {
   return out;
 }
 
+/** F6: build a Feishu interactive question card (one button per option). */
+export function buildQuestionCard(card) {
+  return {
+    config: { wide_screen_mode: true },
+    header: { title: { tag: 'plain_text', content: String(card.question) }, template: 'blue' },
+    elements: card.options.map((option) => ({
+      tag: 'action',
+      actions: [
+        {
+          tag: 'button',
+          text: { tag: 'plain_text', content: String(option) },
+          type: 'primary',
+          value: { qid: card.contextId, answer: String(option) },
+        },
+      ],
+    })),
+  };
+}
+
+/** F6: answered-state card (shows the chosen option). */
+export function buildAnsweredQuestionCard(card) {
+  return {
+    config: { wide_screen_mode: true },
+    header: { title: { tag: 'plain_text', content: String(card.question) }, template: 'grey' },
+    elements: [
+      { tag: 'div', text: { tag: 'lark_md', content: `已选择：**${String(card.selected)}**` } },
+    ],
+  };
+}
+
 /**
  * Host ChannelMention[] → SDK MentionInfo[] (structured mentions; the SDK
  * renders real `<at user_id>` tokens — text must never hand-write `@name`).
@@ -609,6 +639,8 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
       : null;
   let channel = null;
   let handler = null;
+  /** F6: card-interaction handler registered by the gateway after start(). */
+  let interactionHandler = null;
   /** @type {{conversationId: string, lastSeenMs: number}[]} */
   let recentConversations = [];
   function loadRecent() {
@@ -636,8 +668,34 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
   return {
     name: ctx.channelName,
 
-    /** Capability declaration (Channel SPI): attachments, structured mentions, thread replies. */
-    capabilities: { attachments: true, mentions: true, replyInThread: true },
+    /** Capability declaration (Channel SPI): attachments, mentions, thread replies, cards. */
+    capabilities: { attachments: true, mentions: true, replyInThread: true, cards: true },
+
+    /** F6: send a question card (one button per option); returns the provider message id. */
+    async sendQuestionCard(conversationId, card) {
+      if (!channel) throw new Error('feishu-channel: channel not started');
+      if (!card || typeof card !== 'object' || typeof card.question !== 'string' || !Array.isArray(card.options)) {
+        throw new Error('feishu-channel: question card requires { question, options, contextId }');
+      }
+      const sent = await channel.send(conversationId, { card: buildQuestionCard(card) });
+      const providerMessageId =
+        typeof sent?.messageId === 'string' && sent.messageId !== '' ? sent.messageId : undefined;
+      return providerMessageId === undefined ? {} : { providerMessageId };
+    },
+
+    /** F6: replace a sent question card with its answered state. */
+    async markQuestionCardAnswered(messageId, card) {
+      if (!channel) throw new Error('feishu-channel: channel not started');
+      if (typeof channel.updateCard !== 'function') {
+        throw new Error('feishu-channel: SDK updateCard unavailable');
+      }
+      await channel.updateCard(messageId, buildAnsweredQuestionCard(card));
+    },
+
+    /** F6: gateway registers the cardAction → interaction handler after start(). */
+    setInteractionHandler(next) {
+      interactionHandler = typeof next === 'function' ? next : null;
+    },
 
     async start(handle) {
       if (channel) throw new Error(`feishu-channel: channel "${ctx.channelName}" already started`);
@@ -715,6 +773,30 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
             chan.logger?.error?.(
               `inbound message ${msg.messageId} failed: ${error instanceof Error ? error.message : String(error)}`,
             );
+          });
+      });
+      chan.on('cardAction', (evt) => {
+        if (channel !== chan) return;
+        const current = interactionHandler;
+        if (typeof current !== 'function') return;
+        const value = evt?.action?.value;
+        const answer =
+          value && typeof value === 'object' && typeof value.answer === 'string' ? value.answer : undefined;
+        const userId = evt?.operator?.openId ?? evt?.operator?.userId ?? '';
+        void Promise.resolve()
+          .then(() =>
+            current({
+              channel: ctx.channelName,
+              conversationId: evt.chatId,
+              userId,
+              ...(typeof evt.messageId === 'string' && evt.messageId !== ''
+                ? { messageId: evt.messageId }
+                : {}),
+              ...(answer === undefined ? {} : { answer }),
+            }),
+          )
+          .catch((error) => {
+            chan.logger?.error?.(`feishu-channel: cardAction failed: ${error instanceof Error ? error.message : String(error)}`);
           });
       });
       chan.on('reject', (evt) => {

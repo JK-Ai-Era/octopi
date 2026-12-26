@@ -401,6 +401,14 @@ api.registerChannel('feishu', async (context) => {
   For topics/threads the adapter declares `capabilities.replyInThread: true`;
   the Host then sets `ChannelReply.replyInThread: true` when replying to an
   inbound message that carries `metadata.threadId`.
+- Interactive question cards (F6) are another optional face: an adapter
+  declares `capabilities.cards: true` and implements `sendQuestionCard`,
+  `markQuestionCardAnswered` and `setInteractionHandler`. The Host uses a
+  question card for `ask_user` options when available (falling back to plain
+  text on send failure), routes button clicks back as normalized
+  `ChannelInteraction` events (same conversation + original asker only), and
+  marks the card answered. Card schemas stay provider-owned; the Host only
+  passes the neutral `{ question, options, contextId }` spec.
 - Messages carry `channel === adapter.name`; replies and command short-replies
   route back through the same adapter. `channelBindings` key on the channel
   label, and `session.dmScope: "per-conversation"` keys sessions per chat (one

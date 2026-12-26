@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.6 (2026-12-27)
+
+### feat(channels): interactive question cards — F6 on top of channel ask_user
+
+- **Channel SPI**: `ChannelQuestionCard` (`{ question, options, contextId }`), `ChannelInteraction` (`{ channel, conversationId, userId, messageId?, answer? }`), optional `sendQuestionCard` / `markQuestionCardAnswered` / `setInteractionHandler`, capability `capabilities.cards` (also on `PluginChannelAdapterLike`). Card schemas stay provider-owned; the Host only passes the neutral spec and registers the interaction handler after channel start.
+- **feishu plugin**: `capabilities.cards: true`; `buildQuestionCard` (one button per option, button value `{ qid, answer }`), `sendQuestionCard`, `markQuestionCardAnswered` via SDK `updateCard` (grey header + `已选择：**X**`), and SDK `cardAction` normalized to `ChannelInteraction` (operator `openId`/`userId`, chatId, messageId, answer).
+- **Host (gateway)**: `ask_user` with `options` uses a question card when the adapter supports it (send failure logs and falls back to the text + numbered options path); button clicks are claimed only for the same conversation + original asker, resolve the pending question, and mark the card answered (best effort). Text replies still claim the pending answer.
+- **Deferred**: tool-approval callbacks (reuse the card interaction mechanism next).
+- **Docs**: `docs/plugin-system.md` (+ `.zh.md`), feishu README.
+- **Verification**: `tests/plugin-channel.test.ts` (+2: feishu card send/update/cardAction normalization; gateway card ask_user + click answer + intruder ignored); `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,889 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.5 (2026-12-27)
 
 ### feat(gateway): channel ask_user Q&A — H4 text slice

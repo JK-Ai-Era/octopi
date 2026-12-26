@@ -37,6 +37,8 @@ import type {
   ChannelAttachment,
   ChannelMessage,
   ChannelMention,
+  ChannelInteraction,
+  ChannelQuestionCard,
   ChannelConversation,
   ChannelPairingResult,
   ChannelReply,
@@ -665,6 +667,9 @@ export class Gateway {
       conversationId: string;
       senderId: string;
       options?: string[];
+      /** F6 卡片按钮：发出的卡片消息 id 与规格（用于点击后回显已选） */
+      messageId?: string;
+      card?: ChannelQuestionCard;
     }
   >();
   /** Client Tool（客户端能力 → tool 面）*/
@@ -1847,6 +1852,9 @@ export class Gateway {
         await adapter.start(async (msg) => {
           await this.handleInboundMessage(msg);
         });
+        if (typeof adapter.setInteractionHandler === 'function') {
+          adapter.setInteractionHandler((evt) => this.handleChannelInteraction(evt));
+        }
         startedChannels.push(adapter);
         this.activeChannels.add(adapter);
       } catch (error) {
@@ -8613,6 +8621,28 @@ export class Gateway {
       lines.push('');
       lines.push('Reply with the number or your answer.');
     }
+    // F6：带选项且适配器支持卡片时，优先发按钮卡片；失败则回落文本（回答仍可文本认领）
+    let cardMessageId: string | undefined;
+    let cardSent = false;
+    let card: ChannelQuestionCard | undefined;
+    if (
+      view.options !== undefined &&
+      view.options.length > 0 &&
+      adapter.capabilities?.cards === true &&
+      typeof adapter.sendQuestionCard === 'function'
+    ) {
+      card = { question: view.question, options: [...view.options], contextId: questionId };
+      try {
+        const receipt = await adapter.sendQuestionCard(origin.conversationId, card);
+        cardSent = true;
+        const id = (receipt as { providerMessageId?: unknown } | void)?.providerMessageId;
+        if (typeof id === 'string' && id !== '') cardMessageId = id;
+      } catch (error) {
+        console.warn(
+          `[Gateway] ask_user question card failed (${origin.channel}:${origin.conversationId}), falling back to text: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     this.channelPendingQuestions.set(key, {
       questionId,
       sessionId: view.sessionId,
@@ -8620,7 +8650,10 @@ export class Gateway {
       conversationId: origin.conversationId,
       senderId: origin.senderId,
       ...(view.options === undefined ? {} : { options: view.options }),
+      ...(cardSent && card !== undefined ? { card } : {}),
+      ...(cardMessageId === undefined ? {} : { messageId: cardMessageId }),
     });
+    if (cardSent) return;
     try {
       await adapter.send({
         channel: origin.channel,
@@ -8635,6 +8668,34 @@ export class Gateway {
         `[Gateway] ask_user channel delivery failed (${origin.channel}:${origin.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+  }
+
+  /**
+   * F6：卡片按钮点击 → 认领渠道待答（同会话 + 同提问人），回显已选并唤醒 ask_user。
+   */
+  private async handleChannelInteraction(evt: ChannelInteraction): Promise<void> {
+    const key = this.channelQuestionKey(evt.channel, evt.conversationId);
+    const pending = this.channelPendingQuestions.get(key);
+    if (!pending) return;
+    if (evt.userId !== '' && evt.userId !== pending.senderId) return;
+    const answer = typeof evt.answer === 'string' ? evt.answer.trim() : '';
+    if (answer === '') return;
+    this.channelPendingQuestions.delete(key);
+    if (pending.messageId !== undefined && pending.card !== undefined) {
+      const adapter = this.channels.get(pending.channel);
+      if (adapter && typeof adapter.markQuestionCardAnswered === 'function') {
+        void Promise.resolve()
+          .then(() =>
+            adapter.markQuestionCardAnswered!(pending.messageId!, { ...pending.card!, selected: answer }),
+          )
+          .catch((error) => {
+            console.warn(
+              `[Gateway] ask_user card update failed (${pending.channel}:${pending.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
+            );
+          });
+      }
+    }
+    this.resolvePendingQuestion(pending.questionId, { answer });
   }
 
   /** 清理某问题的渠道待答登记；通知渠道时 fire-and-forget。 */

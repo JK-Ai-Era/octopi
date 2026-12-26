@@ -30,6 +30,17 @@ export function normalizeMentions(source: unknown): Array<{ id: string; name?: s
 /** Host ChannelMention[] → SDK MentionInfo[]. */
 export function toSdkMentions(mentions: unknown): Array<Record<string, unknown>>;
 
+/** F6: build a Feishu interactive question card (one button per option). */
+export function buildQuestionCard(card: { question: string; options: string[]; contextId: string }): Record<string, unknown>;
+
+/** F6: answered-state card showing the chosen option. */
+export function buildAnsweredQuestionCard(card: {
+  question: string;
+  options: string[];
+  contextId: string;
+  selected: string;
+}): Record<string, unknown>;
+
 export interface FeishuOptions {
   appId: string;
   policy?: FeishuPolicyOptions;
@@ -59,7 +70,27 @@ export interface FeishuSdkLike {
 
 export interface FeishuChannelAdapter {
   name: string;
-  capabilities?: { attachments?: boolean; mentions?: boolean; replyInThread?: boolean };
+  capabilities?: {
+    attachments?: boolean;
+    mentions?: boolean;
+    replyInThread?: boolean;
+    cards?: boolean;
+  };
+  sendQuestionCard?(
+    conversationId: string,
+    card: { question: string; options: string[]; contextId: string },
+  ): Promise<{ providerMessageId?: string } | void>;
+  markQuestionCardAnswered?(
+    messageId: string,
+    card: { question: string; options: string[]; contextId: string; selected: string },
+  ): Promise<void>;
+  setInteractionHandler?(handler: (evt: {
+    channel: string;
+    conversationId: string;
+    userId: string;
+    messageId?: string;
+    answer?: string;
+  }) => Promise<void> | void): void;
   start(handler: (msg: ChannelMessage) => Promise<void>): Promise<void>;
   /** Sends text + attachments; returns the provider message id receipt when available. */
   send(reply: ChannelReply): Promise<void | ChannelSendReceipt>;
