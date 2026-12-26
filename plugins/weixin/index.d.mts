@@ -13,6 +13,8 @@ export interface WeixinOptions {
   channelVersion?: string;
   /** Optional route tag: sent as SKRouteTag and `_cradle_hostname=g<tag>` on API URLs. */
   routeTag?: string;
+  /** W10 opt-in: replace ASCII `_` with full-width `＿` outside code spans/blocks (WeChat italicizes `_`). Default false. */
+  escapeMarkdownUnderscore?: boolean;
   /** Inbound media download limits / retention (downloaded under `<stateDir>/inbound`). */
   media?: {
     /** Max size per inbound media file in bytes (default 20 MiB). */
@@ -88,6 +90,9 @@ export interface WeixinChannelAdapter {
   stop(): Promise<void>;
 }
 
+/** W10: replace ASCII `_` with full-width `＿` outside inline-code/fenced code. */
+export function escapeUnderscoreForWeixin(text: string): string;
+
 /** Encode "2.4.10" → 132106 (iLink client version encoding: 0x00MMNNPP decimal). */
 export function encodeClientVersion(version: string): number;
 
@@ -135,7 +140,10 @@ export function isTrustedHost(urlString: string): boolean;
 
 /** Parse and validate `options` from one channels entry. Fails loud. */
 export function parseOptions(raw: unknown): Required<
-  Pick<WeixinOptions, 'statePath' | 'loginTimeoutMs' | 'allowHosts' | 'channelVersion'>
+  Pick<
+    WeixinOptions,
+    'statePath' | 'loginTimeoutMs' | 'allowHosts' | 'channelVersion' | 'escapeMarkdownUnderscore'
+  >
 > &
   Pick<WeixinOptions, 'verifyCode' | 'routeTag'> & {
     media: Required<NonNullable<WeixinOptions['media']>>;

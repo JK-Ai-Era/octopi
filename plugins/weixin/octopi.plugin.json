@@ -41,6 +41,11 @@
         "minLength": 1,
         "description": "可选路由标签：发送 SKRouteTag 头并在 API URL 附加 _cradle_hostname=g<tag>"
       },
+      "escapeMarkdownUnderscore": {
+        "type": "boolean",
+        "default": false,
+        "description": "W10：把代码块/行内代码之外的 ASCII `_` 转成全角 `＿`（微信会把 `_` 渲染成斜体）"
+      },
       "media": {
         "type": "object",
         "description": "入站媒体下载限额与保留（下载到插件 stateDir/inbound）",

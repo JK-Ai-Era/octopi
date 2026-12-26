@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.8 (2026-12-27)
+
+### feat(weixin/feishu): small-item cleanup — W10 underscore escape, F13 senderName, F14 permissions checklist
+
+- **weixin W10**: new opt-in `options.escapeMarkdownUnderscore` (default `false`) — replaces ASCII `_` with full-width `＿` outside inline-code spans and fenced code blocks (WeChat renders `_` as italic). Applied to outbound text messages; helper `escapeUnderscoreForWeixin` exported and unit-tested; manifest / d.mts / README updated.
+- **feishu F13**: `senderName` is passed through on `ChannelMessage` when the SDK supplies it (verified by test); inbound mentions were already structured by F9 — no extra contact lookup, unnamed senders stay unnamed.
+- **feishu F14**: README permissions/event checklist now covers card updates (`updateCard`), `card.action.trigger` callback events, `im.message.receive_v1`, and notes that mentions/thread replies need no extra scope beyond `im:message:send_as_bot` (exact console names noted as console-defined).
+- **Verification**: `tests/plugin-weixin-channel.test.ts` (+1 W10), `tests/plugin-channel.test.ts` (F13 assertion); `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,891 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.7 (2026-12-27)
 
 ### feat(gateway): channel tool-approval callbacks — H4 approval slice

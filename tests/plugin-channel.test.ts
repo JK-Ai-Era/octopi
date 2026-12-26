@@ -929,6 +929,7 @@ describe('feishu example plugin — media / management surface', () => {
       chatId: 'oc_g',
       chatType: 'group',
       senderId: 'ou_s',
+      senderName: 'Alice',
       createTime: 5,
     };
     const forward = toChannelMessage('feishu', {
@@ -938,6 +939,7 @@ describe('feishu example plugin — media / management surface', () => {
       content: '<forwarded_messages>\n[2026-01-01] Alice:\n    hello\n</forwarded_messages>',
     });
     expect(forward?.content).toContain('<forwarded_messages>');
+    expect(forward?.senderName).toBe('Alice');
     const share = toChannelMessage('feishu', {
       ...base,
       messageId: 'om-share',

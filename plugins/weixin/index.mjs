@@ -148,7 +148,16 @@ export function isTrustedHost(urlString) {
   return url.protocol === 'https:' && (url.hostname === 'weixin.qq.com' || url.hostname.endsWith('.weixin.qq.com'));
 }
 
-const OPTION_KEYS = ['statePath', 'verifyCode', 'loginTimeoutMs', 'allowHosts', 'media', 'channelVersion', 'routeTag'];
+const OPTION_KEYS = [
+  'statePath',
+  'verifyCode',
+  'loginTimeoutMs',
+  'allowHosts',
+  'media',
+  'channelVersion',
+  'routeTag',
+  'escapeMarkdownUnderscore',
+];
 const MEDIA_KEYS = ['maxInboundBytes', 'maxOutboundBytes', 'retentionDays'];
 
 /** Parse and validate `options` from one channels entry. Fails loud. */
@@ -184,6 +193,12 @@ export function parseOptions(raw, defaultStatePath = join(process.env.OCTOPI_HOM
   }
   if (opts.routeTag !== undefined && (typeof opts.routeTag !== 'string' || opts.routeTag.trim() === '')) {
     throw new Error('weixin-channel: options.routeTag must be a non-empty string');
+  }
+  if (
+    opts.escapeMarkdownUnderscore !== undefined &&
+    typeof opts.escapeMarkdownUnderscore !== 'boolean'
+  ) {
+    throw new Error('weixin-channel: options.escapeMarkdownUnderscore must be a boolean');
   }
   const mediaRaw = opts.media ?? {};
   if (typeof mediaRaw !== 'object' || Array.isArray(mediaRaw) || mediaRaw === null) {
@@ -224,6 +239,7 @@ export function parseOptions(raw, defaultStatePath = join(process.env.OCTOPI_HOM
     allowHosts: opts.allowHosts ?? [],
     channelVersion: (opts.channelVersion ?? ILINK_PROTOCOL_VERSION).trim(),
     routeTag: opts.routeTag?.trim(),
+    escapeMarkdownUnderscore: opts.escapeMarkdownUnderscore === true,
     media: {
       maxInboundBytes: mediaRaw.maxInboundBytes ?? INBOUND_DEFAULT_MAX_BYTES,
       maxOutboundBytes: mediaRaw.maxOutboundBytes ?? OUTBOUND_DEFAULT_MAX_BYTES,
@@ -520,6 +536,38 @@ export async function readBodyWithCap(res, limit, label) {
     chunks.push(Buffer.from(value));
   }
   return Buffer.concat(chunks);
+}
+
+/**
+ * W10 opt-in helper: WeChat renders `_` as italic markers; replace ASCII `_`
+ * with full-width `＿` outside inline-code spans and fenced code blocks.
+ */
+export function escapeUnderscoreForWeixin(text) {
+  if (typeof text !== 'string' || !text.includes('_')) return text;
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    if (text.startsWith('```', i)) {
+      const end = text.indexOf('```', i + 3);
+      if (end === -1) return out + text.slice(i);
+      out += text.slice(i, end + 3);
+      i = end + 3;
+      continue;
+    }
+    if (text[i] === '`') {
+      const end = text.indexOf('`', i + 1);
+      if (end === -1) {
+        out += text.slice(i).replaceAll('_', '＿');
+        break;
+      }
+      out += text.slice(i, end + 1);
+      i = end + 1;
+      continue;
+    }
+    out += text[i] === '_' ? '＿' : text[i];
+    i += 1;
+  }
+  return out;
 }
 
 /** AES-128-ECB (PKCS#7 padding is Node's default for block ciphers). */
@@ -1773,7 +1821,10 @@ export function createWeixinChannelAdapter(ctx, deps) {
       try {
         // 文本先行（媒体 caption 单独一条文本；协议要求一条消息只能一个 item）
         if (textPart) {
-          noteReceipt(await sendItem(toUserId, contextToken, { type: 1, text_item: { text: reply.content } }));
+          const text = options.escapeMarkdownUnderscore
+            ? escapeUnderscoreForWeixin(reply.content)
+            : reply.content;
+          noteReceipt(await sendItem(toUserId, contextToken, { type: 1, text_item: { text } }));
           deliveredParts += 1;
         }
         for (const att of prepared) {

@@ -168,6 +168,17 @@ REST port); a plugin-only `channels` setup has no listener to poll — keep a
 | `im:message.group_at_msg:readonly` | receive group @-mentions |
 | `im:message.p2p_msg:readonly` | receive p2p messages |
 | `im:resource` | upload / download media for outbound attachments and inbound media |
+| message-update permission (console: 更新消息/卡片) | `updateCard` when a question/approval card is marked answered (`markQuestionCardAnswered`) |
+| card callback event — console: `card.action.trigger` | button clicks on question/approval cards (`cardAction` → `ChannelInteraction`) |
+| event `im.message.receive_v1` | receive inbound messages |
 
-(Exact permission names follow the Feishu developer console; publish a new app
-version after changing permissions.)
+Notes:
+- Structured @ mentions and thread replies use the normal bot send
+  permission; no extra scope is documented here beyond `im:message:send_as_bot`.
+- `senderName` (F13) is passed through when the SDK supplies it (it needs a
+  `resolveSenderName` resolver / provider-provided mention names); the plugin
+  makes no extra contact lookup, so unnamed senders stay unnamed rather than
+  being guessed.
+
+(Exact permission/event names follow the Feishu developer console; publish a
+new app version after changing permissions.)

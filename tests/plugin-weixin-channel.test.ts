@@ -37,6 +37,7 @@ import weixinPlugin, {
   normalizeQuoteCache,
   rememberQuoteIn,
   lookupQuoteIn,
+  escapeUnderscoreForWeixin,
   aesEcbEncrypt,
   aesEcbDecrypt,
   aesEcbPaddedSize,
@@ -1921,5 +1922,38 @@ describe('weixin plugin — reliability (W6/W7/W8)', () => {
     await adapter.stop();
     expect(t.calls.some((c) => c.url.includes('getconfig'))).toBe(true);
     expect(t.calls.some((c) => c.url.includes('sendtyping'))).toBe(false);
+  });
+
+  it('W10: escapeMarkdownUnderscore is opt-in, preserves code, and transforms the sent text', async () => {
+    expect(parseOptions({}).escapeMarkdownUnderscore).toBe(false);
+    expect(parseOptions({ escapeMarkdownUnderscore: true }).escapeMarkdownUnderscore).toBe(true);
+    expect(() => parseOptions({ escapeMarkdownUnderscore: 'yes' })).toThrow(/escapeMarkdownUnderscore/);
+    expect(escapeUnderscoreForWeixin('use_channel_name here')).toBe('use＿channel＿name here');
+    expect(escapeUnderscoreForWeixin('run `a_b` then __bold__')).toBe('run `a_b` then ＿＿bold＿＿');
+    expect(escapeUnderscoreForWeixin('```js\na_b\n```\nplain_x')).toBe('```js\na_b\n```\nplain＿x');
+    expect(escapeUnderscoreForWeixin('no underscores')).toBe('no underscores');
+
+    writeFileSync(statePath(), paired());
+    const t = fakeTransport();
+    t.on((url) => {
+      if (url.includes('getupdates')) return { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+      if (url.includes('sendmessage')) return { ret: 0, message_id: 55 };
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(
+      ctxFor(statePath(), { escapeMarkdownUnderscore: true }),
+      fastDeps(t),
+    );
+    await adapter.start(async () => {});
+    await adapter.send({
+      channel: 'weixin',
+      conversationId: 'user@im.wechat',
+      content: 'file_name 与 `snake_case`',
+    });
+    await adapter.stop();
+    const sent = t.calls.find((c) => c.url.includes('sendmessage'));
+    expect((sent?.body?.msg as { item_list: Array<{ text_item: { text: string } }> }).item_list[0]?.text_item.text).toBe(
+      'file＿name 与 `snake_case`',
+    );
   });
 });

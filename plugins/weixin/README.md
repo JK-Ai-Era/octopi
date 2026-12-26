@@ -40,6 +40,7 @@ messages arrive over HTTP **long polling**.
 | `options.allowHosts` | Extra trusted host names beyond `*.weixin.qq.com` (server-provided `baseurl` / redirect hosts are validated). |
 | `options.channelVersion` | Upstream openclaw-weixin protocol version reported as `base_info.channel_version` (wire form `<major.minor.patch>/octopi`; the server only compares the first three numbers). Default `2.4.10` (latest published upstream). Set a newer value and restart when the server raises its floor — no plugin release needed. |
 | `options.routeTag` | Optional route tag: sent as the `SKRouteTag` header and as `_cradle_hostname=g<tag>` on every API URL. |
+| `options.escapeMarkdownUnderscore` | W10 opt-in (default `false`): replace ASCII `_` with full-width `＿` outside inline-code spans and fenced code blocks (WeChat renders `_` as italic). |
 | `options.media.maxInboundBytes` | Max size per inbound media file in bytes (default `20971520` = 20 MiB). Enforced via `Content-Length` pre-check + capped stream read (cancels once exceeded, never buffers the whole oversize body). |
 | `options.media.maxOutboundBytes` | Max size per outbound attachment in bytes (adapter-side safety cap; checked before any message is sent; default `104857600` = 100 MiB). |
 | `options.media.retentionDays` | Days to keep downloaded inbound media under `<stateDir>/inbound`; `0` = never prune (default `7`). |
