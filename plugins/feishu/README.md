@@ -128,8 +128,8 @@ REST port); a plugin-only `channels` setup has no listener to poll — keep a
   `{ qid, answer }`), `markQuestionCardAnswered` calls the SDK `updateCard` to
   show the chosen option, and the `cardAction` event is normalized to
   `ChannelInteraction` (`channel`, `conversationId`, `userId`, `messageId`,
-  `answer`). Used by the Host for `ask_user` options; falls back to plain text
-  if card send fails.
+  `answer`). Used by the Host for `ask_user` options and tool-approval requests
+  (批准本次/本会话/始终/拒绝); falls back to plain text if card send fails.
 - **Outbound attachments** are supported (`capabilities.attachments: true`):
   `ChannelReply.attachments` items are sent after the markdown text as SDK
   `image` / `file` / `audio` / `video` sends (images by kind, files keep their

@@ -1465,4 +1465,80 @@ describe('Gateway channel lifecycle — startup buffer + reverse stop (P5b revie
     expect(marked[0]).toMatchObject({ messageId: 'om-card-1', card: { selected: '乙' } });
     await gateway.stop();
   });
+
+  it('H4 approval: tool approval for a channel run is asked in the channel; clicker answers and card shows the choice', async () => {
+    const gateway = new Gateway(gatewayConfig(), new InMemorySessionStore());
+    const cards: Array<Record<string, unknown>> = [];
+    const marked: Array<Record<string, unknown>> = [];
+    let interactionHandler: ((evt: Record<string, unknown>) => Promise<void> | void) | undefined;
+    gateway.registerChannel({
+      name: 'chan-appr',
+      capabilities: { cards: true },
+      start: async () => {},
+      send: async () => {},
+      stop: async () => {},
+      sendQuestionCard: async (conversationId, card) => {
+        cards.push({ conversationId, card });
+        return { providerMessageId: 'om-appr-1' };
+      },
+      markQuestionCardAnswered: async (messageId, card) => {
+        marked.push({ messageId, card });
+      },
+      setInteractionHandler: (handler) => {
+        interactionHandler = handler as unknown as (evt: Record<string, unknown>) => Promise<void> | void;
+      },
+    });
+    await gateway.start();
+    const g = gateway as unknown as {
+      channelRunOrigins: Map<
+        string,
+        { channel: string; conversationId: string; senderId: string; messageId: string }
+      >;
+      pendingApprovals: Map<string, { status: string }>;
+    };
+    g.channelRunOrigins.set('sess-appr', {
+      channel: 'chan-appr',
+      conversationId: 'oc_appr',
+      senderId: 'ou_appr',
+      messageId: 'om-q',
+    });
+    const decisionP = gateway.requestApproval({
+      sessionId: 'sess-appr',
+      agentId: 'tester',
+      request: {
+        kind: 'high_risk',
+        toolName: 'bash',
+        arguments: { command: 'rm -rf /tmp/x' },
+        riskLevel: 'high',
+        riskDescription: '删除目录',
+        actionDescription: '执行 rm -rf /tmp/x',
+      },
+      timeoutMs: 60_000,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cards).toHaveLength(1);
+    const approvalCard = cards[0]?.card as { question?: string; options?: string[] } | undefined;
+    expect(String(approvalCard?.question)).toContain('需要审批：bash');
+    expect(approvalCard?.options).toEqual(['批准（本次）', '批准（本会话）', '始终批准', '拒绝']);
+    // 非提问人点击不认领
+    await interactionHandler?.({
+      channel: 'chan-appr',
+      conversationId: 'oc_appr',
+      userId: 'ou_other',
+      messageId: 'om-appr-1',
+      answer: '批准（本次）',
+    });
+    expect([...g.pendingApprovals.values()][0]?.status).toBe('pending');
+    // 提问人点击「批准（本次）」
+    await interactionHandler?.({
+      channel: 'chan-appr',
+      conversationId: 'oc_appr',
+      userId: 'ou_appr',
+      messageId: 'om-appr-1',
+      answer: '批准（本次）',
+    });
+    await expect(decisionP).resolves.toMatchObject({ decision: 'approve' });
+    expect(marked[0]).toMatchObject({ messageId: 'om-appr-1', card: { selected: '批准（本次）' } });
+    await gateway.stop();
+  });
 });

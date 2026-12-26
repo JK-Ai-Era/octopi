@@ -6,6 +6,16 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.7 (2026-12-27)
+
+### feat(gateway): channel tool-approval callbacks — H4 approval slice
+
+- **Delivery**: `requestApproval` for a channel-originated run now also sends the approval request to the origin channel — as a question card when the adapter supports cards (options: 批准（本次）/ 批准（本会话）/ 始终批准 / 拒绝), otherwise as text + numbered options. Single-flight per conversation: if a pending interaction already exists the channel delivery is skipped (logged; Web UI + HITL webhook remain).
+- **Answering**: card clicks and text replies share one `settleChannelPending` (same conversation + original asker; numeric mapping; approval accepts only option text/number and never consumes invalid replies) → `resolvePendingApproval` with `approver: channel:<userId>`.
+- **Lifecycle**: Web/迟到/超时 settlement clears the channel pending entry and marks the card answered (已批准/已拒绝/已过期/已超时) best effort.
+- **Docs**: feishu README (cards also used for approval), internal arch note.
+- **Verification**: `tests/plugin-channel.test.ts` (+1: channel approval card delivery, non-asker ignored, clicker approves once, card marked); `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,890 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.6 (2026-12-27)
 
 ### feat(channels): interactive question cards — F6 on top of channel ask_user

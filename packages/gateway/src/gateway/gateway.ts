@@ -235,6 +235,18 @@ export interface PendingQuestionView {
  */
 export const ASK_USER_CANCELLED = '__ask_user_cancelled__';
 
+/** 渠道审批卡/文本选项（H4 审批回调面）：选项文本 → resolvePendingApproval 输入。 */
+const CHANNEL_APPROVAL_OPTIONS = ['批准（本次）', '批准（本会话）', '始终批准', '拒绝'] as const;
+const CHANNEL_APPROVAL_ACTIONS: Record<
+  string,
+  { action: 'approve' | 'reject'; scope?: ApprovalScope }
+> = {
+  '批准（本次）': { action: 'approve', scope: 'once' },
+  '批准（本会话）': { action: 'approve', scope: 'session' },
+  '始终批准': { action: 'approve', scope: 'always' },
+  '拒绝': { action: 'reject' },
+};
+
 /** Normalized risk level for approval display（已迁 run-assembly.ts，随 confirmHighRisk 尾部） */
 
 /** RegisteredTool → AgentTool（热更新已 build Agent 的 client tool）。
@@ -661,7 +673,9 @@ export class Gateway {
   private channelPendingQuestions = new Map<
     string,
     {
-      questionId: string;
+      kind: 'question' | 'approval';
+      questionId?: string;
+      approvalId?: string;
       sessionId: string;
       channel: string;
       conversationId: string;
@@ -8350,6 +8364,8 @@ export class Gateway {
       this.evictOldApprovals(id);
       // ops P5 双通道：gateway 事件（上方广播）+ webhook 推送（失败只告警，另一通道仍在）
       this.notifyHitlWebhook(view, timeoutMs);
+      // H4 审批回调面：来源是渠道 Run 时同步把审批送到渠道会话
+      void this.deliverApprovalToChannel(id, view);
       if (timeoutMs > 0) {
         // 到点即 settle deny（fail-closed）；deadlineAt 同一时刻，之后的点击只会得到 rejected/late。
         // 与引擎 askWithTimeout 同值：本进程定时器按注册序触发，引擎侧先注册必先定案，
@@ -8363,6 +8379,7 @@ export class Gateway {
             pending.updatedAt = pending.decidedAt;
             this.broadcastApprovalEvent(pending);
           }
+          this.dropChannelApproval(id, '已超时（拒绝）');
           // 超时 ≠ 人工拒绝：带 reason 回给引擎（effect 通道无引擎窗，靠它如实标注）
           finish({ decision: 'deny', reason: 'timeout' });
         }, timeoutMs);
@@ -8400,6 +8417,7 @@ export class Gateway {
       const lateFinish = this.approvalResolvers.get(approvalId);
       this.approvalResolvers.delete(approvalId);
       lateFinish?.('deny');
+      this.dropChannelApproval(approvalId, '已过期（拒绝）');
       this.broadcastApprovalEvent(approval);
       return approval;
     }
@@ -8424,6 +8442,7 @@ export class Gateway {
             : 'approve';
     const finish = this.approvalResolvers.get(approvalId);
     this.approvalResolvers.delete(approvalId);
+    this.dropChannelApproval(approvalId, this.channelApprovalLabel(input.action, scope));
     finish?.({
       decision,
       approver: input.approver,
@@ -8644,6 +8663,7 @@ export class Gateway {
       }
     }
     this.channelPendingQuestions.set(key, {
+      kind: 'question',
       questionId,
       sessionId: view.sessionId,
       channel: origin.channel,
@@ -8680,28 +8700,162 @@ export class Gateway {
     if (evt.userId !== '' && evt.userId !== pending.senderId) return;
     const answer = typeof evt.answer === 'string' ? evt.answer.trim() : '';
     if (answer === '') return;
+    this.settleChannelPending(key, pending, answer, evt.userId);
+  }
+
+  /** 卡片回显已选（best effort，失败只告警）。 */
+  private updateChannelPendingCard(
+    pending: { channel: string; conversationId: string; messageId?: string; card?: ChannelQuestionCard },
+    selected: string,
+  ): void {
+    if (pending.messageId === undefined || pending.card === undefined) return;
+    const adapter = this.channels.get(pending.channel);
+    if (!adapter || typeof adapter.markQuestionCardAnswered !== 'function') return;
+    void Promise.resolve()
+      .then(() => adapter.markQuestionCardAnswered!(pending.messageId!, { ...pending.card!, selected }))
+      .catch((error) => {
+        console.warn(
+          `[Gateway] channel card update failed (${pending.channel}:${pending.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+  }
+
+  /**
+   * 统一结算渠道待答（question 或 approval）：数字选项归一；审批只接受选项文本/编号，
+   * 无效回答返回 false 且不消费待答（交回正常消息流）。
+   */
+  private settleChannelPending(
+    key: string,
+    pending: {
+      kind: 'question' | 'approval';
+      questionId?: string;
+      approvalId?: string;
+      channel: string;
+      conversationId: string;
+      messageId?: string;
+      card?: ChannelQuestionCard;
+      options?: string[];
+    },
+    rawAnswer: string,
+    userId: string,
+  ): boolean {
+    let answer = rawAnswer.trim();
+    if (pending.options && pending.options.length > 0 && /^\d+$/.test(answer)) {
+      const idx = Number.parseInt(answer, 10) - 1;
+      if (idx >= 0 && idx < pending.options.length) answer = pending.options[idx]!;
+    }
+    if (pending.kind === 'approval') {
+      const mapped = CHANNEL_APPROVAL_ACTIONS[answer];
+      if (!mapped || pending.approvalId === undefined) return false;
+      const approvalId = pending.approvalId;
+      this.channelPendingQuestions.delete(key);
+      this.updateChannelPendingCard(pending, answer);
+      this.resolvePendingApproval(approvalId, {
+        action: mapped.action,
+        ...(mapped.scope === undefined ? {} : { scope: mapped.scope }),
+        approver: `channel:${userId}`,
+        channel: 'gateway',
+      });
+      return true;
+    }
+    if (pending.questionId === undefined) return false;
+    const questionId = pending.questionId;
     this.channelPendingQuestions.delete(key);
-    if (pending.messageId !== undefined && pending.card !== undefined) {
-      const adapter = this.channels.get(pending.channel);
-      if (adapter && typeof adapter.markQuestionCardAnswered === 'function') {
-        void Promise.resolve()
-          .then(() =>
-            adapter.markQuestionCardAnswered!(pending.messageId!, { ...pending.card!, selected: answer }),
-          )
-          .catch((error) => {
-            console.warn(
-              `[Gateway] ask_user card update failed (${pending.channel}:${pending.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
-            );
-          });
+    this.updateChannelPendingCard(pending, answer);
+    this.resolvePendingQuestion(questionId, { answer });
+    return true;
+  }
+
+  /** 清理某审批的渠道待答登记；selected 存在时回显卡片。 */
+  private dropChannelApproval(approvalId: string, selected?: string): void {
+    for (const [key, pending] of this.channelPendingQuestions) {
+      if (pending.kind !== 'approval' || pending.approvalId !== approvalId) continue;
+      this.channelPendingQuestions.delete(key);
+      if (selected !== undefined) this.updateChannelPendingCard(pending, selected);
+    }
+  }
+
+  private channelApprovalLabel(action: 'approve' | 'reject', scope?: ApprovalScope): string {
+    if (action === 'reject') return '已拒绝';
+    if (scope === 'session') return '已批准（本会话）';
+    if (scope === 'always') return '已批准（始终）';
+    return '已批准（本次）';
+  }
+
+  /** H4 审批回调面：把工具审批请求送到来源渠道（优先卡片，回落文本+编号）。 */
+  private async deliverApprovalToChannel(approvalId: string, view: PendingApprovalView): Promise<void> {
+    const origin = this.channelRunOrigins.get(view.sessionId);
+    if (!origin) return;
+    const adapter = this.channels.get(origin.channel);
+    if (!adapter) return;
+    const key = this.channelQuestionKey(origin.channel, origin.conversationId);
+    if (this.channelPendingQuestions.has(key)) {
+      console.warn(
+        `[Gateway] approval channel delivery skipped: ${origin.channel}:${origin.conversationId} already has a pending interaction`,
+      );
+      return;
+    }
+    const r = view.request;
+    const text = [
+      `需要审批：${r.toolName}`,
+      r.actionDescription,
+      `风险：${r.riskLevel}${r.riskDescription ? ` · ${r.riskDescription}` : ''}`,
+    ].join('\n');
+    const options = [...CHANNEL_APPROVAL_OPTIONS];
+    let cardSent = false;
+    let cardMessageId: string | undefined;
+    let card: ChannelQuestionCard | undefined;
+    if (adapter.capabilities?.cards === true && typeof adapter.sendQuestionCard === 'function') {
+      card = { question: text, options, contextId: `approval:${approvalId}` };
+      try {
+        const receipt = await adapter.sendQuestionCard(origin.conversationId, card);
+        cardSent = true;
+        const id = (receipt as { providerMessageId?: unknown } | void)?.providerMessageId;
+        if (typeof id === 'string' && id !== '') cardMessageId = id;
+      } catch (error) {
+        console.warn(
+          `[Gateway] approval question card failed (${origin.channel}:${origin.conversationId}), falling back to text: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     }
-    this.resolvePendingQuestion(pending.questionId, { answer });
+    this.channelPendingQuestions.set(key, {
+      kind: 'approval',
+      approvalId,
+      sessionId: view.sessionId,
+      channel: origin.channel,
+      conversationId: origin.conversationId,
+      senderId: origin.senderId,
+      options,
+      ...(cardSent && card !== undefined ? { card } : {}),
+      ...(cardMessageId === undefined ? {} : { messageId: cardMessageId }),
+    });
+    if (cardSent) return;
+    const numbered = [
+      text,
+      '',
+      ...options.map((opt, i) => `${i + 1}. ${opt}`),
+      '',
+      'Reply with the number.',
+    ].join('\n');
+    try {
+      await adapter.send({
+        channel: origin.channel,
+        conversationId: origin.conversationId,
+        content: numbered,
+        replyToId: origin.messageId,
+      });
+    } catch (error) {
+      this.channelPendingQuestions.delete(key);
+      console.warn(
+        `[Gateway] approval channel delivery failed (${origin.channel}:${origin.conversationId}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /** 清理某问题的渠道待答登记；通知渠道时 fire-and-forget。 */
   private dropChannelQuestion(questionId: string, notice?: string): void {
     for (const [key, pending] of this.channelPendingQuestions) {
-      if (pending.questionId !== questionId) continue;
+      if (pending.kind !== 'question' || pending.questionId !== questionId) continue;
       this.channelPendingQuestions.delete(key);
       if (notice) {
         const adapter = this.channels.get(pending.channel);
@@ -8729,14 +8883,7 @@ export class Gateway {
     if (msg.senderId !== pending.senderId) return false;
     const content = String(msg.content ?? '').trim();
     if (content === '') return false;
-    this.channelPendingQuestions.delete(key);
-    let answer = content;
-    if (pending.options && pending.options.length > 0 && /^\d+$/.test(content)) {
-      const idx = Number.parseInt(content, 10) - 1;
-      if (idx >= 0 && idx < pending.options.length) answer = pending.options[idx]!;
-    }
-    this.resolvePendingQuestion(pending.questionId, { answer });
-    return true;
+    return this.settleChannelPending(key, pending, content, msg.senderId);
   }
 
   /** 用户作答：标记 answered 并唤醒等待中的 ask_user */
