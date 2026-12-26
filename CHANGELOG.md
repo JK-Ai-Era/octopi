@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.162.1 (2026-12-27)
+
+### feat(channels): weixin inbound journal/dedupe + quote cache + configurable protocol version; feishu SDK safety/error options
+
+- **weixin W6 — inbound journal + dedupe**: `getupdates` cursor and batch journal are persisted atomically (tmp+rename, 0600) in one state write before delivery starts; delivered keys in `recent_inbound_ids` (last 5000) suppress server redelivery; crash-left entries in `inbound_journal` replay on the next start (at-least-once instead of silent loss); handler errors are logged and settled; state writes are serialized.
+- **weixin W7 — quote cache**: inbound message text is remembered in `quote_cache` (sender-scoped, 30-day TTL, 5000 cap); id-only quotes and `partial_text` fragments are backfilled with the full cached text (no cache hit → no guess).
+- **weixin W8 — protocol version**: single `ILINK_PROTOCOL_VERSION = '2.4.10'` (latest published upstream) replaces the pinned `2.4.6`; `base_info.channel_version` is `<upstream>/octopi` (the server compares only the first three numbers; suffix ignored) and `iLink-App-ClientVersion` encodes the same value; `options.channelVersion` overrides without a release; optional `options.routeTag` (`SKRouteTag` + `_cradle_hostname=g<tag>`); server version rejection (`upgrade WeChat interface version` / QR `unsupported`) surfaces as `CHANNEL_VERSION_UNSUPPORTED` with an actionable message.
+- **feishu F10/F11**: `options.domain` (e.g. `lark` international), `options.handshakeTimeoutMs`, `options.allowedFileDirs` (forwarded to SDK `outbound.allowedFileDirs`); `classifyFeishuError` preserves the `LarkChannelError.code` (`feishu-channel: send failed [rate_limited]: …`).
+- **Docs**: both plugin READMEs updated; internal note `arch/channel-capabilities-gap.md` §0.1 marks W6/W7/W8 landed (gitignored, not in this commit).
+- **Verification**: `tests/plugin-weixin-channel.test.ts` (+7: version wire/unsupported, journal-before-settle, crash replay/dedupe, helpers, quote backfill), `tests/plugin-channel.test.ts` (+1: feishu options + error code); `npm run lint` clean (`[typecheck:tests] ok — 0 new`), full `npm run test` 723 files / 7,878 passed / 9 skipped, `npm run build` clean, `bash arch/check-sync.sh` green.
+
 ## v0.162.0 (2026-12-27)
 
 ### feat(channels): outbound/inbound media for feishu and weixin + persisted weixin `context_token`

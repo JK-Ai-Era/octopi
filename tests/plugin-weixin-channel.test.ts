@@ -30,6 +30,13 @@ import weixinPlugin, {
   parseJsonPreservingIds,
   normalizeContextTokens,
   rememberUserTokenIn,
+  buildChannelVersion,
+  normalizeRecentInboundIds,
+  rememberInboundIdIn,
+  normalizeInboundJournal,
+  normalizeQuoteCache,
+  rememberQuoteIn,
+  lookupQuoteIn,
   aesEcbEncrypt,
   aesEcbDecrypt,
   aesEcbPaddedSize,
@@ -1630,5 +1637,222 @@ describe('weixin plugin — media and context_token persistence', () => {
     expect(safeFileName('../../etc/passwd')).toBe('passwd');
     expect(safeFileName('..')).toBe('');
     expect(safeFileName('a\u0000b.txt')).toBe('ab.txt');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 5. reliability: protocol version (W8), inbound journal (W6), quote cache (W7)
+// ─────────────────────────────────────────────────────────────
+
+describe('weixin plugin — reliability (W6/W7/W8)', () => {
+  const statePath = () => join(root, 'state-rel.json');
+  const paired = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ bot_token: 'tok-1', baseurl: BASEURL, get_updates_buf: 'buf-0', ...extra });
+
+  it('W8: version helpers + options defaults/validation', () => {
+    expect(parseOptions({}).channelVersion).toBe('2.4.10');
+    expect(parseOptions({}).routeTag).toBeUndefined();
+    expect(parseOptions({ channelVersion: 'v3.0.0-beta.1' }).channelVersion).toBe('v3.0.0-beta.1');
+    expect(() => parseOptions({ channelVersion: '2.4' })).toThrow(/channelVersion/);
+    expect(() => parseOptions({ routeTag: ' ' })).toThrow(/routeTag/);
+    expect(encodeClientVersion('2.4.10')).toBe(132106);
+    expect(encodeClientVersion('v3.0.1-rc.1')).toBe(196609);
+    expect(encodeClientVersion('garbage')).toBe(0);
+    expect(buildChannelVersion('2.4.10')).toBe('2.4.10/octopi');
+    expect(buildChannelVersion('3.0.1/hermes-1.2.0')).toBe('3.0.1/octopi');
+    expect(() => buildChannelVersion('hermes-1.2.0')).toThrow(/invalid protocol version/);
+  });
+
+  it('W8: configured version + routeTag reach the wire (header, base_info, URL)', async () => {
+    writeFileSync(statePath(), paired());
+    const t = fakeTransport();
+    t.on((url) => {
+      if (url.includes('getupdates')) return { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(
+      ctxFor(statePath(), { channelVersion: '3.0.1/hermes-1.2.0', routeTag: 'canary' }),
+      fastDeps(t),
+    );
+    await adapter.start(async () => {});
+    await flush();
+    await adapter.stop();
+    const poll = t.calls.find((c) => c.url.includes('getupdates'));
+    expect(poll?.url).toContain('_cradle_hostname=gcanary');
+    expect(poll?.headers['SKRouteTag']).toBe('canary');
+    expect(poll?.headers['iLink-App-ClientVersion']).toBe(String(encodeClientVersion('3.0.1')));
+    expect(poll?.body?.base_info).toMatchObject({
+      channel_version: '3.0.1/octopi',
+      bot_agent: expect.any(String),
+    });
+  });
+
+  it('W8: server version rejection surfaces CHANNEL_VERSION_UNSUPPORTED with an actionable hint', async () => {
+    writeFileSync(statePath(), paired());
+    const t = fakeTransport();
+    t.on((url) => {
+      if (url.includes('getupdates')) return { ret: 0, msgs: [], get_updates_buf: 'buf-1' };
+      if (url.includes('sendmessage')) {
+        return { ret: -1, errmsg: 'please upgrade WeChat interface version in OpenClaw' };
+      }
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    await adapter.start(async () => {});
+    await expect(
+      adapter.send({ channel: 'weixin', conversationId: 'user@im.wechat', content: 'hi' }),
+    ).rejects.toMatchObject({
+      code: 'CHANNEL_VERSION_UNSUPPORTED',
+      message: expect.stringMatching(/client version 2\.4\.10\/octopi.*options\.channelVersion/),
+    });
+    await adapter.stop();
+  });
+
+  it('W6: journal + new cursor persist before handler settles; settle clears journal and records dedupe key', async () => {
+    writeFileSync(statePath(), paired());
+    const t = fakeTransport();
+    t.on((url) => {
+      if (url.includes('getupdates')) {
+        return {
+          ret: 0,
+          get_updates_buf: 'buf-1',
+          msgs: [inboundMessage({ message_id: 9001, item_list: [{ type: 1, text_item: { text: 'journaled' } }] })],
+        };
+      }
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const got: string[] = [];
+    await adapter.start(async (msg) => {
+      got.push(msg.content);
+      await gate;
+    });
+    await flush();
+    const onDisk = JSON.parse(readFileSync(statePath(), 'utf8'));
+    expect(onDisk.get_updates_buf).toBe('buf-1');
+    expect(onDisk.inbound_journal).toHaveLength(1);
+    expect(onDisk.inbound_journal[0]).toMatchObject({
+      key: 'user@im.wechat:9001',
+      msg: expect.objectContaining({ message_id: '9001' }),
+    });
+    expect(got).toEqual(['journaled']);
+    release();
+    await flush();
+    const after = JSON.parse(readFileSync(statePath(), 'utf8'));
+    expect(after.inbound_journal).toEqual([]);
+    expect(after.recent_inbound_ids).toContain('user@im.wechat:9001');
+    // 同一批被服务端重投（相同 message_id）→ 去重，不重复交付
+    expect(got).toEqual(['journaled']);
+    await adapter.stop();
+  });
+
+  it('W6: crash-left journal entry replays on start, and server redelivery is deduped', async () => {
+    const msg = inboundMessage({
+      message_id: 9100,
+      item_list: [{ type: 1, text_item: { text: 'from journal' } }],
+    });
+    writeFileSync(
+      statePath(),
+      paired({
+        inbound_journal: [{ jid: 'j-1', key: 'user@im.wechat:9100', msg }],
+        recent_inbound_ids: [],
+      }),
+    );
+    const t = fakeTransport();
+    t.on((url) => {
+      if (url.includes('getupdates')) return { ret: 0, get_updates_buf: 'buf-1', msgs: [msg] };
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    const got: Array<{ id: string; content: string }> = [];
+    await adapter.start(async (m) => {
+      got.push({ id: m.id, content: m.content });
+    });
+    await flush();
+    await adapter.stop();
+    expect(got).toEqual([{ id: '9100', content: 'from journal' }]);
+    const onDisk = JSON.parse(readFileSync(statePath(), 'utf8'));
+    expect(onDisk.inbound_journal).toEqual([]);
+    expect(onDisk.recent_inbound_ids).toContain('user@im.wechat:9100');
+  });
+
+  it('W6/W7 helpers: normalize ids/journal/quote cache', () => {
+    expect(normalizeRecentInboundIds(['a', 'b', 'a', '', 3], 2)).toEqual(['b', 'a']);
+    const list: string[] = [];
+    rememberInboundIdIn(list, 'a', 2);
+    rememberInboundIdIn(list, 'b', 2);
+    rememberInboundIdIn(list, 'c', 2);
+    expect(list).toEqual(['b', 'c']);
+    expect(
+      normalizeInboundJournal([
+        { jid: 'j1', key: 'k1', msg: { message_id: 1 } },
+        { jid: '', key: 'k2', msg: { message_id: 2 } },
+        { jid: 'j3', key: 'k3', msg: 'not-object' },
+        null,
+      ]),
+    ).toEqual([{ jid: 'j1', key: 'k1', msg: { message_id: 1 } }]);
+
+    const cache: Record<string, { text: string; ts: number }> = {};
+    const base = Date.now();
+    rememberQuoteIn(cache, 'u1', [1, 'msg-1'], 'full text', base);
+    expect(lookupQuoteIn(cache, 'u1', '1')).toBe('full text');
+    expect(lookupQuoteIn(cache, 'u1', 'msg-1')).toBe('full text');
+    expect(lookupQuoteIn(cache, 'u2', '1')).toBeUndefined();
+    expect(lookupQuoteIn(cache, 'u1', undefined)).toBeUndefined();
+    const tooOld = base + 31 * 24 * 3600 * 1000;
+    expect(normalizeQuoteCache(cache, 5000, tooOld)).toEqual({});
+    expect(
+      normalizeQuoteCache(
+        { 'u1:1': { text: 'x', ts: base }, 'u1:2': { text: '', ts: base }, 'u1:3': { text: 'y', ts: base + 1 } },
+        1,
+        base + 500,
+      ),
+    ).toEqual({ 'u1:3': { text: 'y', ts: base + 1 } });
+  });
+
+  it('W7: quote cache backfills quotedText (replacing a partial fragment) from the referenced message', async () => {
+    writeFileSync(statePath(), paired({ quote_cache: {} }));
+    let polls = 0;
+    const first = inboundMessage({
+      message_id: 7001,
+      item_list: [{ type: 1, text_item: { text: '原问题内容' } }],
+    });
+    const reply = inboundMessage({
+      message_id: 7002,
+      item_list: [
+        {
+          type: 1,
+          text_item: { text: '继续追问' },
+          ref_msg: { svr_id: '7001', message_item: { text_item: { text: '原问' } } },
+        },
+      ],
+    });
+    const t = fakeTransport();
+    t.on((url) => {
+      if (url.includes('getupdates')) {
+        polls += 1;
+        return polls === 1
+          ? { ret: 0, get_updates_buf: 'buf-1', msgs: [first, reply] }
+          : { ret: 0, get_updates_buf: 'buf-1', msgs: [] };
+      }
+      return { ret: 0 };
+    });
+    const adapter = createWeixinChannelAdapter(ctxFor(statePath()), fastDeps(t));
+    const got: Array<Record<string, unknown>> = [];
+    await adapter.start(async (m) => {
+      got.push(m as unknown as Record<string, unknown>);
+    });
+    await flush();
+    await adapter.stop();
+    expect(got).toHaveLength(2);
+    const replyTo = got[1]?.replyTo as Record<string, unknown>;
+    expect(replyTo?.messageId).toBe('7001');
+    expect(replyTo?.quotedText).toBe('原问题内容');
+    const onDisk = JSON.parse(readFileSync(statePath(), 'utf8'));
+    expect(onDisk.quote_cache['user@im.wechat:7001']?.text).toBe('原问题内容');
   });
 });

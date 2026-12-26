@@ -27,7 +27,7 @@ import { randomUUID } from 'node:crypto';
 
 const POLICY_MODES = new Set(['open', 'allowlist', 'pair', 'disabled']);
 const POLICY_KEYS = ['dmMode', 'dmAllowlist', 'groupAllowlist', 'requireMention', 'respondToMentionAll'];
-const OPTION_KEYS = ['appId', 'policy', 'media'];
+const OPTION_KEYS = ['appId', 'policy', 'media', 'domain', 'handshakeTimeoutMs', 'allowedFileDirs'];
 const MEDIA_KEYS = ['maxInboundBytes', 'maxOutboundBytes', 'retentionDays'];
 // Only real user-authored text is forwarded. The SDK normalizes media/cards
 // into placeholder text (`![image](img_key)`, `[file]`, `[sticker]`, …);
@@ -108,8 +108,29 @@ export function parseOptions(raw) {
   ) {
     throw new Error('feishu-channel: options.media.retentionDays must be a non-negative number');
   }
+  if (opts.domain !== undefined && (typeof opts.domain !== 'string' || opts.domain.trim() === '')) {
+    throw new Error('feishu-channel: options.domain must be a non-empty string ("feishu" | "lark" | a custom base URL)');
+  }
+  if (
+    opts.handshakeTimeoutMs !== undefined &&
+    (typeof opts.handshakeTimeoutMs !== 'number' ||
+      !Number.isFinite(opts.handshakeTimeoutMs) ||
+      opts.handshakeTimeoutMs <= 0)
+  ) {
+    throw new Error('feishu-channel: options.handshakeTimeoutMs must be a positive number');
+  }
+  if (
+    opts.allowedFileDirs !== undefined &&
+    (!Array.isArray(opts.allowedFileDirs) ||
+      opts.allowedFileDirs.some((d) => typeof d !== 'string' || d.length === 0))
+  ) {
+    throw new Error('feishu-channel: options.allowedFileDirs must be an array of non-empty directory paths');
+  }
   return {
     appId: opts.appId,
+    ...(opts.domain !== undefined ? { domain: opts.domain.trim() } : {}),
+    ...(opts.handshakeTimeoutMs !== undefined ? { handshakeTimeoutMs: opts.handshakeTimeoutMs } : {}),
+    ...(opts.allowedFileDirs !== undefined ? { allowedFileDirs: opts.allowedFileDirs } : {}),
     policy: {
       // Group hygiene defaults: only respond in groups when @-mentioned.
       requireMention: true,
@@ -208,6 +229,21 @@ export function pruneInboundDir(dir, retentionDays, log = console) {
  * directory and map them to Host TriggerAttachmentRef shapes (metadata.attachments).
  * Failures are per-resource: one failed download never drops the text message.
  */
+/**
+ * Normalize an SDK error into a code-tagged Error (F11 classification):
+ * LarkChannelError carries a machine code (`rate_limited`, `permission_denied`,
+ * `ssrf_blocked`, `not_connected`, …) — keep it visible to callers/logs.
+ */
+export function classifyFeishuError(error) {
+  const code = typeof error?.code === 'string' && error.code ? error.code : undefined;
+  if (!code) return error instanceof Error ? error : new Error(String(error));
+  const message = error instanceof Error ? error.message : String(error);
+  const wrapped = new Error(`feishu-channel: send failed [${code}]: ${message}`);
+  wrapped.code = code;
+  wrapped.cause = error;
+  return wrapped;
+}
+
 /** Keep only well-formed resource descriptors (shared by mapping + download). */
 export function filterResources(resources) {
   if (!Array.isArray(resources)) return [];
@@ -408,6 +444,13 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
         transport: 'websocket',
         policy: options.policy,
         source: 'octopi-plugin:feishu',
+        ...(options.domain !== undefined ? { domain: options.domain } : {}),
+        ...(options.handshakeTimeoutMs !== undefined ? { handshakeTimeoutMs: options.handshakeTimeoutMs } : {}),
+        // 额外的本地文件目录闸（纵深防御；宿主发送前已做 checkOutboundFile 路径策略）。
+        // 不设置时 SDK 只用 POSIX 关键目录黑名单兜底。
+        ...(options.allowedFileDirs !== undefined
+          ? { outbound: { allowedFileDirs: options.allowedFileDirs } }
+          : {}),
       });
       channel = chan;
       if (inboundDir) {
@@ -508,7 +551,12 @@ export function createFeishuChannelAdapter(ctx, lark, deps = {}) {
       let replyOpts = reply.replyToId ? { replyTo: reply.replyToId } : undefined;
       let providerMessageId;
       const sendOne = async (input) => {
-        const sent = await channel.send(reply.conversationId, input, replyOpts);
+        let sent;
+        try {
+          sent = await channel.send(reply.conversationId, input, replyOpts);
+        } catch (error) {
+          throw classifyFeishuError(error);
+        }
         // replyTo anchors only the first outbound message of a multi-part reply.
         replyOpts = undefined;
         if (providerMessageId === undefined) {

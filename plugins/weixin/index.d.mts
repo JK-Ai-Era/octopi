@@ -9,6 +9,10 @@ export interface WeixinOptions {
   loginTimeoutMs?: number;
   /** Extra trusted host names (beyond *.weixin.qq.com) for baseurl/redirect. */
   allowHosts?: string[];
+  /** Upstream openclaw-weixin protocol version reported to the server (first three numbers matter; default "2.4.10"). Override when the server raises its floor. */
+  channelVersion?: string;
+  /** Optional route tag: sent as SKRouteTag and `_cradle_hostname=g<tag>` on API URLs. */
+  routeTag?: string;
   /** Inbound media download limits / retention (downloaded under `<stateDir>/inbound`). */
   media?: {
     /** Max size per inbound media file in bytes (default 20 MiB). */
@@ -82,8 +86,44 @@ export interface WeixinChannelAdapter {
   stop(): Promise<void>;
 }
 
-/** Encode "2.4.6" → 132102 (iLink client version encoding). */
+/** Encode "2.4.10" → 132106 (iLink client version encoding: 0x00MMNNPP decimal). */
 export function encodeClientVersion(version: string): number;
+
+/** Build the wire `base_info.channel_version` (`major.minor.patch` + ignored `/suffix`). */
+export function buildChannelVersion(version: string, suffix?: string): string;
+
+/** Normalize persisted inbound dedupe keys. */
+export function normalizeRecentInboundIds(raw: unknown, max?: number): string[];
+
+/** Record a delivered inbound key (mutates list; oldest evicted over cap). */
+export function rememberInboundIdIn(list: string[], key: string, max?: number): string[];
+
+/** Normalize persisted pending inbound journal entries (W6 crash recovery). */
+export function normalizeInboundJournal(raw: unknown): Array<{ jid: string; key: string; msg: Record<string, unknown> }>;
+
+/** Normalize persisted quote cache (drops corrupt/expired entries). */
+export function normalizeQuoteCache(
+  raw: unknown,
+  max?: number,
+  nowMs?: number,
+): Record<string, { text: string; ts: number }>;
+
+/** Remember an inbound message's text under its ids (W7 quote cache). */
+export function rememberQuoteIn(
+  cache: Record<string, { text: string; ts: number }>,
+  senderId: string,
+  messageIds: Array<string | number | undefined | null>,
+  text: string,
+  ts?: number,
+  max?: number,
+): Record<string, { text: string; ts: number }>;
+
+/** Look up quoted text by referenced message id (W7; sender-scoped). */
+export function lookupQuoteIn(
+  cache: Record<string, { text: string; ts: number }>,
+  senderId: string,
+  messageId: string | number | undefined | null,
+): string | undefined;
 
 /** Random X-WECHAT-UIN header value (per-POST freshness requirement). */
 export function makeWechatUin(): string;
@@ -93,9 +133,9 @@ export function isTrustedHost(urlString: string): boolean;
 
 /** Parse and validate `options` from one channels entry. Fails loud. */
 export function parseOptions(raw: unknown): Required<
-  Pick<WeixinOptions, 'statePath' | 'loginTimeoutMs' | 'allowHosts'>
+  Pick<WeixinOptions, 'statePath' | 'loginTimeoutMs' | 'allowHosts' | 'channelVersion'>
 > &
-  Pick<WeixinOptions, 'verifyCode'> & {
+  Pick<WeixinOptions, 'verifyCode' | 'routeTag'> & {
     media: Required<NonNullable<WeixinOptions['media']>>;
   };
 

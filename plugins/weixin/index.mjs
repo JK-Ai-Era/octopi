@@ -43,7 +43,16 @@ import {
 } from 'node:crypto';
 import { homedir } from 'node:os';
 
-const CHANNEL_VERSION = '2.4.6';
+/**
+ * Upstream openclaw-weixin protocol generation we mirror. The server reads the
+ * first three numbers of `base_info.channel_version` and the encoded
+ * `iLink-App-ClientVersion` header and compares them with its own floor/ceiling
+ * (below floor → unsupported; unparseable or above ceiling → 0.0.0). Follow the
+ * latest published upstream version; `options.channelVersion` overrides without
+ * a release when the server raises the floor.
+ */
+const ILINK_PROTOCOL_VERSION = '2.4.10';
+const CHANNEL_VERSION_SUFFIX = 'octopi';
 const BOT_AGENT = 'octopi-plugin-weixin/0.1.0';
 const LOGIN_HOST = 'https://ilinkai.weixin.qq.com';
 const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -55,6 +64,11 @@ const INBOUND_DEFAULT_RETENTION_DAYS = 7;
 const MAX_INBOUND_ATTACHMENTS = 10;
 /** Per-user context_token persistence cap (latest-token map, oldest evicted). */
 const MAX_CONTEXT_TOKENS = 200;
+/** Inbound dedupe memory (W6): keep the most recent delivered message keys. */
+const MAX_RECENT_INBOUND_IDS = 5000;
+/** Quote cache (W7): upstream defaults — 30 days / 10000 entries; we cap at 5000. */
+const MAX_QUOTE_CACHE = 5000;
+const QUOTE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const UPLOAD_MAX_ATTEMPTS = 3;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
@@ -90,12 +104,29 @@ function restrictSecretFile(filePath) {
   });
 }
 
-/** Encode "2.4.6" → 132102 (iLink client version encoding). */
+/** Encode "2.4.10" → 132106 (iLink client version encoding: 0x00MMNNPP decimal). */
 export function encodeClientVersion(version) {
-  const [major = 0, minor = 0, patch = 0] = version
-    .split('.')
-    .map((v) => Number.parseInt(v, 10) || 0);
+  const m = /^[vV]?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? '').trim());
+  const major = m ? Number.parseInt(m[1], 10) : 0;
+  const minor = m ? Number.parseInt(m[2], 10) : 0;
+  const patch = m ? Number.parseInt(m[3], 10) : 0;
   return ((major & 0xff) << 16) | ((minor & 0xff) << 8) | (patch & 0xff);
+}
+
+/**
+ * Build the wire `base_info.channel_version`. Upstream protocol: the value must
+ * start with the upstream openclaw-weixin `major.minor.patch`; anything after
+ * the third number is an ignored suffix — third-party hosts put their own
+ * version there (e.g. `2.4.10/octopi`).
+ */
+export function buildChannelVersion(version, suffix = CHANNEL_VERSION_SUFFIX) {
+  const m = /^[vV]?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? '').trim());
+  if (!m) {
+    throw new Error(
+      `weixin-channel: invalid protocol version "${String(version)}" (expected major.minor.patch, e.g. "${ILINK_PROTOCOL_VERSION}")`,
+    );
+  }
+  return `${m[1]}.${m[2]}.${m[3]}${suffix ? `/${suffix}` : ''}`;
 }
 
 /** Random X-WECHAT-UIN header value (per-POST freshness requirement). */
@@ -114,7 +145,7 @@ export function isTrustedHost(urlString) {
   return url.protocol === 'https:' && (url.hostname === 'weixin.qq.com' || url.hostname.endsWith('.weixin.qq.com'));
 }
 
-const OPTION_KEYS = ['statePath', 'verifyCode', 'loginTimeoutMs', 'allowHosts', 'media'];
+const OPTION_KEYS = ['statePath', 'verifyCode', 'loginTimeoutMs', 'allowHosts', 'media', 'channelVersion', 'routeTag'];
 const MEDIA_KEYS = ['maxInboundBytes', 'maxOutboundBytes', 'retentionDays'];
 
 /** Parse and validate `options` from one channels entry. Fails loud. */
@@ -139,6 +170,17 @@ export function parseOptions(raw, defaultStatePath = join(process.env.OCTOPI_HOM
     if (!Array.isArray(opts.allowHosts) || opts.allowHosts.some((h) => typeof h !== 'string' || h.length === 0)) {
       throw new Error('weixin-channel: options.allowHosts must be an array of non-empty host names');
     }
+  }
+  if (
+    opts.channelVersion !== undefined &&
+    (typeof opts.channelVersion !== 'string' || !/^[vV]?\d+\.\d+\.\d+/.test(opts.channelVersion.trim()))
+  ) {
+    throw new Error(
+      'weixin-channel: options.channelVersion must start with major.minor.patch (the upstream openclaw-weixin version, e.g. "2.4.10")',
+    );
+  }
+  if (opts.routeTag !== undefined && (typeof opts.routeTag !== 'string' || opts.routeTag.trim() === '')) {
+    throw new Error('weixin-channel: options.routeTag must be a non-empty string');
   }
   const mediaRaw = opts.media ?? {};
   if (typeof mediaRaw !== 'object' || Array.isArray(mediaRaw) || mediaRaw === null) {
@@ -177,6 +219,8 @@ export function parseOptions(raw, defaultStatePath = join(process.env.OCTOPI_HOM
     verifyCode: opts.verifyCode,
     loginTimeoutMs: opts.loginTimeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS,
     allowHosts: opts.allowHosts ?? [],
+    channelVersion: (opts.channelVersion ?? ILINK_PROTOCOL_VERSION).trim(),
+    routeTag: opts.routeTag?.trim(),
     media: {
       maxInboundBytes: mediaRaw.maxInboundBytes ?? INBOUND_DEFAULT_MAX_BYTES,
       maxOutboundBytes: mediaRaw.maxOutboundBytes ?? OUTBOUND_DEFAULT_MAX_BYTES,
@@ -271,6 +315,97 @@ export function rememberUserTokenIn(map, userId, token, updatedAt = Date.now(), 
     for (const k of keys.slice(0, keys.length - max)) delete map[k];
   }
   return map;
+}
+
+/** Normalize persisted inbound dedupe keys (dedupe, keep the newest `max`). */
+export function normalizeRecentInboundIds(raw, max = MAX_RECENT_INBOUND_IDS) {
+  if (!Array.isArray(raw)) return [];
+  // Keep the latest occurrence order (oldest → newest) so recency survives dedupe.
+  const order = new Map();
+  for (const value of raw) {
+    if (typeof value !== 'string' || value === '') continue;
+    order.delete(value);
+    order.set(value, true);
+  }
+  const out = [...order.keys()];
+  return out.length > max ? out.slice(-max) : out;
+}
+
+/** Record a delivered inbound key (mutates `list`; oldest evicted over cap). */
+export function rememberInboundIdIn(list, key, max = MAX_RECENT_INBOUND_IDS) {
+  if (typeof key !== 'string' || key === '') return list;
+  const idx = list.indexOf(key);
+  if (idx >= 0) list.splice(idx, 1);
+  list.push(key);
+  if (list.length > max) list.splice(0, list.length - max);
+  return list;
+}
+
+/** Normalize persisted pending inbound journal entries (W6 crash recovery). */
+export function normalizeInboundJournal(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (typeof entry.jid !== 'string' || entry.jid === '') continue;
+    if (typeof entry.key !== 'string' || entry.key === '') continue;
+    if (!entry.msg || typeof entry.msg !== 'object') continue;
+    out.push({ jid: entry.jid, key: entry.key, msg: entry.msg });
+  }
+  return out;
+}
+
+function quoteKey(senderId, messageId) {
+  return `${senderId}:${messageId}`;
+}
+
+/** Normalize persisted quote cache (drop corrupt/expired entries, keep the newest `max`). */
+export function normalizeQuoteCache(raw, max = MAX_QUOTE_CACHE, nowMs = Date.now()) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = [];
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof key !== 'string' || key === '' || !value || typeof value !== 'object') continue;
+    const text = typeof value.text === 'string' ? value.text : '';
+    const ts = typeof value.ts === 'number' && Number.isFinite(value.ts) ? value.ts : 0;
+    if (text === '' || ts <= 0) continue;
+    if (nowMs - ts > QUOTE_CACHE_TTL_MS) continue;
+    entries.push([key, { text, ts }]);
+  }
+  entries.sort((a, b) => a[1].ts - b[1].ts);
+  const out = {};
+  for (const [key, value] of entries.slice(-max)) out[key] = value;
+  return out;
+}
+
+/**
+ * Remember the text of an inbound message under one or more ids (W7 quote
+ * cache). Mutates `cache`; oldest entries evicted over cap.
+ */
+export function rememberQuoteIn(cache, senderId, messageIds, text, ts = Date.now(), max = MAX_QUOTE_CACHE) {
+  if (!cache || typeof senderId !== 'string' || senderId === '') return cache;
+  if (typeof text !== 'string' || text.trim() === '') return cache;
+  for (const id of messageIds) {
+    if (id === undefined || id === null || String(id).trim() === '') continue;
+    const key = quoteKey(senderId, String(id).trim());
+    delete cache[key];
+    cache[key] = { text, ts };
+  }
+  const keys = Object.keys(cache);
+  if (keys.length > max) {
+    keys.sort((a, b) => (cache[a]?.ts ?? 0) - (cache[b]?.ts ?? 0));
+    for (const k of keys.slice(0, keys.length - max)) delete cache[k];
+  }
+  return cache;
+}
+
+/** Look up quoted text by the referenced message id (W7; sender-scoped). */
+export function lookupQuoteIn(cache, senderId, messageId) {
+  if (!cache || typeof senderId !== 'string' || senderId === '') return undefined;
+  if (messageId === undefined || messageId === null || String(messageId).trim() === '') return undefined;
+  const entry = cache[quoteKey(senderId, String(messageId).trim())];
+  if (!entry || typeof entry.text !== 'string' || entry.text === '') return undefined;
+  if (Date.now() - (entry.ts ?? 0) > QUOTE_CACHE_TTL_MS) return undefined;
+  return entry.text;
 }
 
 /** Sanitize a display/stored filename (no path separators / control chars / dot prefixes). */
@@ -562,6 +697,8 @@ export function toChannelMessage(channelName, msg, contextTokens) {
  */
 export function createWeixinChannelAdapter(ctx, deps) {
   const options = parseOptions(ctx.options, deps?.defaultStatePath);
+  /** Wire value for `base_info.channel_version` (upstream version + ignore suffix). */
+  const wireChannelVersion = buildChannelVersion(options.channelVersion);
   // 多实例隔离：vault 里的 bot_token 按渠道实例分 key——共享 key 会让第二个
   // 微信 bot 配对时覆盖第一个的 token（同插件共享 secrets namespace）。
   const tokenSecretKey = `bot_token.${ctx.channelName}`;
@@ -597,6 +734,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
 
   let handler = null;
   let running = false;
+  let stopping = false;
   let pairingActive = false;
   let pollAbort = null;
   let pollLoopPromise = null;
@@ -605,7 +743,7 @@ export function createWeixinChannelAdapter(ctx, deps) {
   let lastPollError = null;
   /** Server-adaptive long-poll timeout hint (review #16). */
   let pollHintMs = undefined;
-  /** @type {{bot_token: string, baseurl: string, ilink_bot_id?: string, ilink_user_id?: string, get_updates_buf?: string, recent_conversations?: {conversationId: string, lastSeenMs: number}[], context_tokens?: Record<string, {token: string, updatedAt: number}>} | null} */
+  /** @type {{bot_token: string, baseurl: string, ilink_bot_id?: string, ilink_user_id?: string, get_updates_buf?: string, recent_conversations?: {conversationId: string, lastSeenMs: number}[], context_tokens?: Record<string, {token: string, updatedAt: number}>, inbound_journal?: {jid: string, key: string, msg: Record<string, unknown>}[], recent_inbound_ids?: string[], quote_cache?: Record<string, {text: string, ts: number}>} | null} */
   let session = null;
 
   // ── state persistence ──
@@ -682,6 +820,16 @@ export function createWeixinChannelAdapter(ctx, deps) {
             ? session?.context_tokens
             : {},
       ),
+      // W6/W7 本地状态：跨重启/重登保留（去重与已收文本缓存与账号安全无关）
+      inbound_journal: normalizeInboundJournal(
+        data.inbound_journal !== undefined ? data.inbound_journal : session?.inbound_journal,
+      ),
+      recent_inbound_ids: normalizeRecentInboundIds(
+        data.recent_inbound_ids !== undefined ? data.recent_inbound_ids : session?.recent_inbound_ids,
+      ),
+      quote_cache: normalizeQuoteCache(
+        data.quote_cache !== undefined ? data.quote_cache : session?.quote_cache,
+      ),
     };
     contextTokens.clear();
     await saveState();
@@ -725,7 +873,13 @@ export function createWeixinChannelAdapter(ctx, deps) {
     }
     return null;
   }
-  async function saveState() {
+  let saveChain = Promise.resolve();
+  /** Serialize state writes: each caller persists the latest session at its turn. */
+  function saveState() {
+    saveChain = saveChain.then(() => saveStateNow(), () => saveStateNow());
+    return saveChain;
+  }
+  async function saveStateNow() {
     if (!session) return;
     const { bot_token: token, ...runtime } = session;
     // Vault first: only after the vault has accepted the token may the file
@@ -741,11 +895,13 @@ export function createWeixinChannelAdapter(ctx, deps) {
     }
     const vaulted = Boolean(secrets) && persistedToken === token;
     mkdirSync(dirname(options.statePath), { recursive: true, mode: 0o700 });
-    writeFileSync(
-      options.statePath,
-      `${JSON.stringify(vaulted ? runtime : session, null, 2)}\n`,
-      { mode: 0o600 },
-    );
+    const payload = `${JSON.stringify(vaulted ? runtime : session, null, 2)}\n`;
+    // Atomic replace (W6): a crash mid-write must never leave a truncated
+    // cursor/journal — write the sibling temp file, tighten it, then rename.
+    const tmpPath = `${options.statePath}.${process.pid}.tmp`;
+    writeFileSync(tmpPath, payload, { mode: 0o600 });
+    restrictSecretFile(tmpPath);
+    renameSync(tmpPath, options.statePath);
     restrictSecretFile(options.statePath);
   }
 
@@ -754,7 +910,8 @@ export function createWeixinChannelAdapter(ctx, deps) {
     // GET uses only the two app headers (protocol §3); POST adds auth metadata.
     return {
       'iLink-App-Id': 'bot',
-      'iLink-App-ClientVersion': String(encodeClientVersion(CHANNEL_VERSION)),
+      'iLink-App-ClientVersion': String(encodeClientVersion(options.channelVersion)),
+      ...(options.routeTag ? { SKRouteTag: options.routeTag } : {}),
       ...(method === 'GET'
         ? {}
         : {
@@ -766,11 +923,13 @@ export function createWeixinChannelAdapter(ctx, deps) {
     };
   }
   function baseInfo() {
-    return { base_info: { channel_version: CHANNEL_VERSION, bot_agent: BOT_AGENT } };
+    return { base_info: { channel_version: wireChannelVersion, bot_agent: BOT_AGENT } };
   }
   /** Normalize a server-provided base URL and join a path (no `//path` drift). */
   function apiUrl(base, path) {
-    return new URL(path, `${String(base).replace(/\/+$/, '')}/`).toString();
+    const url = new URL(path, `${String(base).replace(/\/+$/, '')}/`);
+    if (options.routeTag) url.searchParams.set('_cradle_hostname', `g${options.routeTag}`);
+    return url.toString();
   }
   async function requestJson(method, url, body, { token, signal, timeoutMs = 15_000 } = {}) {
     // Every call gets a timeout; the external signal (shutdown) composes with it
@@ -791,6 +950,14 @@ export function createWeixinChannelAdapter(ctx, deps) {
   function businessError(url, data, ret, errcode) {
     const path = new URL(url).pathname;
     const tail = `ret=${ret ?? '?'} errcode=${errcode ?? '?'} errmsg="${String(data.errmsg ?? '').slice(0, 200)}"`;
+    if (/upgrade WeChat interface version|client version.*unsupported/i.test(String(data.errmsg ?? ''))) {
+      const err = new Error(
+        `weixin-channel: ${path} rejected client version ${wireChannelVersion} — the server raised its minimum. ` +
+          `Set options.channelVersion to a newer upstream openclaw-weixin version and restart (${tail})`,
+      );
+      err.code = 'CHANNEL_VERSION_UNSUPPORTED';
+      return err;
+    }
     if (ret === -2 || errcode === -2) {
       // sendmessage ret=-2: 24h window / send frequency / malformed item_list
       const err = new Error(
@@ -900,6 +1067,14 @@ export function createWeixinChannelAdapter(ctx, deps) {
           return 'paired';
         }
         default:
+          if (st.status === 'unsupported' || /upgrade WeChat interface version/i.test(String(st.errmsg ?? ''))) {
+            const err = new Error(
+              `weixin-channel: server rejected client version ${wireChannelVersion} — the server raised its minimum. ` +
+                'Set options.channelVersion to a newer upstream openclaw-weixin version and restart',
+            );
+            err.code = 'CHANNEL_VERSION_UNSUPPORTED';
+            throw err;
+          }
           throw new Error(`weixin-channel: unexpected qr status "${st.status}"`);
       }
       await sleep(1500);
@@ -1146,7 +1321,119 @@ export function createWeixinChannelAdapter(ctx, deps) {
       contextTokens.delete(contextTokens.keys().next().value);
     }
   }
+  // ── inbound journal + delivery (W6/W7) ──
+  let journalSeq = 0;
+  /** Serializes journal settlement so entries are delivered and settled in order. */
+  let journalChain = Promise.resolve();
+  function inboundKeyOf(msg) {
+    const id = msg?.message_id ?? msg?.client_id;
+    if (id === undefined || id === null || String(id).trim() === '') return null;
+    return `${String(msg?.from_user_id ?? '')}:${String(id).trim()}`;
+  }
+  function nextJournalEntry(msg) {
+    const key = inboundKeyOf(msg) ?? `anonymous:${now()}:${journalSeq}`;
+    return { jid: `${now().toString(36)}-${journalSeq++}`, key, msg };
+  }
+  /** Deliver one inbound message: mapping, quote-cache backfill, media download, handler. */
+  async function deliverInboundMessage(msg) {
+    if (!session) return;
+    if (stopping) {
+      const err = new Error('weixin-channel: channel stopped before delivery');
+      err.code = 'STOPPED';
+      throw err;
+    }
+    const mapped = toChannelMessage(ctx.channelName, msg, { set: (id, token) => rememberContextToken(id, token) });
+    if (!mapped) return;
+    // 每个用户最新 context_token（协议：按用户缓存并持久化；重启后主动发送也可用）
+    if (
+      typeof msg.context_token === 'string' &&
+      msg.context_token.length > 0 &&
+      typeof msg.from_user_id === 'string' &&
+      msg.from_user_id !== ''
+    ) {
+      rememberUserTokenIn((session.context_tokens ??= {}), msg.from_user_id, msg.context_token, now());
+    }
+    // 最近会话采集（端点 target 选择器数据源）：随 state save 落盘
+    rememberConversationIn((session.recent_conversations ??= []), mapped.conversationId, mapped.timestamp);
+    let deliverable = mapped;
+    // W7 quote cache: remember this message's text; backfill a quoted reply's
+    // missing (or partial-fragment) quotedText from the local cache.
+    const quoteCache = (session.quote_cache ??= {});
+    if (mapped.content !== '') {
+      rememberQuoteIn(quoteCache, mapped.senderId, [msg.message_id, msg.client_id, msg.svr_id], mapped.content, now());
+    }
+    const repliedId = mapped.replyTo?.messageId;
+    if (repliedId !== undefined) {
+      const cached = lookupQuoteIn(quoteCache, mapped.senderId, repliedId);
+      if (cached !== undefined) {
+        deliverable = {
+          ...deliverable,
+          replyTo: { ...(deliverable.replyTo ?? {}), messageId: repliedId, quotedText: cached },
+        };
+      }
+    }
+    const mediaItems = extractInboundMediaItems(msg);
+    if (mediaItems.length > 0) {
+      const attachments = await downloadInboundMedia(msg, mediaItems);
+      if (attachments.length === 0 && mapped.content === '') {
+        log.warn?.(`weixin-channel: skip media message ${mapped.id}: no attachment could be downloaded`);
+        return;
+      }
+      if (attachments.length > 0) {
+        deliverable = {
+          ...deliverable,
+          metadata: { ...(deliverable.metadata ?? {}), attachments },
+        };
+      }
+    }
+    await handler(deliverable);
+  }
+  /**
+   * Deliver one journal entry and settle it: mark the dedupe key, drop the
+   * entry, persist. Handler errors are logged and settled (a poison message
+   * must not replay forever); a process crash leaves the entry pending and the
+   * next start replays it — at-least-once instead of silent loss.
+   */
+  function enqueueJournalEntry(entry) {
+    journalChain = journalChain
+      .then(async () => {
+        let leavePending = false;
+        try {
+          const delivered = session?.recent_inbound_ids ?? [];
+          if (!delivered.includes(entry.key)) {
+            await deliverInboundMessage(entry.msg);
+            if (session) rememberInboundIdIn((session.recent_inbound_ids ??= []), entry.key);
+          }
+        } catch (error) {
+          if (error?.code === 'STOPPED') {
+            // Shutdown interrupted delivery: keep the journal entry for the
+            // next start instead of marking it delivered.
+            leavePending = true;
+            return;
+          }
+          log.error?.(
+            `weixin-channel: inbound ${entry.key} failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          if (session) rememberInboundIdIn((session.recent_inbound_ids ??= []), entry.key);
+        } finally {
+          if (!leavePending && session) {
+            session.inbound_journal = (session.inbound_journal ?? []).filter((e) => e.jid !== entry.jid);
+            try {
+              await saveState();
+            } catch (error) {
+              log.error?.(
+                `weixin-channel: state save failed after inbound ${entry.key}: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+          }
+        }
+      })
+      .catch(() => {
+        /* per-entry errors are already logged; the chain must keep moving */
+      });
+  }
   async function pollOnce(signal) {
+
     // Watchdog timeout adapts to the server hint (review #16); requestJson
     // composes it with the external (shutdown) signal.
     const pollTimeoutMs = Math.min(typeof pollHintMs === 'number' ? pollHintMs : 40_000, 90_000);
@@ -1163,53 +1450,30 @@ export function createWeixinChannelAdapter(ctx, deps) {
     }
     checkBusiness(apiUrl(session.baseurl, 'ilink/bot/getupdates'), data);
     const msgs = Array.isArray(data.msgs) ? data.msgs : [];
-    for (const msg of msgs) {
-      const mapped = toChannelMessage(ctx.channelName, msg, { set: (id, token) => rememberContextToken(id, token) });
-      if (!mapped) continue;
-      // 每个用户最新 context_token（协议：按用户缓存并持久化；重启后主动发送也可用）
-      if (
-        typeof msg.context_token === 'string' &&
-        msg.context_token.length > 0 &&
-        typeof msg.from_user_id === 'string' &&
-        msg.from_user_id !== ''
-      ) {
-        rememberUserTokenIn(session.context_tokens ??= {}, msg.from_user_id, msg.context_token, now());
-      }
-      // 最近会话采集（端点 target 选择器数据源）：随 cursor save 一起落盘
-      rememberConversationIn(session.recent_conversations ??= [], mapped.conversationId, mapped.timestamp);
-      const mediaItems = extractInboundMediaItems(msg);
-      // Dispatch detached (fire-and-forget), like the feishu/http adapters:
-      // a long agent run must not block receiving, and the cursor advances on
-      // acceptance (at-most-once on crash — documented trade-off, review #10).
-      void Promise.resolve()
-        .then(async () => {
-          let deliverable = mapped;
-          if (mediaItems.length > 0) {
-            const attachments = await downloadInboundMedia(msg, mediaItems);
-            if (attachments.length === 0 && mapped.content === '') {
-              log.warn?.(`weixin-channel: skip media message ${mapped.id}: no attachment could be downloaded`);
-              return;
-            }
-            if (attachments.length > 0) {
-              deliverable = { ...mapped, metadata: { ...(mapped.metadata ?? {}), attachments } };
-            }
-          }
-          await handler(deliverable);
-        })
-        .catch((error) => {
-          // Handler errors must never kill the poll loop.
-          log.error?.(`weixin-channel: inbound ${mapped.id} failed: ${error instanceof Error ? error.message : String(error)}`);
-        });
-    }
-    if (typeof data.get_updates_buf === 'string') {
-      session.get_updates_buf = data.get_updates_buf;
-      await saveState();
-    } else if (msgs.length > 0) {
+    const newCursor = typeof data.get_updates_buf === 'string' ? data.get_updates_buf : undefined;
+    if (newCursor === undefined && msgs.length > 0) {
       // The same "absent field" envelope class as the ret bug: without a new
       // cursor this batch would re-deliver forever (review #7). Fail loud and
       // let the backoff keep it from churning.
       throw new Error('weixin-channel: getupdates returned messages without a new cursor (get_updates_buf missing)');
     }
+    // W6: persist the new cursor AND the batch journal in one atomic state write
+    // before any delivery starts, so a crash never loses accepted messages.
+    const journal = (session.inbound_journal ??= []);
+    const recent = (session.recent_inbound_ids ??= []);
+    const pendingKeys = new Set(journal.map((e) => e.key));
+    const recentKeys = new Set(recent);
+    const fresh = [];
+    for (const msg of msgs) {
+      const entry = nextJournalEntry(msg);
+      if (pendingKeys.has(entry.key) || recentKeys.has(entry.key)) continue; // redelivery / dedupe
+      pendingKeys.add(entry.key);
+      fresh.push(entry);
+    }
+    if (newCursor !== undefined) session.get_updates_buf = newCursor;
+    if (fresh.length > 0) journal.push(...fresh);
+    if (newCursor !== undefined || fresh.length > 0) await saveState();
+    for (const entry of fresh) enqueueJournalEntry(entry);
     pollHintMs = typeof data.longpolling_timeout_ms === 'number' ? data.longpolling_timeout_ms : undefined;
     return;
   }
@@ -1366,8 +1630,14 @@ export function createWeixinChannelAdapter(ctx, deps) {
       }
       session = await loadState();
       pollAbort = new AbortController();
+      stopping = false;
       running = true;
       if (session) {
+        // W6: replay any journaled inbound messages from a previous process
+        // (crash between cursor acceptance and delivery) before polling resumes.
+        for (const entry of normalizeInboundJournal(session.inbound_journal)) {
+          enqueueJournalEntry(entry);
+        }
         // Already paired — connect and start polling immediately.
         try {
           await notifyConnection('notifystart', pollAbort.signal);
@@ -1488,10 +1758,20 @@ export function createWeixinChannelAdapter(ctx, deps) {
 
     async stop() {
       if (!running) return;
+      stopping = true;
       running = false;
       pollAbort?.abort();
       await this.pairingPromise?.catch(() => {});
       await pollLoopPromise?.catch(() => {});
+      // Give an in-flight journal delivery a bounded grace period; a pending
+      // entry stays in the journal and replays on the next start.
+      await Promise.race([
+        journalChain.catch(() => {}),
+        new Promise((resolve) => {
+          const timer = setTimeout(resolve, 5000);
+          timer.unref?.();
+        }),
+      ]);
       await notifyConnection('notifystop');
       handler = null;
     },

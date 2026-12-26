@@ -68,6 +68,21 @@
           }
         },
         "additionalProperties": false
+      },
+      "domain": {
+        "type": "string",
+        "minLength": 1,
+        "description": "飞书开放平台域名（\"feishu\" | \"lark\" 国际版 | 自定义 base URL）"
+      },
+      "handshakeTimeoutMs": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "WebSocket 握手超时（毫秒；不设由 SDK 不限时）"
+      },
+      "allowedFileDirs": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 },
+        "description": "额外本地文件目录白名单（SDK outbound.allowedFileDirs；纵深防御）"
       }
     },
     "required": ["appId"],

@@ -30,6 +30,17 @@
         "default": [],
         "description": "额外允许的服务端主机名（缺省仅 *.weixin.qq.com）"
       },
+      "channelVersion": {
+        "type": "string",
+        "pattern": "^[vV]?\\d+\\.\\d+\\.\\d+",
+        "default": "2.4.10",
+        "description": "上报给服务端的 openclaw-weixin 协议版本（前三段必须匹配上游版本，后缀忽略；服务端抬高下限时无需发版即可改此项）"
+      },
+      "routeTag": {
+        "type": "string",
+        "minLength": 1,
+        "description": "可选路由标签：发送 SKRouteTag 头并在 API URL 附加 _cradle_hostname=g<tag>"
+      },
       "media": {
         "type": "object",
         "description": "入站媒体下载限额与保留（下载到插件 stateDir/inbound）",

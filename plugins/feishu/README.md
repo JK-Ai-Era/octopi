@@ -67,6 +67,9 @@ folder into your plugin load path).
 | `options.media.maxInboundBytes` | number | Max size per inbound media file in bytes. Default `20971520` (20 MiB). Enforced after the SDK's `downloadResource` returns a Buffer (the SDK exposes no streaming hook). |
 | `options.media.maxOutboundBytes` | number | Max size per outbound attachment in bytes (adapter-side safety cap). Default `104857600` (100 MiB). |
 | `options.media.retentionDays` | number | Days to keep downloaded inbound media under `<stateDir>/inbound`. `0` = never prune. Default `7`. |
+| `options.domain` | string | Open-platform domain (`"feishu"`, `"lark"` for international, or a custom base URL). Default: SDK default (Feishu China). |
+| `options.handshakeTimeoutMs` | number | WebSocket handshake timeout in ms. Unset = SDK leaves the handshake unbounded. |
+| `options.allowedFileDirs` | string[] | Extra local-file directory allowlist forwarded to SDK `outbound.allowedFileDirs` (defense in depth on top of the Host's outbound path policy). Unset = SDK's POSIX critical-dir blocklist only. |
 
 **Security note.** A Feishu channel lets whoever can message the bot drive an
 agent with real tools. A self-built app is visible to its creator only by
@@ -121,6 +124,11 @@ REST port); a plugin-only `channels` setup has no listener to poll — keep a
   recent-conversations file.
 - The connection is established at gateway start and fails the start loudly
   when the handshake cannot complete (bad credentials show up here).
+- SDK errors keep their machine code: `classifyFeishuError` wraps a
+  `LarkChannelError` as `feishu-channel: send failed [rate_limited]: …` (codes:
+  `format_error` / `target_revoked` / `rate_limited` / `permission_denied` /
+  `upload_failed` / `ssrf_blocked` / `send_timeout` / `not_connected` /
+  `unknown`) with `error.code` preserved for callers and logs.
 
 ## Permissions checklist (typical personal assistant)
 

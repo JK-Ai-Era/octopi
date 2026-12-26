@@ -21,10 +21,19 @@ export interface FeishuMediaOptions {
 /** Keep only well-formed inbound resource descriptors. */
 export function filterResources(resources: unknown): Array<Record<string, unknown>>;
 
+/** Tag an SDK error with its machine code (LarkChannelError.code). */
+export function classifyFeishuError(error: unknown): Error & { code?: string };
+
 export interface FeishuOptions {
   appId: string;
   policy?: FeishuPolicyOptions;
   media?: FeishuMediaOptions;
+  /** Open-platform domain: "feishu" | "lark" (international) | custom base URL. */
+  domain?: string;
+  /** WebSocket handshake timeout in ms. */
+  handshakeTimeoutMs?: number;
+  /** Extra local file dir allowlist forwarded to SDK outbound.allowedFileDirs. */
+  allowedFileDirs?: string[];
 }
 
 export interface FeishuAdapterContext {
@@ -61,7 +70,7 @@ export function parseOptions(raw: unknown): {
   appId: string;
   policy: Required<Pick<FeishuPolicyOptions, 'requireMention' | 'respondToMentionAll'>> & FeishuPolicyOptions;
   media: Required<FeishuMediaOptions>;
-};
+} & Pick<FeishuOptions, 'domain' | 'handshakeTimeoutMs' | 'allowedFileDirs'>;
 
 /** Sanitize a display/stored filename (no path separators / control chars / dot prefixes). */
 export function safeFileName(name: unknown): string;

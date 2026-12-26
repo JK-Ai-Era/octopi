@@ -34,10 +34,12 @@ messages arrive over HTTP **long polling**.
 
 | Option | Meaning |
 |---|---|
-| `options.statePath` | Where `{baseurl, get_updates_buf, recent_conversations, context_tokens}` is persisted (chmod 600). Default `<api.stateDir>/weixin-clawbot-state.json` (P6-4). `bot_token` lives in the Host credentials vault via `api.secrets`; without vault injection (standalone use) the token stays inline in this file (legacy mode). |
+| `options.statePath` | Where `{baseurl, get_updates_buf, recent_conversations, context_tokens, inbound_journal, recent_inbound_ids, quote_cache}` is persisted (chmod 600, atomic tmp+rename). Default `<api.stateDir>/weixin-clawbot-state.json` (P6-4). `bot_token` lives in the Host credentials vault via `api.secrets`; without vault injection (standalone use) the token stays inline in this file (legacy mode). |
 | `options.verifyCode` | Numeric pairing code shown on the phone, when the flow asks for one. |
 | `options.loginTimeoutMs` | Pairing wait budget (default 5 minutes). |
 | `options.allowHosts` | Extra trusted host names beyond `*.weixin.qq.com` (server-provided `baseurl` / redirect hosts are validated). |
+| `options.channelVersion` | Upstream openclaw-weixin protocol version reported as `base_info.channel_version` (wire form `<major.minor.patch>/octopi`; the server only compares the first three numbers). Default `2.4.10` (latest published upstream). Set a newer value and restart when the server raises its floor — no plugin release needed. |
+| `options.routeTag` | Optional route tag: sent as the `SKRouteTag` header and as `_cradle_hostname=g<tag>` on every API URL. |
 | `options.media.maxInboundBytes` | Max size per inbound media file in bytes (default `20971520` = 20 MiB). Enforced via `Content-Length` pre-check + capped stream read (cancels once exceeded, never buffers the whole oversize body). |
 | `options.media.maxOutboundBytes` | Max size per outbound attachment in bytes (adapter-side safety cap; checked before any message is sent; default `104857600` = 100 MiB). |
 | `options.media.retentionDays` | Days to keep downloaded inbound media under `<stateDir>/inbound`; `0` = never prune (default `7`). |
@@ -107,13 +109,28 @@ so an unattended dead token degrades to idle instead of churning.
   a quote-reply carries `ref_msg` — the quoted message id (`svr_id`, falling
   back to `message_item.msg_id`) and quoted text. Both are exposed on the SPI
   as `replyTo { messageId, quotedText }`; uint64 ids are preserved verbatim
-  (`parseJsonPreservingIds`, float64 would corrupt them). `send()` returns the
-  provider `message_id` receipt so outbound messages can be re-anchored. The
-  `partial_text` quote fragment is not reconstructed (no id + no full text ⇒
-  no anchor, honestly).
+  (`parseJsonPreservingIds`, float64 would corrupt them). **Quote cache (W7)**:
+  inbound message text is remembered in `quote_cache` (sender-scoped, 30-day
+  TTL, capped at 5000 entries) so an id-only quote (or a `partial_text`
+  fragment) is backfilled with the full quoted text; without a cache hit the
+  fragment is never guessed into an anchor.
+- **Inbound journal + dedupe (W6)**: the new cursor and the batch journal are
+  persisted atomically in one state write before delivery starts; delivered
+  message keys (`recent_inbound_ids`, last 5000) suppress server redelivery.
+  A process crash leaves pending entries in `inbound_journal`, which are
+  replayed on the next start (at-least-once instead of silent loss). Handler
+  errors are logged and settled so a poison message cannot replay forever;
+  duplicates remain possible only for a crash between handler side effect and
+  settle.
 - The polling loop has a client watchdog (90 s) and exponential backoff on
   network errors; instant empty responses are rate-padded so a misbehaving
   server cannot busy-loop the process.
+- **Protocol version (W8)**: `base_info.channel_version` is
+  `<upstream>/octopi` (first three numbers = upstream openclaw-weixin version;
+  suffix ignored by the server) and `iLink-App-ClientVersion` encodes the same
+  upstream version — both come from one constant (`2.4.10`, latest published
+  upstream) or `options.channelVersion`. Server version rejection is surfaced
+  as `CHANNEL_VERSION_UNSUPPORTED` with an instruction to raise the option.
 
 ## Security
 
@@ -135,23 +152,24 @@ so an unattended dead token degrades to idle instead of churning.
 - **Voice media** is not downloaded: WeChat's speech-to-text transcript
   (`voice_item.text`) is forwarded as text; a voice message without a
   transcript has no text and is skipped. Outbound voice is not supported.
-- **Quote cache** (filled quoted text for id-only quotes) and **inbound
-  crash-recovery / dedupe** are not implemented yet — the cursor still advances
-  on acceptance (at-most-once on crash), and quoted text is present only when
-  the client includes it.
 - Group messaging is unverified against live traffic (the bot API has no group
   chat support; group messages are skipped).
 - The ~24 h connection lifetime of the pairing is not yet auto-renewed; when
   the token dies the channel **goes dormant** (state cleared) and the WebUI
   配对 (Pair) button is the single re-pairing entry — no unattended re-login churn.
-- `base_info.channel_version` is still pinned to `2.4.6`; verify against the
-  live backend before relying on higher protocol features.
+- The server's minimum/ceiling protocol version is not published; the default
+  `options.channelVersion` tracks the latest published upstream release. If the
+  server raises its floor, send failures/pairing report
+  `CHANNEL_VERSION_UNSUPPORTED` — bump the option (no release needed) after
+  checking the upstream `@tencent-weixin/openclaw-weixin` version.
 
 ## Protocol sources
 
 Contract derived from community documentation of the official iLink Bot API
 (`lmwacn/weixin-clawbot-api` DOCS) cross-checked against the official plugin's
-observed behavior (`@tencent-weixin/openclaw-weixin`). The protocol is
-Tencent's official Bot API surface but has no official public field-level docs
-— pin behavior with the tests in `tests/plugin-weixin-channel.test.ts` when
-upgrading.
+observed behavior and protocol reference
+(`Tencent/openclaw-weixin` `docs/protocol.md`, which documents the
+`channel_version` prefix/suffix rule and the generation alignment). The
+protocol is Tencent's official Bot API surface but has no official public
+field-level docs — pin behavior with the tests in
+`tests/plugin-weixin-channel.test.ts` when upgrading.

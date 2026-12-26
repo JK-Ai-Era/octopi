@@ -21,6 +21,7 @@ import type { AgentDefinition } from '@octopi-agent/engine/harness/shared/types/
 import type { ChannelMessage, ChannelReply } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
 import {
   attachmentSendInput,
+  classifyFeishuError,
   createFeishuChannelAdapter,
   parseOptions,
   toChannelMessage,
@@ -776,6 +777,38 @@ describe('feishu example plugin — media / management surface', () => {
     expect(convs.map((c) => c.conversationId)).toEqual(['oc_b', 'oc_a']);
     expect(existsSync(join(stateDir, 'feishu-recent.feishu.json'))).toBe(true);
     await adapter.stop();
+  });
+
+  it('F10/F11: domain/handshakeTimeoutMs/allowedFileDirs validate + forward to the SDK; SDK error code is preserved', async () => {
+    expect(() => parseOptions({ appId: 'cli_1', domain: ' ' })).toThrow(/domain/);
+    expect(() => parseOptions({ appId: 'cli_1', handshakeTimeoutMs: 0 })).toThrow(/handshakeTimeoutMs/);
+    expect(() => parseOptions({ appId: 'cli_1', allowedFileDirs: [''] })).toThrow(/allowedFileDirs/);
+    expect(parseOptions({ appId: 'cli_1' }).domain).toBeUndefined();
+    const { lark, calls } = fakeLark();
+    const adapter = createFeishuChannelAdapter(
+      {
+        ...ctx,
+        options: {
+          appId: 'cli_1',
+          domain: 'lark',
+          handshakeTimeoutMs: 5000,
+          allowedFileDirs: ['/tmp/attachments'],
+        },
+      },
+      lark,
+    );
+    await adapter.start(async () => {});
+    expect(calls.created[0]).toMatchObject({
+      domain: 'lark',
+      handshakeTimeoutMs: 5000,
+      outbound: { allowedFileDirs: ['/tmp/attachments'] },
+    });
+    await adapter.stop();
+    const tagged = classifyFeishuError(Object.assign(new Error('rate limited'), { code: 'rate_limited' }));
+    expect(tagged.message).toBe('feishu-channel: send failed [rate_limited]: rate limited');
+    expect(tagged.code).toBe('rate_limited');
+    const plain = new Error('plain');
+    expect(classifyFeishuError(plain)).toBe(plain);
   });
 });
 
