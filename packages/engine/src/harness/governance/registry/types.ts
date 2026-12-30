@@ -129,3 +129,54 @@ export interface TenantOfferingView {
   reasoning: boolean | null;
   enabled: boolean;
 }
+
+/** L3 权益主体（run 准入/权益展示的 subject；对齐 principal 语义） */
+export interface EntitlementSubject {
+  tenantId: TenantId;
+  /** 无账号主体（timer/agent/service run）= null：只判租户集，账号集收窄不适用 */
+  userId: UserId | null;
+}
+
+/**
+ * 租户集条目（E2，arch/enterprise-platform.md §2.1 `tenant_entitlements`）——
+ * 租户 admin 在平台可见目录内勾选，或平台 admin 指派（fork 2a 两级）。
+ * `quotaPolicyId` 为 E3 预留列（E2 不执法）。
+ */
+export interface TenantEntitlement {
+  tenantId: TenantId;
+  offeringId: ModelOfferingId;
+  enabled: boolean;
+  /** E3 配额策略引用（预留；E2 恒 null） */
+  quotaPolicyId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * 账号集覆盖条目（E2 `user_entitlements`）——逐级收窄，fail-closed：无行 = 继承
+ * 租户集；有行 enabled=false = 对该用户禁用该 offering（收窄）；enabled=true =
+ * 显式启用（写入时要求租户集已勾——账号集 ⊆ 租户集，越级写入即拒）。
+ */
+export interface UserEntitlement {
+  userId: UserId;
+  /** 从 user 记录派生（写入时不信调用方自报）；冗余供查询 */
+  tenantId: TenantId;
+  offeringId: ModelOfferingId;
+  enabled: boolean;
+  /** E3 配额策略覆盖（预留；E2 恒 null） */
+  quotaPolicyId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * 主体权益判定（E2，run 准入执法码映射源）：
+ * `resolved`→放行 / `not_entitled`→`model_not_entitled` /
+ * `disabled`→`offering_disabled` / `not_found`→`model_not_found` / `legacy`→放行。
+ */
+export type SubjectEntitlementVerdict =
+  | { status: 'resolved'; offering: ModelOffering }
+  | { status: 'not_entitled'; offering: ModelOffering; reason: 'tenant_set' | 'user_set' }
+  | { status: 'disabled'; offering: ModelOffering }
+  | { status: 'not_found' }
+  | { status: 'legacy' };

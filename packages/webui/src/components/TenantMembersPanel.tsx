@@ -5,7 +5,12 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { RegistryTenantDto, RegistryUserDto, RegistryUserRoleDto } from '@octopi-agent/gateway/web/sdk/client';
+import type {
+  RegistryTenantDto,
+  RegistryUserDto,
+  RegistryUserEntitlementsViewDto,
+  RegistryUserRoleDto,
+} from '@octopi-agent/gateway/web/sdk/client';
 import { useT } from '../i18n/react';
 import { errorMessage, isForbiddenError, makeRegistryClient } from './registry-admin';
 import { RegistryIdentityGate } from './RegistryIdentityGate';
@@ -49,6 +54,9 @@ function TenantMembersPanelBody(): JSX.Element {
   const [actionError, setActionError] = useState('');
   const [resetTarget, setResetTarget] = useState<RegistryUserDto | null>(null);
   const [resetPassword, setResetPassword] = useState('');
+  // per-user 权益收窄（E2：账号集 ⊆ 租户集，fail-closed）展开态
+  const [entTarget, setEntTarget] = useState<RegistryUserDto | null>(null);
+  const [entView, setEntView] = useState<RegistryUserEntitlementsViewDto | null>(null);
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true, error: '', forbidden: false }));
@@ -166,6 +174,84 @@ function TenantMembersPanelBody(): JSX.Element {
               >
                 {t('tenantMembers.remove')}
               </button>
+              <button
+                type="button"
+                className="btn-secondary small"
+                disabled={busy}
+                onClick={() => {
+                  if (entTarget?.userId === m.userId) {
+                    setEntTarget(null);
+                    setEntView(null);
+                  } else {
+                    setEntTarget(m);
+                    setEntView(null);
+                    void (async () => {
+                      try {
+                        setEntView(await client.registryListUserEntitlements(m.userId));
+                      } catch (err) {
+                        setActionError(
+                          isForbiddenError(err) ? t('tenantMembers.forbidden') : errorMessage(err),
+                        );
+                      }
+                    })();
+                  }
+                }}
+              >
+                {t('tenantMembers.entToggle')}
+              </button>
+              {entTarget?.userId === m.userId && (
+                <div style={{ width: '100%', display: 'grid', gap: 6 }}>
+                  {!entView && <div className="small muted">{t('tenantMembers.entLoading')}</div>}
+                  {entView &&
+                    entView.catalog.map((o) => {
+                      const userEnt = entView.entitlements.find(
+                        (e) => e.offeringId === o.offeringId,
+                      );
+                      const tenantOn = entView.tenantEntitlements.some(
+                        (e) => e.offeringId === o.offeringId && e.enabled,
+                      );
+                      const mode = !userEnt ? 'inherit' : userEnt.enabled ? 'allow' : 'deny';
+                      return (
+                        <div
+                          key={o.offeringId}
+                          style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}
+                        >
+                          <strong className="small">{o.displayName}</strong>
+                          {!tenantOn && (
+                            <span className="small muted">{t('tenantMembers.entTenantOff')}</span>
+                          )}
+                          <select
+                            aria-label={t('tenantMembers.entModeLabel', { name: o.displayName })}
+                            value={mode}
+                            disabled={busy}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              void run(async () => {
+                                if (next === 'inherit') {
+                                  await client.registryRevokeUserEntitlement(m.userId, o.offeringId);
+                                } else {
+                                  await client.registrySetUserEntitlement(m.userId, {
+                                    offeringId: o.offeringId,
+                                    enabled: next === 'allow',
+                                  });
+                                }
+                                // 收窄表独立于成员表：动作后单独刷新展开区
+                                setEntView(await client.registryListUserEntitlements(m.userId));
+                              });
+                            }}
+                          >
+                            <option value="inherit">{t('tenantMembers.entInherit')}</option>
+                            {/* fail-closed 可视：租户集未勾的 offering 不可显式启用（服务端同拒） */}
+                            <option value="allow" disabled={!tenantOn}>
+                              {t('tenantMembers.entAllow')}
+                            </option>
+                            <option value="deny">{t('tenantMembers.entDeny')}</option>
+                          </select>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
               {resetTarget?.userId === m.userId && (
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
                   <input

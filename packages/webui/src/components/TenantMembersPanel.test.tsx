@@ -247,3 +247,70 @@ describe('TenantMembersPanel — 错误态', () => {
     expect(screen.getByText(/registry_tenant_not_found/)).toBeTruthy();
   });
 });
+
+describe('TenantMembersPanel — E2 per-user 权益收窄（m4：删展开区/置灰即红）', () => {
+  const ENT_VIEW = {
+    entitlements: [],
+    tenantEntitlements: [
+      { tenantId: 't-1', offeringId: 'o-1', enabled: true, quotaPolicyId: null, createdAt: 1, updatedAt: 1 },
+    ],
+    catalog: [
+      { offeringId: 'o-1', displayName: 'GPT-Test', contextWindow: 200000, reasoning: null, enabled: true },
+      { offeringId: 'o-2', displayName: 'Other-M', contextWindow: null, reasoning: null, enabled: true },
+    ],
+  };
+
+  function entResponder(url: string, method: string): RouteResult {
+    if (url.includes('/registry/tenants/self')) {
+      return { ok: true, status: 200, body: { ok: true, data: SELF_OK } };
+    }
+    if (url.includes('/registry/me')) {
+      return {
+        ok: true,
+        status: 200,
+        body: { ok: true, data: SELF_OK.members[0] },
+      };
+    }
+    if (url.includes('/registry/entitlements/user/u-mem') && method === 'GET') {
+      return { ok: true, status: 200, body: { ok: true, data: ENT_VIEW } };
+    }
+    return { ok: true, status: 200, body: { ok: true, data: {} } };
+  }
+
+  it('展开「权益收窄」拉 per-user 读面并渲染目录行', async () => {
+    stubFetch(entResponder);
+    render(<TenantMembersPanel />);
+    await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
+    // 每个成员行都有「权益收窄」按钮；bob = members[1]
+    fireEvent.click(screen.getAllByText('权益收窄')[1]);
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.includes('/registry/entitlements/user/u-mem') && c.method === 'GET')).toBe(true);
+    });
+    await waitFor(() => expect(screen.getByText('GPT-Test')).toBeTruthy());
+  });
+
+  it('切「禁用」发 PUT body {offeringId, enabled:false}', async () => {
+    stubFetch(entResponder);
+    render(<TenantMembersPanel />);
+    await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
+    fireEvent.click(screen.getAllByText('权益收窄')[1]);
+    await waitFor(() => expect(screen.getByText('GPT-Test')).toBeTruthy());
+    const select = screen.getByLabelText('GPT-Test 权益模式');
+    fireEvent.change(select, { target: { value: 'deny' } });
+    await waitFor(() => {
+      const put = calls.find((c) => c.method === 'PUT' && c.url.includes('/registry/entitlements/user/u-mem'));
+      expect(put?.body).toEqual({ offeringId: 'o-1', enabled: false });
+    });
+  });
+
+  it('租户集未勾的 offering：allow 选项置灰（fail-closed 可视）', async () => {
+    stubFetch(entResponder);
+    render(<TenantMembersPanel />);
+    await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
+    fireEvent.click(screen.getAllByText('权益收窄')[1]);
+    await waitFor(() => expect(screen.getByText('Other-M')).toBeTruthy());
+    const select = screen.getByLabelText('Other-M 权益模式') as HTMLSelectElement;
+    const allowOption = Array.from(select.options).find((o) => o.value === 'allow');
+    expect(allowOption?.disabled).toBe(true);
+  });
+});

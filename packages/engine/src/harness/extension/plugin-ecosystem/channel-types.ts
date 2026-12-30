@@ -85,6 +85,11 @@ export interface ChannelMessage {
   id: string;
   channel: string;
   senderId: string;
+  /**
+   * 可信用户身份（E2 权益准入主体）：宿主入口从认证身份填充（WS/REST identity），
+   * **不是 senderId**（后者客户端可自报，评审 M2）。渠道适配器来源缺省 = 账号集盲区。
+   */
+  userId?: string;
   senderName?: string;
   content: string;
   conversationId: string;

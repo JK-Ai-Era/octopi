@@ -382,6 +382,8 @@ async function buildAgent(
     );
   }
 
+  // E2 run 准入不在此层：执法在 gateway 派发面（remoteExecute，registry/可信主体/
+  // agent 来源齐备处；评审 M1/M2/M3 修本）。库嵌入直调 agent.run 不执法（无 registry）。
   await wireAgentBuilder(builder, {
     model: provider,
     agentId: agentConfig.id,

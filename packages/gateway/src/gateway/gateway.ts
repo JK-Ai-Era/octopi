@@ -843,6 +843,8 @@ export class Gateway {
   }
   /** 租户与定义面（arch/multi-tenancy.md，Q12）：registry.db 进程内单例 */
   private registry?: import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService;
+  /** E2 run 准入执法 checker（registry 创建时构造；run-assembly 注入） */
+  private _runAdmission?: import('@octopi-agent/engine/harness/governance/registry/run-admission.js').RunAdmissionChecker;
   /** registry 托管 agent 运行时桥（T2）：家当物化 + 定义换装；宿主注入（daemon，start 前） */
   private registryAgentBridge?: {
     materialize(
@@ -1700,6 +1702,11 @@ export class Gateway {
         // daemon 注入 createModelRefResolver 共享工厂——raw 配置在 daemon 手里）；
         // 不经装配 = 不校验（登记边界，同 onboarding 播种面）。
       });
+      // E2 run 准入执法：checker 随 registry 构造（先于 assembly 懒建；toolPolicy 同构）
+      const { createRunAdmissionChecker } = await import(
+        '@octopi-agent/engine/harness/governance/registry/run-admission.js'
+      );
+      this._runAdmission = createRunAdmissionChecker(this.registry);
       console.log('[Gateway] RegistryService ready (registry.db)');
       // 渠道锚校验（评审 MIN-9）：拼错的 tenantId 不静默降级 DEFAULT——启动期点名
       for (const [label, anchor] of this.channelTenants) {
@@ -10171,6 +10178,19 @@ export class Gateway {
     req: import('@octopi-agent/engine/harness/activation/index.js').RunRequest,
     signal?: AbortSignal,
   ): AsyncIterable<AgentEvent> {
+    // E2 run 准入（arch/enterprise-platform.md §3 执法点 2；评审 M1 修本：执法在派发面
+    // ——registry/可信主体/agent 来源三者齐备处）。throw = run 不启动（执行腿不派发、
+    // 消息不落盘）；config agents 豁免（§9）；渠道账号集盲区见 run-admission.ts 边界。
+    this._runAdmission?.({
+      registryManaged: this.registry?.getAgent(req.agentId as import('@octopi-agent/engine/harness/governance/registry/types.js').AgentId) != null,
+      tenantId: req.tenantId ?? req.triggers.map((t) => t.tenantId).find((id) => typeof id === 'string' && id.length > 0),
+      userId: req.triggers.map((t) => t.userId).find((id) => typeof id === 'string' && id.length > 0) ?? null,
+      ref: this.registry && this.registry.getAgent(req.agentId as import('@octopi-agent/engine/harness/governance/registry/types.js').AgentId)
+        ? this.registry.resolvePrimaryModelRef(
+            this.registry.getAgent(req.agentId as import('@octopi-agent/engine/harness/governance/registry/types.js').AgentId)!.definition,
+          )
+        : null,
+    });
     // 本条 run 流身份：armed 捕获只吃这条流的事件（旧 run 迟到事件不误杀新 run 捕获）。
     const streamToken = Symbol(`run:${req.requestId}`);
     // 准入信号（MAJ-1）：本 run 的初始输入含待捕获的插话 trigger（inbox 重投/新 run

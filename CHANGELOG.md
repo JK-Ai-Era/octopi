@@ -6,6 +6,49 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.1 (2026-12-31)
+
+### feat(registry): enterprise resource governance E2 — entitlements + run admission
+
+- **Entitlements (L3, `tenant_entitlements` / `user_entitlements`)**: tenant set
+  (tenant admin picks within the platform-visible catalog, fork 2a) ⊇ account set
+  (per-user narrowing). Fail-closed convergence — account set cannot exceed tenant set
+  cannot exceed catalog: over-level writes rejected (`registry_invalid_entitlement`,
+  HTTP 400). Tenant uncheck/revoke cascades account-set reset in-transaction (re-checking
+  never silently revives stale allow rows). `removeUser` clears orphan rows.
+- **Run admission enforcement at the dispatch plane** (`gateway remoteExecute`): the
+  checker runs where registry + trusted principal + agent provenance are all available
+  (review M1/M2/M3 root fix — the earlier Agent.run-layer enforcement was removed as a
+  wrong-layer design: untrusted senderId principal, no agent provenance). Codes:
+  `model_not_found` / `offering_disabled` / `model_not_entitled`; error text is
+  tenant-safe (display name only, no providerRef/modelId supply coordinates — invariant 6
+  spirit). Host config agents exempt (§9: platform's own keys); registry-managed only.
+- **Trusted principal channel** (`Trigger.userId`, T4b tenantId propagation pattern):
+  filled from WS/REST authenticated identity — never `senderId` (client-supersonable,
+  review M2). `SessionData.ownerUserId` storage anchor added (fork 7). Channel scenarios
+  remain an account-set blind spot (channel session owner definition pending decision —
+  registered in arch/enterprise-platform.md §9).
+- **Scope**: primary model reference only (modelRefResolver single source); fallback
+  chains and message-level modelOverride are registered pre-E3 boundaries.
+- Management API `GET/PUT/DELETE /registry/entitlements/{tenant|user}/…` (two-level gate:
+  platform admin all, tenant admin own tenant; user-plane cross-tenant unified 404 — no
+  existence oracle; unsupported methods 405) + WebUI "Model entitlements" subpage
+  (`models.entitlements`) + per-user narrowing expander in the members panel
+  (inherit/allow/deny with fail-closed visuals). Tenant-facing catalog serialization
+  forced through `toTenantOfferingView` (route tests anchor the call).
+- Audit vocabulary 20 (+`entitlement_set`/`entitlement_removed`; targetTypes
+  `tenant_entitlement`/`user_entitlement`).
+- Independent review fixes (4 MAJOR / 9 MINOR / 3 NIT): dispatch-plane enforcement
+  (production path was fail-open behind a test seam), trusted principal instead of
+  senderId, config-agent exemption, cascade reset, orphan cleanup, routing 405/404/
+  GET-symmetry, assembly snapshot staleness (resolved by removal), de-identified error
+  text, gate-branch test anchors, audit-vocabulary JSDoc drift.
+- Tests: `tests/e2-entitlements.test.ts` (12) + route gate anchors (23 in
+  `gateway-registry-api`) + members-panel narrowing (3) + **tenancy-drill station 6**
+  (end-to-end dispatch: disabled-account run rejected `model_not_entitled` with no LLM
+  call; enabled account runs normally). Full suite 7938 green (9 skip), lint 0,
+  arch/check-sync green.
+
 ## v0.163.0 (2026-12-31)
 
 ### feat(registry): enterprise resource governance E1 — model catalog
@@ -34,7 +77,6 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 - Tests: `tests/e1-model-catalog.test.ts` (13 cases incl. shared-factory regressions) +
   route-level anchors in `tests/gateway-registry-api.test.ts` (403/201/409/400) +
   `ModelCatalogPanel.test.tsx` (4 cases, real-request assertions). Full suite green, lint 0.
-
 
 ## Index
 

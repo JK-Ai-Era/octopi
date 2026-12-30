@@ -137,8 +137,17 @@ class TestChannel implements ChannelAdapter {
   async stop(): Promise<void> {}
 }
 
-function msg(channel: string, senderId: string, content: string, id: string, conversationId = 'c1'): ChannelMessage {
-  return { id, channel, senderId, content, conversationId, timestamp: Date.now() };
+function msg(channel: string, senderId: string, content: string, id: string, conversationId = 'c1', userId?: string): ChannelMessage {
+  return {
+    id,
+    channel,
+    senderId,
+    // E2 准入主体（评审 M2）：测试充当宿主入口角色填可信身份（生产入口从认证身份填）
+    ...(userId === undefined ? {} : { userId }),
+    content,
+    conversationId,
+    timestamp: Date.now(),
+  };
 }
 
 // ── HTTP 闸面驱动（call 形态沿用 tests/tenancy-session-gate.test.ts） ──
@@ -501,6 +510,45 @@ describe('T5 双租户全流程演练（arch/multi-tenancy.md T5，站站相扣�
         input: 'go',
       }),
     ).rejects.toThrow(/cross-tenant/);
+  });
+
+  it('站6 E2 权益准入（评审 M1/M2/M4）：账号集禁用 → model_not_entitled 且无 LLM 调用；未禁用账号照常跑', async () => {
+    const registry = gateway.getRegistry()!;
+    // E1 共享工厂注入（daemon 同款）：派发面主 ref 解析走 resolveModelConfig 单源
+    const { createModelRefResolver } = await import('@octopi-agent/engine/config.js');
+    registry.attachModelRefResolver(createModelRefResolver(rawConfig));
+    // 目录 + 租户集（tA 勾选）
+    const offering = registry.createModelOffering({
+      displayName: 'Echo-M',
+      providerRef: 'mock',
+      modelId: 'm',
+    });
+    registry.setTenantEntitlement({
+      tenantId: tA,
+      offeringId: offering.offeringId,
+      enabled: true,
+      actorUserId: userAId,
+    });
+    // 账号集禁用 alice（判据：两账号不同集互不可用）
+    registry.setUserEntitlement({
+      userId: userAId,
+      offeringId: offering.offeringId,
+      enabled: false,
+      actorUserId: userAId,
+    });
+    // 同租户第二账号（未禁用）做正对照
+    const userA2 = await registry.createUserInTenant({ tenantId: tA, name: 'alice2' });
+
+    // 负例：userAId 触发 → 派发面拒（model_not_entitled），LLM 未跑（无回显 marker）
+    const before = chanA.sent.length;
+    await gateway.send(msg('chan-a', 'u1', 'hi', 'm6a', 'c6a', userAId));
+    const denied = chanA.sent.slice(before);
+    expect(denied.map((r) => r.content).join('\n')).toContain('model_not_entitled');
+    expect(denied.map((r) => r.content).join('\n')).not.toContain('AGENT_A_SYS');
+
+    // 正例：userA2（同租户、账号集未禁用）→ 照常跑（回显 marker）
+    await gateway.send(msg('chan-a', 'u1', 'hi', 'm6b', 'c6b', userA2.userId));
+    expect(chanA.sent[chanA.sent.length - 1].content).toBe('AGENT_A_SYS');
   });
 
   it('终站 隔离矩阵：agents/sessions/knowledge/audit 四面 A/B 互不可见', async () => {

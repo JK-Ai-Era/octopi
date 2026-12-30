@@ -26,6 +26,7 @@ import { IntegrationsWorkspace } from './IntegrationsWorkspace';
 import { TenantMembersPanel } from './TenantMembersPanel';
 import { RegistryAgentsPanel } from './RegistryAgentsPanel';
 import { ModelCatalogPanel } from './ModelCatalogPanel';
+import { EntitlementsPanel } from './EntitlementsPanel';
 import { ChannelBindingsPanel } from './ChannelBindingsPanel';
 import { RegistryMountsPanel } from './RegistryMountsPanel';
 import { SchemaSectionCard } from './SectionCards';
@@ -67,6 +68,7 @@ export const PANEL_IDS = [
   'tenantMembers',
   'registryAgents',
   'modelCatalog',
+  'entitlements',
   'channelBindings',
   'registryMounts',
 ] as const;
@@ -105,6 +107,7 @@ export const SUBGROUPS: readonly SettingsSubgroup[] = [
   // ── 组1 模型与推理 ──
   { id: 'models.providers', group: 'models', label: 'settingsFace.subProviders', desc: 'settingsFace.subProvidersDesc', icon: 'providers', items: [{ kind: 'panel', id: 'modelSettings' }] },
   { id: 'models.catalog', group: 'models', label: 'settingsFace.subModelCatalog', desc: 'settingsFace.subModelCatalogDesc', icon: 'providers', items: [{ kind: 'panel', id: 'modelCatalog' }] },
+  { id: 'models.entitlements', group: 'models', label: 'settingsFace.subModelEntitlements', desc: 'settingsFace.subModelEntitlementsDesc', icon: 'providers', items: [{ kind: 'panel', id: 'entitlements' }] },
   { id: 'models.call', group: 'models', label: 'settingsFace.subModelCall', desc: 'settingsFace.subModelCallDesc', icon: 'call', items: [{ kind: 'section', name: 'modelCall' }, { kind: 'section', name: 'defaults' }] },
   // ── 组2 Agents 与协作 ──
   { id: 'agents.agents', group: 'agents', label: 'settingsFace.subAgentsManage', desc: 'settingsFace.subAgentsManageDesc', icon: 'agents', items: [{ kind: 'panel', id: 'agentSettings' }] },
@@ -253,6 +256,7 @@ function renderPanel(id: SettingsPanelId, onNavigate: SettingsWorkspaceProps['on
     tenantMembers: () => <TenantMembersPanel />,
     registryAgents: () => <RegistryAgentsPanel />,
     modelCatalog: () => <ModelCatalogPanel />,
+    entitlements: () => <EntitlementsPanel />,
     channelBindings: () => <ChannelBindingsPanel />,
     registryMounts: () => <RegistryMountsPanel />,
   };

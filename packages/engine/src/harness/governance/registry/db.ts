@@ -147,6 +147,27 @@ export class RegistryDatabase {
         updated_at     INTEGER NOT NULL,
         UNIQUE (provider_ref, model_id)
       );
+
+      CREATE TABLE IF NOT EXISTS tenant_entitlements (
+        tenant_id       TEXT NOT NULL,
+        offering_id     TEXT NOT NULL,
+        enabled         INTEGER NOT NULL DEFAULT 1,
+        quota_policy_id TEXT,
+        created_at      INTEGER NOT NULL,
+        updated_at      INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, offering_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS user_entitlements (
+        user_id         TEXT NOT NULL,
+        tenant_id       TEXT NOT NULL,
+        offering_id     TEXT NOT NULL,
+        enabled         INTEGER NOT NULL DEFAULT 1,
+        quota_policy_id TEXT,
+        created_at      INTEGER NOT NULL,
+        updated_at      INTEGER NOT NULL,
+        PRIMARY KEY (user_id, offering_id)
+      );
     `);
     // mounts.agent_ref（T3b）：session 挂载的反物化锚（消费会话所属 agent）；
     // 存量库补列

@@ -287,6 +287,8 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
             id: `http-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             channel: 'http',
             senderId: body.senderId ?? 'cli',
+            // E2 准入主体缺省：本入口是 apiKey 宿主信任面（无用户级认证），无账号
+            // 主体（权益只判租户集）——senderId 自报不作身份（评审 M2）。
             senderName: body.senderName,
             content: body.content ?? body.message ?? '',
             conversationId: body.conversationId ?? 'default',
@@ -633,6 +635,8 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
         id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         channel: 'ws',
         senderId: msg.senderId ?? 'tui',
+        // E2 准入主体：认证身份（不取 senderId——客户端可自报，评审 M2）
+        userId: session.identity?.userId,
         content: msg.content ?? '',
         conversationId: msg.sessionId ?? 'default',
         timestamp: Date.now(),

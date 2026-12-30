@@ -4056,6 +4056,60 @@ export class OctopiClient {
     return res.data;
   }
 
+  /** 权益（E2）：租户集读面（权益面板；catalog 序列化走 toTenantOfferingView，不变量 6） */
+  async registryListTenantEntitlements(tenantId: string): Promise<RegistryEntitlementsViewDto> {
+    const res = await this.getJson<{ ok: boolean; data: RegistryEntitlementsViewDto }>(
+      `/registry/entitlements/tenant/${encodeURIComponent(tenantId)}`,
+    );
+    return res.data;
+  }
+
+  /** 租户集勾选（set=upsert；「租户集 ⊆ 目录」越级服务端拒 registry_invalid_entitlement） */
+  async registrySetTenantEntitlement(
+    tenantId: string,
+    payload: { offeringId: string; enabled: boolean },
+  ): Promise<RegistryTenantEntitlementDto> {
+    const res = await this.putJson<{ ok: boolean; data: RegistryTenantEntitlementDto }>(
+      `/registry/entitlements/tenant/${encodeURIComponent(tenantId)}`,
+      payload,
+    );
+    return res.data;
+  }
+
+  /** 租户集撤销（删行=取消勾选；审计账本留存） */
+  async registryRevokeTenantEntitlement(tenantId: string, offeringId: string): Promise<void> {
+    await this.deleteJson(
+      `/registry/entitlements/tenant/${encodeURIComponent(tenantId)}/${encodeURIComponent(offeringId)}`,
+    );
+  }
+
+  /** 成员面板 per-user 读面（账号集 + 租户集上限 + 目录视图） */
+  async registryListUserEntitlements(userId: string): Promise<RegistryUserEntitlementsViewDto> {
+    const res = await this.getJson<{ ok: boolean; data: RegistryUserEntitlementsViewDto }>(
+      `/registry/entitlements/user/${encodeURIComponent(userId)}`,
+    );
+    return res.data;
+  }
+
+  /** 账号集收窄（fail-closed：enabled=true 越租户集服务端拒） */
+  async registrySetUserEntitlement(
+    userId: string,
+    payload: { offeringId: string; enabled: boolean },
+  ): Promise<RegistryUserEntitlementDto> {
+    const res = await this.putJson<{ ok: boolean; data: RegistryUserEntitlementDto }>(
+      `/registry/entitlements/user/${encodeURIComponent(userId)}`,
+      payload,
+    );
+    return res.data;
+  }
+
+  /** 账号集覆盖撤销（回「继承租户集」态） */
+  async registryRevokeUserEntitlement(userId: string, offeringId: string): Promise<void> {
+    await this.deleteJson(
+      `/registry/entitlements/user/${encodeURIComponent(userId)}/${encodeURIComponent(offeringId)}`,
+    );
+  }
+
   /** 加人（租户 admin / 平台 admin） */
   async registryAddMember(payload: {
     name: string;
@@ -4265,6 +4319,49 @@ export interface RegistryOfferingDto {
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
+}
+
+/** 租户/用户可见 offering 视图（E2；不变量 6：无 providerRef/modelId——toTenantOfferingView） */
+export interface RegistryTenantOfferingViewDto {
+  offeringId: string;
+  displayName: string;
+  contextWindow: number | null;
+  reasoning: boolean | null;
+  enabled: boolean;
+}
+
+/** 租户集条目（E2 tenant_entitlements） */
+export interface RegistryTenantEntitlementDto {
+  tenantId: string;
+  offeringId: string;
+  enabled: boolean;
+  quotaPolicyId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 账号集覆盖条目（E2 user_entitlements；无行 = 继承租户集） */
+export interface RegistryUserEntitlementDto {
+  userId: string;
+  tenantId: string;
+  offeringId: string;
+  enabled: boolean;
+  quotaPolicyId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 权益面板读面（租户集 + 可勾选目录视图） */
+export interface RegistryEntitlementsViewDto {
+  entitlements: RegistryTenantEntitlementDto[];
+  catalog: RegistryTenantOfferingViewDto[];
+}
+
+/** 成员面板 per-user 读面（账号集 + 租户集上限 + 目录视图） */
+export interface RegistryUserEntitlementsViewDto {
+  entitlements: RegistryUserEntitlementDto[];
+  tenantEntitlements: RegistryTenantEntitlementDto[];
+  catalog: RegistryTenantOfferingViewDto[];
 }
 
 export interface RegistryTenantDto {

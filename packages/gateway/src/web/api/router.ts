@@ -15,6 +15,7 @@ import { makeDiagnosticId } from '@octopi-agent/engine/config-admin/error-copy.j
 import { listProviderAccessModes, listProviderPresets } from '@octopi-agent/engine/config-admin/model-presets.js';
 import { KNOWLEDGE_SOURCE_KINDS } from '@octopi-agent/engine/harness/knowledge/location.js';
 import type { AgentId, BindingId, ModelOfferingId, SessionPolicy, User, UserId } from '@octopi-agent/engine/harness/governance/registry/types.js';
+import { toTenantOfferingView } from '@octopi-agent/engine/harness/governance/registry/service.js';
 import { DEFAULT_TENANT_ID, PLATFORM_TENANT_ID } from '@octopi-agent/core/types.js';
 import { isKnowledgeLocationAllowed } from '@octopi-agent/engine/harness/knowledge/location.js';
 import { OnboardingService, OnboardingStepInvalidError } from './onboarding.js';
@@ -4131,6 +4132,134 @@ export class WebApiRouter {
       } catch (err) {
         return sendError(err);
       }
+    }
+
+    // ── 权益（E2，arch/enterprise-platform.md §6）：租户集 ⊇ 账号集 ──
+    // 闸（fork 2a 两级）：平台 admin 全量；租户 admin 管本租户集与本租户成员账号集。
+    // 响应的目录视图一律 toTenantOfferingView（不变量 6：租户面无 providerRef/modelId）。
+    const entitlementsManageable = (targetTenantId: string): boolean =>
+      user.isPlatformAdmin || (user.role === 'admin' && user.tenantId === targetTenantId);
+
+    if (relativePath.startsWith('/registry/entitlements/tenant/')) {
+      const rest = relativePath.slice('/registry/entitlements/tenant/'.length);
+      const [tenantId, offeringId] = rest.split('/');
+      if (!tenantId) {
+        return this.json(res, 400, { ok: false, error: 'registry_invalid: tenantId required' });
+      }
+      if (!entitlementsManageable(tenantId)) {
+        return this.json(res, 403, {
+          ok: false,
+          error: 'registry_forbidden: platform or tenant admins manage entitlements',
+        });
+      }
+      if (method === 'GET') {
+        // n3：租户存在性校验（与 PUT/DELETE 的 hasTenant 拒对称）
+        if (!registry.getTenant(tenantId as Parameters<typeof registry.getTenant>[0])) {
+          return this.json(res, 404, {
+            ok: false,
+            error: `registry_tenant_not_found: ${tenantId}`,
+          });
+        }
+        return this.json(res, 200, {
+          ok: true,
+          data: {
+            entitlements: registry.listTenantEntitlements(tenantId),
+            catalog: registry.listModelOfferings().map((o) => toTenantOfferingView(o)),
+          },
+        });
+      }
+      if (method === 'PUT') {
+        const body = await this.readBody(req);
+        if (typeof body?.offeringId !== 'string' || typeof body?.enabled !== 'boolean') {
+          return this.json(res, 400, {
+            ok: false,
+            error: 'registry_invalid: offeringId (string) and enabled (boolean) are required',
+          });
+        }
+        try {
+          const entitlement = registry.setTenantEntitlement({
+            tenantId,
+            offeringId: body.offeringId,
+            enabled: body.enabled,
+            actorUserId: user.userId,
+          });
+          return this.json(res, 200, { ok: true, data: entitlement });
+        } catch (err) {
+          return sendError(err);
+        }
+      }
+      if (method === 'DELETE') {
+        if (!offeringId) {
+          return this.json(res, 400, { ok: false, error: 'registry_invalid: offeringId required' });
+        }
+        try {
+          registry.revokeTenantEntitlement({ tenantId, offeringId, actorUserId: user.userId });
+          return this.json(res, 200, { ok: true, data: { revoked: true } });
+        } catch (err) {
+          return sendError(err);
+        }
+      }
+      // n1：不支持的方法显式 405（对齐成员/agent 路由先例，不静默 fall-through 到 404）
+      return this.json(res, 405, { ok: false, error: `method ${method} not allowed` });
+    }
+
+    if (relativePath.startsWith('/registry/entitlements/user/')) {
+      const rest = relativePath.slice('/registry/entitlements/user/'.length);
+      const [targetUserId, offeringId] = rest.split('/');
+      if (!targetUserId) {
+        return this.json(res, 400, { ok: false, error: 'registry_invalid: userId required' });
+      }
+      const targetUser = registry.getUser(targetUserId as UserId);
+      // n2：用户存在性不作 oracle——不存在与非管辖统一 404（binding 路由先例）
+      if (!targetUser || !entitlementsManageable(targetUser.tenantId)) {
+        return this.json(res, 404, {
+          ok: false,
+          error: `registry_user_not_found: ${targetUserId}`,
+        });
+      }
+      if (method === 'GET') {
+        return this.json(res, 200, {
+          ok: true,
+          data: {
+            entitlements: registry.listUserEntitlements(targetUserId),
+            tenantEntitlements: registry.listTenantEntitlements(targetUser.tenantId),
+            catalog: registry.listModelOfferings().map((o) => toTenantOfferingView(o)),
+          },
+        });
+      }
+      if (method === 'PUT') {
+        const body = await this.readBody(req);
+        if (typeof body?.offeringId !== 'string' || typeof body?.enabled !== 'boolean') {
+          return this.json(res, 400, {
+            ok: false,
+            error: 'registry_invalid: offeringId (string) and enabled (boolean) are required',
+          });
+        }
+        try {
+          const entitlement = registry.setUserEntitlement({
+            userId: targetUserId,
+            offeringId: body.offeringId,
+            enabled: body.enabled,
+            actorUserId: user.userId,
+          });
+          return this.json(res, 200, { ok: true, data: entitlement });
+        } catch (err) {
+          return sendError(err);
+        }
+      }
+      if (method === 'DELETE') {
+        if (!offeringId) {
+          return this.json(res, 400, { ok: false, error: 'registry_invalid: offeringId required' });
+        }
+        try {
+          registry.revokeUserEntitlement({ userId: targetUserId, offeringId, actorUserId: user.userId });
+          return this.json(res, 200, { ok: true, data: { revoked: true } });
+        } catch (err) {
+          return sendError(err);
+        }
+      }
+      // n1：不支持的方法显式 405（对齐成员/agent 路由先例）
+      return this.json(res, 405, { ok: false, error: `method ${method} not allowed` });
     }
 
     // ── 租户成员面（M1 管理面，fork 1b 轻量两级角色）：成员列表/加人/角色/移除/重置密码 ──

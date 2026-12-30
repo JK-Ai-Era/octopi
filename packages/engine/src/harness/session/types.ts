@@ -72,6 +72,12 @@ export interface SessionData {
    */
   tenantId?: TenantId;
   /**
+   * 归属用户（E2 权益主体 / fork 7「配额归 session owner」的存储锚）；创建时写入。
+   * 缺省 undefined = 无账号主体（渠道会话的 owner 定义待拍板，权益只判租户集）。
+   * 当前无「用户换租户」操作；如未来支持，须同步迁移本列与 user_entitlements。
+   */
+  ownerUserId?: string;
+  /**
    * 主责 Agent（模型 2 · Accountability）。
    *
    * create 时写入创建方 agentId；历史数据缺省时 Runner 会回填为 `agentId`。

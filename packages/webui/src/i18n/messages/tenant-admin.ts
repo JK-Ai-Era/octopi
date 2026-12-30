@@ -36,9 +36,28 @@ export const zh = {
   'tenantMembers.loadFailed': '加载成员失败：{error}',
   'tenantMembers.empty': '暂无成员',
 
+  // ── per-user 权益收窄（TenantMembersPanel 展开区，E2）──
+  'tenantMembers.entToggle': '权益收窄',
+  'tenantMembers.entLoading': '加载权益…',
+  'tenantMembers.entTenantOff': '租户集未勾（fail-closed 不可启用）',
+  'tenantMembers.entModeLabel': '{name} 权益模式',
+  'tenantMembers.entInherit': '继承租户集',
+  'tenantMembers.entAllow': '允许',
+  'tenantMembers.entDeny': '禁用',
+  // ── 权益（EntitlementsPanel，E2 租户集勾选）──
+  'entitlements.title': '模型权益',
+  'entitlements.titleDesc': '在平台可见目录内勾选本租户可用的模型（租户集）；账号集可在成员面板逐人收窄。',
+  'entitlements.loading': '加载中…',
+  'entitlements.loadFailed': '加载权益失败：{error}',
+  'entitlements.actionFailed': '操作失败：{error}',
+  'entitlements.forbidden': '需要租户 admin 权限才能管理权益。',
+  'entitlements.emptyCatalog': '平台目录未配置——未配置时 model 引用按现状直通（fork 5a）；配置后此处可勾选。',
+  'entitlements.catalogEnabled': '目录可用',
+  'entitlements.catalogDisabled': '目录已停用',
+  'entitlements.contextWindow': '上下文 {n}',
   // ── 模型目录（ModelCatalogPanel，E1 平台治理面）──
   'modelCatalog.title': '模型目录',
-  'modelCatalog.titleDesc': '平台供给清单：模型条目增改停（停用后 agent 引用写入即拒；租户权益勾选随 E2）。仅平台 admin 可管理。',
+  'modelCatalog.titleDesc': '平台供给清单：模型条目增改停（停用后 agent 引用写入即拒）。仅平台 admin 可管理。',
   'modelCatalog.newTitle': '新建目录条目',
   'modelCatalog.newName': '展示名',
   'modelCatalog.newProviderRef': 'provider（models.providers 键）',
@@ -172,10 +191,31 @@ export const en: Record<keyof typeof zh, string> = {
   'tenantMembers.loadFailed': 'Failed to load members: {error}',
   'tenantMembers.empty': 'No members yet',
 
+  // ── Per-user entitlement narrowing (TenantMembersPanel expander, E2) ──
+  'tenantMembers.entToggle': 'Entitlements',
+  'tenantMembers.entLoading': 'Loading entitlements…',
+  'tenantMembers.entTenantOff': 'Not in tenant set (fail-closed, cannot enable)',
+  'tenantMembers.entModeLabel': 'Entitlement mode for {name}',
+  'tenantMembers.entInherit': 'Inherit tenant set',
+  'tenantMembers.entAllow': 'Allow',
+  'tenantMembers.entDeny': 'Deny',
+  // ── Entitlements (EntitlementsPanel, E2 tenant set) ──
+  'entitlements.title': 'Model entitlements',
+  'entitlements.titleDesc':
+    'Pick the models this tenant may use from the platform-visible catalog (tenant set); narrow per member in the members panel.',
+  'entitlements.loading': 'Loading…',
+  'entitlements.loadFailed': 'Failed to load entitlements: {error}',
+  'entitlements.actionFailed': 'Action failed: {error}',
+  'entitlements.forbidden': 'Tenant admin permission is required to manage entitlements.',
+  'entitlements.emptyCatalog':
+    'Platform catalog is unconfigured — model references pass through as legacy (fork 5a); configure it to enable selection.',
+  'entitlements.catalogEnabled': 'Available',
+  'entitlements.catalogDisabled': 'Disabled in catalog',
+  'entitlements.contextWindow': 'context {n}',
   // ── Model catalog (ModelCatalogPanel, E1 platform plane) ──
   'modelCatalog.title': 'Model catalog',
   'modelCatalog.titleDesc':
-    'Platform supply catalog: create/rename/disable offerings (writing an agent ref to a disabled offering is rejected; tenant entitlements in E2). Platform admins only.',
+    'Platform supply catalog: create/rename/disable offerings (writing an agent ref to a disabled offering is rejected). Platform admins only.',
   'modelCatalog.newTitle': 'New offering',
   'modelCatalog.newName': 'Display name',
   'modelCatalog.newProviderRef': 'provider (models.providers key)',

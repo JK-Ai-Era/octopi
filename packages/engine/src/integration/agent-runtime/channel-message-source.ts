@@ -48,6 +48,8 @@ export function channelMessageToTrigger(
     agentId,
     sessionId,
     ...(tenantId === undefined ? {} : { tenantId }),
+    // E2 准入主体（T4b tenantId 同构传播）：可信身份（宿主入口填充），缺省不设
+    ...(msg.userId === undefined ? {} : { userId: msg.userId }),
     timestamp: msg.timestamp,
     payload: {
       kind: 'user_message',

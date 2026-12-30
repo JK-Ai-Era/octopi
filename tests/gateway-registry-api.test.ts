@@ -473,3 +473,269 @@ describe('WebApiRouter /registry/offerings — E1 模型目录（平台 admin �
     expect(JSON.stringify(bad.body)).toContain('registry_invalid_model_ref');
   });
 });
+
+describe('WebApiRouter /registry/entitlements — E2 权益（两级闸 + fail-closed 映射 + 不变量 6）', () => {
+  let registry: RegistryService;
+  let router: WebApiRouter;
+  beforeEach(async () => {
+    registry = await RegistryService.create({ dbPath: ':memory:' });
+    router = routerWith(registry);
+  });
+  afterEach(() => registry.close());
+
+  async function registerUser(name: string): Promise<string> {
+    const r = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/register',
+      body: { name },
+    });
+    return (r.body?.data as { token: string }).token;
+  }
+
+  async function me(token: string): Promise<{ userId: string; tenantId: string }> {
+    const r = await call(router, { method: 'GET', url: '/api/v1/registry/me', token });
+    return (r.body?.data as { user: { userId: string; tenantId: string } }).user;
+  }
+
+  async function createOffering(token: string, modelId = 'm1'): Promise<string> {
+    const r = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token,
+      body: { displayName: `M-${modelId}`, providerRef: 'p1', modelId },
+    });
+    return (r.body?.data as { offeringId: string }).offeringId;
+  }
+
+  it('两级闸：平台/本租户 admin 可管；跨租户 admin 403', async () => {
+    const rootToken = await registerUser('root');
+    const bobToken = await registerUser('bob');
+    const root = await me(rootToken);
+    const offeringId = await createOffering(rootToken);
+
+    const set1 = await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}`,
+      token: rootToken,
+      body: { offeringId, enabled: true },
+    });
+    expect(set1.status).toBe(200);
+
+    // bob 是自己租户的 admin，但对 root 租户越权（fork 2a 两级闸）
+    const cross = await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}`,
+      token: bobToken,
+      body: { offeringId, enabled: true },
+    });
+    expect(cross.status).toBe(403);
+    expect(JSON.stringify(cross.body)).toContain('registry_forbidden');
+  });
+
+  it('fail-closed 映射：账号集越级启用 → 400 registry_invalid_entitlement', async () => {
+    const rootToken = await registerUser('root');
+    const root = await me(rootToken);
+    const offeringId = await createOffering(rootToken);
+
+    // 租户集未勾时账号集显式启用越级 → 400（映射锚：registry_invalid* → 400，不是 500）
+    const leap = await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/user/${root.userId}`,
+      token: rootToken,
+      body: { offeringId, enabled: true },
+    });
+    expect(leap.status).toBe(400);
+    expect(JSON.stringify(leap.body)).toContain('registry_invalid_entitlement');
+
+    // 勾租户集后可收窄禁用（收窄方向不受限）
+    await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}`,
+      token: rootToken,
+      body: { offeringId, enabled: true },
+    });
+    const narrow = await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/user/${root.userId}`,
+      token: rootToken,
+      body: { offeringId, enabled: false },
+    });
+    expect(narrow.status).toBe(200);
+  });
+
+  it('GET 响应 catalog 走 toTenantOfferingView（不变量 6 锚：无 providerRef/modelId）', async () => {
+    const rootToken = await registerUser('root');
+    const root = await me(rootToken);
+    const offeringId = await createOffering(rootToken);
+    await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}`,
+      token: rootToken,
+      body: { offeringId, enabled: true },
+    });
+
+    const view = await call(router, {
+      method: 'GET',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}`,
+      token: rootToken,
+    });
+    expect(view.status).toBe(200);
+    const data = view.body?.data as {
+      entitlements: Array<{ offeringId: string; enabled: boolean }>;
+      catalog: Array<Record<string, unknown>>;
+    };
+    expect(data.entitlements).toHaveLength(1);
+    expect(data.catalog).toHaveLength(1);
+    // toTenantOfferingView 生产调用锚（E1 JSDoc 注明 E2 路由测试锚定）：租户面序列化剥除供给接线
+    expect(data.catalog[0]).not.toHaveProperty('providerRef');
+    expect(data.catalog[0]).not.toHaveProperty('modelId');
+    expect(JSON.stringify(view.body)).not.toContain('providerRef');
+
+    // user 面同样剥除（账号集收窄面板）
+    const userView = await call(router, {
+      method: 'GET',
+      url: `/api/v1/registry/entitlements/user/${root.userId}`,
+      token: rootToken,
+    });
+    expect(userView.status).toBe(200);
+    const udata = userView.body?.data as {
+      entitlements: unknown[];
+      tenantEntitlements: unknown[];
+      catalog: Array<Record<string, unknown>>;
+    };
+    expect(udata.tenantEntitlements).toHaveLength(1);
+    expect(udata.catalog[0]).not.toHaveProperty('providerRef');
+  });
+
+  it('DELETE 撤销 200；二次撤销 400 registry_invalid_entitlement（fail-loud）', async () => {
+    const rootToken = await registerUser('root');
+    const root = await me(rootToken);
+    const offeringId = await createOffering(rootToken);
+    await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}`,
+      token: rootToken,
+      body: { offeringId, enabled: true },
+    });
+    const del = await call(router, {
+      method: 'DELETE',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}/${offeringId}`,
+      token: rootToken,
+    });
+    expect(del.status).toBe(200);
+    const again = await call(router, {
+      method: 'DELETE',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}/${offeringId}`,
+      token: rootToken,
+    });
+    expect(again.status).toBe(400);
+  });
+
+  it('目录外 offering 引用：PUT 400（租户 admin 不能越平台目录）', async () => {
+    const rootToken = await registerUser('root');
+    const root = await me(rootToken);
+    const leap = await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}`,
+      token: rootToken,
+      body: { offeringId: 'not-in-catalog', enabled: true },
+    });
+    expect(leap.status).toBe(400);
+    expect(JSON.stringify(leap.body)).toContain('registry_invalid_entitlement');
+  });
+});
+
+describe('WebApiRouter /registry/entitlements — E2 闸分支锚（m3：删分支即红）', () => {
+  let registry: RegistryService;
+  let router: WebApiRouter;
+  beforeEach(async () => {
+    registry = await RegistryService.create({ dbPath: ':memory:' });
+    router = routerWith(registry);
+  });
+  afterEach(() => registry.close());
+
+  async function registerUser(name: string): Promise<string> {
+    const r = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/register',
+      body: { name },
+    });
+    return (r.body?.data as { token: string }).token;
+  }
+
+  async function me(token: string): Promise<{ userId: string; tenantId: string }> {
+    const r = await call(router, { method: 'GET', url: '/api/v1/registry/me', token });
+    return (r.body?.data as { user: { userId: string; tenantId: string } }).user;
+  }
+
+  async function createOffering(token: string): Promise<string> {
+    const r = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token,
+      body: { displayName: 'M', providerRef: 'p1', modelId: 'm1' },
+    });
+    return (r.body?.data as { offeringId: string }).offeringId;
+  }
+
+  it('闸分支正向锚：平台 admin 管他租户 200；租户 admin 管本租户 200', async () => {
+    const rootToken = await registerUser('root');
+    const bobToken = await registerUser('bob');
+    const bob = await me(bobToken);
+    const offeringId = await createOffering(rootToken);
+
+    // 平台 admin 分支：root 管 bob 租户（删 isPlatformAdmin 分支 → 红）
+    const byPlatformAdmin = await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/tenant/${bob.tenantId}`,
+      token: rootToken,
+      body: { offeringId, enabled: true },
+    });
+    expect(byPlatformAdmin.status).toBe(200);
+
+    // 租户 admin 分支：bob 管自己租户（删 role/tenantId 分支 → 红）
+    const byTenantAdmin = await call(router, {
+      method: 'PUT',
+      url: `/api/v1/registry/entitlements/tenant/${bob.tenantId}`,
+      token: bobToken,
+      body: { offeringId, enabled: true },
+    });
+    expect(byTenantAdmin.status).toBe(200);
+  });
+
+  it('user 面跨租户闸（m3/n2）：别租户 admin 统一 404（存在性不作 oracle）', async () => {
+    const rootToken = await registerUser('root');
+    const bobToken = await registerUser('bob');
+    const root = await me(rootToken);
+
+    for (const method of ['GET', 'PUT', 'DELETE'] as const) {
+      const r = await call(router, {
+        method,
+        url: `/api/v1/registry/entitlements/user/${root.userId}${method === 'DELETE' ? '/o-x' : ''}`,
+        token: bobToken,
+        ...(method === 'PUT' ? { body: { offeringId: 'o-x', enabled: true } } : {}),
+      });
+      expect(r.status).toBe(404);
+    }
+  });
+
+  it('n1：不支持的方法 405（不落 404）；n3：GET 不存在租户 404', async () => {
+    const rootToken = await registerUser('root');
+    const root = await me(rootToken);
+
+    const post = await call(router, {
+      method: 'POST',
+      url: `/api/v1/registry/entitlements/tenant/${root.tenantId}`,
+      token: rootToken,
+      body: { offeringId: 'x', enabled: true },
+    });
+    expect(post.status).toBe(405);
+
+    const ghost = await call(router, {
+      method: 'GET',
+      url: '/api/v1/registry/entitlements/tenant/no-such-tenant',
+      token: rootToken,
+    });
+    expect(ghost.status).toBe(404);
+  });
+});

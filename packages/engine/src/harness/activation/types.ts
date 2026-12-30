@@ -35,6 +35,12 @@ export interface Trigger {
   sessionId?: string;
   /** 触发源归属租户（§9.1-6：渠道锚/租户会话创建方）；合入 run principal，缺省锚 agent 归属 */
   tenantId?: string;
+  /**
+   * 触发源可信用户身份（E2 权益准入主体；T4b tenantId 同构传播）。宿主从可信来源
+   * 填充（WS/REST 认证身份、session owner）——**不取 senderId**（客户端可自报，
+   * 评审 M2）；缺省 = 无账号主体（准入只判租户集，fork 7 渠道盲区）。
+   */
+  userId?: string;
   /** 来源端时间戳；缺省用 dispatch 时刻 */
   timestamp?: number;
   payload: TriggerPayload;

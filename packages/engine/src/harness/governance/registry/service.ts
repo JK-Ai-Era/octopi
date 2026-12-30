@@ -40,6 +40,10 @@ import type {
   User,
   UserId,
   UserRole,
+  EntitlementSubject,
+  TenantEntitlement,
+  UserEntitlement,
+  SubjectEntitlementVerdict,
 } from './types.js';
 
 const VISIBILITIES: readonly AgentVisibility[] = ['private', 'tenant'];
@@ -77,6 +81,29 @@ export function toTenantOfferingView(offering: ModelOffering): TenantOfferingVie
     contextWindow: offering.contextWindow,
     reasoning: offering.reasoning,
     enabled: offering.enabled,
+  };
+}
+
+function mapTenantEntitlementRow(row: Record<string, unknown>): TenantEntitlement {
+  return {
+    tenantId: row.tenant_id as TenantId,
+    offeringId: row.offering_id as ModelOfferingId,
+    enabled: (row.enabled as number) === 1,
+    quotaPolicyId: (row.quota_policy_id as string | null) ?? null,
+    createdAt: row.created_at as number,
+    updatedAt: row.updated_at as number,
+  };
+}
+
+function mapUserEntitlementRow(row: Record<string, unknown>): UserEntitlement {
+  return {
+    userId: row.user_id as UserId,
+    tenantId: row.tenant_id as TenantId,
+    offeringId: row.offering_id as ModelOfferingId,
+    enabled: (row.enabled as number) === 1,
+    quotaPolicyId: (row.quota_policy_id as string | null) ?? null,
+    createdAt: row.created_at as number,
+    updatedAt: row.updated_at as number,
   };
 }
 
@@ -211,8 +238,8 @@ const RESERVED_TENANT_IDS = new Set(['platform']);
 /**
  * 管理操作审计记录（M3「谁改了谁的」）。
  *
- * 词表 = 18 种**成员/资产管理写**（user_*、agent_*、binding_*、mount_*、knowledge_source_*
- * 五族 + offering_*（E1 模型目录，2026-12-31））。
+ * 词表 = 20 种**成员/资产管理写**（user_*、agent_*、binding_*、mount_*、knowledge_source_*
+ * 五族 + offering_*（E1 模型目录，2026-12-31）+ entitlement_*（E2 权益，2026-12-31））。
  * 边界（如实声明，勿读成全量写审计）：支撑原语 `ensureTenant`（装配播种）/`issueToken` /
  * `revokeToken` / `setUserPassword`（被 user_created/reset 内部调用，动作级已覆盖）不在
  * 词表——token 生命周期与装配写随 P2-5 audit 聚合面一并收编。
@@ -239,12 +266,22 @@ export interface RegistryAuditRecord {
     | 'knowledge_source_created'
     | 'knowledge_source_deleted'
     | 'offering_created'
-    | 'offering_updated';
+    | 'offering_updated'
+    | 'entitlement_set'
+    | 'entitlement_removed';
   /** 操作者（null = 无主/自注册） */
   actorUserId: string | null;
   /** 目标归属租户 */
   tenantId: string;
-  targetType: 'user' | 'agent' | 'binding' | 'mount' | 'knowledge_source' | 'model_offering';
+  targetType:
+    | 'user'
+    | 'agent'
+    | 'binding'
+    | 'mount'
+    | 'knowledge_source'
+    | 'model_offering'
+    | 'tenant_entitlement'
+    | 'user_entitlement';
   targetId: string;
   /** 动作关键字段（如 role 旧→新、purge 标志） */
   detail?: Record<string, unknown>;
@@ -807,6 +844,264 @@ export class RegistryService {
       .prepare('SELECT * FROM model_offerings WHERE provider_ref = ? AND model_id = ?')
       .get(ref.provider, ref.model) as Record<string, unknown> | undefined;
     return row ? mapOfferingRow(row) : null;
+  }
+
+  // ── E2 权益（arch/enterprise-platform.md §2.1/§3/§6）──
+
+  /**
+   * 租户集写入（fork 2a：租户 admin 在平台可见目录内勾选，或平台 admin 指派）。
+   * 「租户集 ⊆ 目录」fail-closed：offering 必须存在于目录（目录条目 enabled=false
+   * 不拦写入——停用是 L2 态，run 准入另行 `offering_disabled` 执法，启用即生效）。
+   *
+   * @param input - 租户 / offering / 勾选态；actorUserId 审计用（缺省 null=无主）
+   * @returns 落库后的租户集条目
+   * @throws registry_tenant_not_found / registry_invalid_entitlement（offering 不在目录）
+   */
+  setTenantEntitlement(input: {
+    tenantId: string;
+    offeringId: string;
+    enabled: boolean;
+    actorUserId?: string | null;
+  }): TenantEntitlement {
+    if (!this.hasTenant(input.tenantId as TenantId)) {
+      throw new Error(`registry_tenant_not_found: ${input.tenantId}`);
+    }
+    const offering = this.getModelOffering(input.offeringId as ModelOfferingId);
+    if (!offering) {
+      throw new Error(
+        `registry_invalid_entitlement: offering ${input.offeringId} is not in the model catalog`,
+      );
+    }
+    const now = Date.now();
+    this.db.raw.exec('BEGIN');
+    try {
+      this.db.raw
+        .prepare(
+          `INSERT INTO tenant_entitlements (tenant_id, offering_id, enabled, quota_policy_id, created_at, updated_at)
+           VALUES (?, ?, ?, NULL, ?, ?)
+           ON CONFLICT (tenant_id, offering_id)
+           DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`,
+        )
+        .run(input.tenantId, input.offeringId, input.enabled ? 1 : 0, now, now);
+      // m1 级联（集收敛不变式）：租户不勾/停用 = 账号集随租户集重置——重新勾选不静默
+      // 复活旧 allow 行（评审 m1：不变式要求账号集 ⊆ 租户集 恒成立，失配行同事务清）
+      if (!input.enabled) {
+        this.db.raw
+          .prepare('DELETE FROM user_entitlements WHERE tenant_id = ? AND offering_id = ?')
+          .run(input.tenantId, input.offeringId);
+      }
+      this.db.raw.exec('COMMIT');
+    } catch (err) {
+      this.db.raw.exec('ROLLBACK');
+      throw err;
+    }
+    this.recordAudit({
+      action: 'entitlement_set',
+      actorUserId: input.actorUserId ?? null,
+      tenantId: input.tenantId,
+      targetType: 'tenant_entitlement',
+      targetId: `${input.tenantId}/${input.offeringId}`,
+      detail: { offeringId: input.offeringId, enabled: input.enabled },
+    });
+    const row = this.getTenantEntitlementRow(input.tenantId, input.offeringId);
+    if (!row) throw new Error(`registry_invalid_entitlement: write lost for ${input.tenantId}/${input.offeringId}`);
+    return row;
+  }
+
+  /**
+   * 租户集撤销（勾选是集合语义：删行 = 取消勾选；审计账本留存）。
+   *
+   * @throws registry_tenant_not_found / registry_invalid_entitlement（行不存在）
+   */
+  revokeTenantEntitlement(input: {
+    tenantId: string;
+    offeringId: string;
+    actorUserId?: string | null;
+  }): void {
+    if (!this.hasTenant(input.tenantId as TenantId)) {
+      throw new Error(`registry_tenant_not_found: ${input.tenantId}`);
+    }
+    const row = this.getTenantEntitlementRow(input.tenantId, input.offeringId);
+    if (!row) {
+      throw new Error(
+        `registry_invalid_entitlement: no tenant entitlement ${input.tenantId}/${input.offeringId}`,
+      );
+    }
+    this.db.raw.exec('BEGIN');
+    try {
+      this.db.raw
+        .prepare('DELETE FROM tenant_entitlements WHERE tenant_id = ? AND offering_id = ?')
+        .run(input.tenantId, input.offeringId);
+      // m1 级联（集收敛不变式）：撤销租户集 = 账号集同事务重置（同 setTenantEntitlement）
+      this.db.raw
+        .prepare('DELETE FROM user_entitlements WHERE tenant_id = ? AND offering_id = ?')
+        .run(input.tenantId, input.offeringId);
+      this.db.raw.exec('COMMIT');
+    } catch (err) {
+      this.db.raw.exec('ROLLBACK');
+      throw err;
+    }
+    this.recordAudit({
+      action: 'entitlement_removed',
+      actorUserId: input.actorUserId ?? null,
+      tenantId: input.tenantId,
+      targetType: 'tenant_entitlement',
+      targetId: `${input.tenantId}/${input.offeringId}`,
+      detail: { offeringId: input.offeringId },
+    });
+  }
+
+  /** 租户集读面（权益面板勾选状态） */
+  listTenantEntitlements(tenantId: string): TenantEntitlement[] {
+    const rows = this.db.raw
+      .prepare('SELECT * FROM tenant_entitlements WHERE tenant_id = ? ORDER BY created_at')
+      .all(tenantId) as Record<string, unknown>[];
+    return rows.map(mapTenantEntitlementRow);
+  }
+
+  /**
+   * 账号集覆盖写入（成员面板 per-user 收窄）。fail-closed「账号集 ⊆ 租户集」：
+   * enabled=true 仅当租户集已勾且 enabled（越级写入即拒）；enabled=false 是收窄
+   * 方向，总是允许。tenantId 从 user 记录派生（不信调用方自报）。
+   *
+   * @throws registry_user_not_found / registry_invalid_entitlement（offering 不在目录 / 越级启用）
+   */
+  setUserEntitlement(input: {
+    userId: string;
+    offeringId: string;
+    enabled: boolean;
+    actorUserId?: string | null;
+  }): UserEntitlement {
+    const user = this.getUser(input.userId as UserId);
+    if (!user) throw new Error(`registry_user_not_found: ${input.userId}`);
+    const offering = this.getModelOffering(input.offeringId as ModelOfferingId);
+    if (!offering) {
+      throw new Error(
+        `registry_invalid_entitlement: offering ${input.offeringId} is not in the model catalog`,
+      );
+    }
+    if (input.enabled) {
+      const tenantEnt = this.getTenantEntitlementRow(user.tenantId, input.offeringId);
+      if (!tenantEnt || !tenantEnt.enabled) {
+        throw new Error(
+          `registry_invalid_entitlement: account set cannot exceed tenant set (offering ${input.offeringId} not enabled for tenant ${user.tenantId})`,
+        );
+      }
+    }
+    const now = Date.now();
+    this.db.raw
+      .prepare(
+        `INSERT INTO user_entitlements (user_id, tenant_id, offering_id, enabled, quota_policy_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?)
+         ON CONFLICT (user_id, offering_id)
+         DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`,
+      )
+      .run(input.userId, user.tenantId, input.offeringId, input.enabled ? 1 : 0, now, now);
+    this.recordAudit({
+      action: 'entitlement_set',
+      actorUserId: input.actorUserId ?? null,
+      tenantId: user.tenantId,
+      targetType: 'user_entitlement',
+      targetId: `${input.userId}/${input.offeringId}`,
+      detail: { userId: input.userId, offeringId: input.offeringId, enabled: input.enabled },
+    });
+    const row = this.getUserEntitlementRow(input.userId, input.offeringId);
+    if (!row) throw new Error(`registry_invalid_entitlement: write lost for ${input.userId}/${input.offeringId}`);
+    return row;
+  }
+
+  /**
+   * 账号集覆盖撤销（回到「继承租户集」态；审计账本留存）。
+   *
+   * @throws registry_user_not_found / registry_invalid_entitlement（行不存在）
+   */
+  revokeUserEntitlement(input: {
+    userId: string;
+    offeringId: string;
+    actorUserId?: string | null;
+  }): void {
+    const user = this.getUser(input.userId as UserId);
+    if (!user) throw new Error(`registry_user_not_found: ${input.userId}`);
+    const row = this.getUserEntitlementRow(input.userId, input.offeringId);
+    if (!row) {
+      throw new Error(
+        `registry_invalid_entitlement: no user entitlement ${input.userId}/${input.offeringId}`,
+      );
+    }
+    this.db.raw
+      .prepare('DELETE FROM user_entitlements WHERE user_id = ? AND offering_id = ?')
+      .run(input.userId, input.offeringId);
+    this.recordAudit({
+      action: 'entitlement_removed',
+      actorUserId: input.actorUserId ?? null,
+      tenantId: user.tenantId,
+      targetType: 'user_entitlement',
+      targetId: `${input.userId}/${input.offeringId}`,
+      detail: { userId: input.userId, offeringId: input.offeringId },
+    });
+  }
+
+  /** 账号集读面（成员面板 per-user 覆盖状态） */
+  listUserEntitlements(userId: string): UserEntitlement[] {
+    const rows = this.db.raw
+      .prepare('SELECT * FROM user_entitlements WHERE user_id = ? ORDER BY created_at')
+      .all(userId) as Record<string, unknown>[];
+    return rows.map(mapUserEntitlementRow);
+  }
+
+  /**
+   * 主体权益判定单源（E2，§3：run 准入与权益展示同一实现，`sessionTenantOf` 纪律）。
+   * 在 `resolveModelEntitlement`（L2 目录层）之上接 L3 集判定：目录层判定
+   * （legacy/not_found/disabled）原样透传；仅 resolved 才查集——租户集未勾/停用 →
+   * not_entitled(tenant_set)；账号集显式停用 → not_entitled(user_set)。fail-closed：
+   * 无行即不放行（user 层无行 = 继承租户集，由租户集行决定）。
+   */
+  resolveSubjectEntitlement(
+    subject: EntitlementSubject,
+    ref: { provider: string; model: string },
+  ): SubjectEntitlementVerdict {
+    const base = this.resolveModelEntitlement(ref);
+    if (base.status !== 'resolved') return base;
+    const tenantEnt = this.getTenantEntitlementRow(subject.tenantId, base.offering.offeringId);
+    if (!tenantEnt || !tenantEnt.enabled) {
+      return { status: 'not_entitled', offering: base.offering, reason: 'tenant_set' };
+    }
+    // 无账号主体（timer/agent/service run）：账号集收窄不适用，租户集即终判
+    if (subject.userId === null) return { status: 'resolved', offering: base.offering };
+    const userEnt = this.getUserEntitlementRow(subject.userId, base.offering.offeringId);
+    if (userEnt && !userEnt.enabled) {
+      return { status: 'not_entitled', offering: base.offering, reason: 'user_set' };
+    }
+    return { status: 'resolved', offering: base.offering };
+  }
+
+  /**
+   * 主 model 引用解析（E2 派发面准入）：definition 的 model 引用走 modelRefResolver
+   * 单源（E1 共享工厂——level 名/精确 id/fallbacks 同一实现），取主 ref。
+   * 无 resolver（未经装配面）/ 无引用 / 解析失败 = null（坏引用在写入时已拒）。
+   */
+  resolvePrimaryModelRef(definitionJson: string): { provider: string; model: string } | null {
+    if (!this.modelRefResolver) return null;
+    try {
+      const refs = this.modelRefResolver(definitionJson);
+      return refs && refs.length > 0 ? refs[0] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private getTenantEntitlementRow(tenantId: string, offeringId: string): TenantEntitlement | null {
+    const row = this.db.raw
+      .prepare('SELECT * FROM tenant_entitlements WHERE tenant_id = ? AND offering_id = ?')
+      .get(tenantId, offeringId) as Record<string, unknown> | undefined;
+    return row ? mapTenantEntitlementRow(row) : null;
+  }
+
+  private getUserEntitlementRow(userId: string, offeringId: string): UserEntitlement | null {
+    const row = this.db.raw
+      .prepare('SELECT * FROM user_entitlements WHERE user_id = ? AND offering_id = ?')
+      .get(userId, offeringId) as Record<string, unknown> | undefined;
+    return row ? mapUserEntitlementRow(row) : null;
   }
 
   /** 目录是否已配置（fork 5a 判定：表非空 = 已配置，含全 disabled 行） */
@@ -1582,6 +1877,8 @@ export class RegistryService {
     this.db.raw.exec('BEGIN');
     try {
       this.db.raw.prepare('DELETE FROM auth_tokens WHERE user_id = ?').run(input.userId);
+      // m2：权益覆盖行随用户清理（不留孤儿；审计账本留存）
+      this.db.raw.prepare('DELETE FROM user_entitlements WHERE user_id = ?').run(input.userId);
       const res = this.db.raw.prepare('DELETE FROM users WHERE user_id = ?').run(input.userId);
       this.db.raw.exec('COMMIT');
       this.recordAudit({
