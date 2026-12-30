@@ -4015,6 +4015,47 @@ export class OctopiClient {
     return res.data;
   }
 
+  /** 模型目录全量列表（E1，平台 admin 专属） */
+  async registryListOfferings(): Promise<RegistryOfferingDto[]> {
+    const res = await this.getJson<{ ok: boolean; data: RegistryOfferingDto[] }>('/registry/offerings');
+    return res.data;
+  }
+
+  /** 建目录条目（平台 admin）：displayName + 供给接线（providerRef/modelId） */
+  async registryCreateOffering(payload: {
+    displayName: string;
+    providerRef: string;
+    modelId: string;
+    contextWindow?: number;
+    reasoning?: boolean;
+    enabled?: boolean;
+  }): Promise<RegistryOfferingDto> {
+    const res = await this.postJson<{ ok: boolean; data: RegistryOfferingDto }>(
+      '/registry/offerings',
+      payload,
+    );
+    return res.data;
+  }
+
+  /** 改目录条目（增改停；停用 = enabled false） */
+  async registryUpdateOffering(
+    offeringId: string,
+    patch: {
+      displayName?: string;
+      providerRef?: string;
+      modelId?: string;
+      contextWindow?: number | null;
+      reasoning?: boolean | null;
+      enabled?: boolean;
+    },
+  ): Promise<RegistryOfferingDto> {
+    const res = await this.patchJson<{ ok: boolean; data: RegistryOfferingDto }>(
+      `/registry/offerings/${encodeURIComponent(offeringId)}`,
+      patch,
+    );
+    return res.data;
+  }
+
   /** 加人（租户 admin / 平台 admin） */
   async registryAddMember(payload: {
     name: string;
@@ -4210,6 +4251,21 @@ export type RegistrySessionPolicyDto = 'per-user' | 'per-chat' | 'per-message';
 export type RegistryMountConsumerTypeDto = 'agent' | 'project' | 'session';
 export type RegistryMountSourceTypeDto = 'knowledge' | 'project';
 export type RegistrySourceScopeDto = 'platform' | 'tenant';
+
+/** 模型目录条目（E1；平台面 DTO 含供给接线，租户面序列化剥除随 E2） */
+export interface RegistryOfferingDto {
+  offeringId: string;
+  displayName: string;
+  /** 平台面：`models.providers` key（不出租户序列化） */
+  providerRef: string;
+  /** 平台面：provider `models[].id`（不出租户序列化） */
+  modelId: string;
+  contextWindow: number | null;
+  reasoning: boolean | null;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface RegistryTenantDto {
   tenantId: string;

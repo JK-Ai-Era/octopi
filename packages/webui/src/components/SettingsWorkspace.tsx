@@ -1,5 +1,5 @@
 /**
- * SettingsWorkspace — 设置页二层 IA 壳（arch/settings-face.md §2：七大组 → 31 子页）。
+ * SettingsWorkspace — 设置页二层 IA 壳（arch/settings-face.md §2：七大组 → 32 子页）。
  *
  * 左导航两层（图标 + 子页项）+ 顶部搜索过滤框；大组名只做组标题（不可点），
  * 小分组子页为可点项；右侧单子页卡片流。子页清单 SUBGROUPS 是渲染与对账测试
@@ -25,6 +25,7 @@ import { PluginsPanel } from './PluginsPanel';
 import { IntegrationsWorkspace } from './IntegrationsWorkspace';
 import { TenantMembersPanel } from './TenantMembersPanel';
 import { RegistryAgentsPanel } from './RegistryAgentsPanel';
+import { ModelCatalogPanel } from './ModelCatalogPanel';
 import { ChannelBindingsPanel } from './ChannelBindingsPanel';
 import { RegistryMountsPanel } from './RegistryMountsPanel';
 import { SchemaSectionCard } from './SectionCards';
@@ -65,6 +66,7 @@ export const PANEL_IDS = [
   'archivesEntry',
   'tenantMembers',
   'registryAgents',
+  'modelCatalog',
   'channelBindings',
   'registryMounts',
 ] as const;
@@ -95,13 +97,14 @@ export interface SettingsWorkspaceProps {
 }
 
 /**
- * 31 子页清单（顺序 = 左导航顺序；页内 items 顺序 = 展示顺序）。
+ * 32 子页清单（顺序 = 左导航顺序；页内 items 顺序 = 展示顺序）。
  * 拆分与排序按功能逻辑：每组内「核心对象 → 参数调优 → 边界治理」，
  * danger 段垫在所属功能尾部。
  */
 export const SUBGROUPS: readonly SettingsSubgroup[] = [
   // ── 组1 模型与推理 ──
   { id: 'models.providers', group: 'models', label: 'settingsFace.subProviders', desc: 'settingsFace.subProvidersDesc', icon: 'providers', items: [{ kind: 'panel', id: 'modelSettings' }] },
+  { id: 'models.catalog', group: 'models', label: 'settingsFace.subModelCatalog', desc: 'settingsFace.subModelCatalogDesc', icon: 'providers', items: [{ kind: 'panel', id: 'modelCatalog' }] },
   { id: 'models.call', group: 'models', label: 'settingsFace.subModelCall', desc: 'settingsFace.subModelCallDesc', icon: 'call', items: [{ kind: 'section', name: 'modelCall' }, { kind: 'section', name: 'defaults' }] },
   // ── 组2 Agents 与协作 ──
   { id: 'agents.agents', group: 'agents', label: 'settingsFace.subAgentsManage', desc: 'settingsFace.subAgentsManageDesc', icon: 'agents', items: [{ kind: 'panel', id: 'agentSettings' }] },
@@ -249,6 +252,7 @@ function renderPanel(id: SettingsPanelId, onNavigate: SettingsWorkspaceProps['on
     archivesEntry: () => <ArchivesEntryCard onOpen={() => onNavigate?.('archives')} />,
     tenantMembers: () => <TenantMembersPanel />,
     registryAgents: () => <RegistryAgentsPanel />,
+    modelCatalog: () => <ModelCatalogPanel />,
     channelBindings: () => <ChannelBindingsPanel />,
     registryMounts: () => <RegistryMountsPanel />,
   };

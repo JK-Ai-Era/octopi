@@ -59,7 +59,23 @@ export async function runCreateAgentWizard(opts: CreateAgentOptions): Promise<Cr
   const { RegistryService } = await import('@octopi-agent/engine/harness/governance/registry/service.js');
   const { createRegistryAgentBridge } = await import('../../registry-bridge.js');
 
-  const registry = await RegistryService.create({ dbPath: join(opts.octopiHome, 'registry.db') });
+  const { createModelRefResolver } = await import('@octopi-agent/engine/config.js');
+  const registry = await RegistryService.create({
+    dbPath: join(opts.octopiHome, 'registry.db'),
+    // E1 评审 MAJOR-3：CLI 写入同样走定义软校验（共享工厂，resolveModelConfig 单源）；
+    // 配置读失败 = 解析上下文不可用 → null 不校验（软校验边界，非静默）
+    modelRefResolver: createModelRefResolver(() => {
+      try {
+        const raw = JSON.parse(readFileSync(opts.configPath, 'utf8')) as {
+          models?: import('@octopi-agent/engine/config.js').ModelsConfig;
+          defaults?: import('@octopi-agent/engine/config.js').Defaults;
+        };
+        return { models: raw.models, defaults: raw.defaults };
+      } catch {
+        return {};
+      }
+    }),
+  });
   try {
     // 归属身份：播种面保证 default（①）或 admin（②③）存在
     const owner = registry.getUserByName('default') ?? registry.getUserByName('admin');

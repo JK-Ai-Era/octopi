@@ -1904,6 +1904,18 @@ async function startGatewayBlocking(
     gateway.setRegistryAgentBridge(
       createRegistryAgentBridge({ getRawConfig: () => rawSource.read().raw }),
     );
+    // E1 评审 MAJOR-2/3：model 引用软校验 resolver 由装配面注入——共享工厂
+    // createModelRefResolver（resolveModelConfig 单源，raw 现取热更可见）
+    const { createModelRefResolver } = await import('@octopi-agent/engine/config.js');
+    gateway.attachRegistryModelRefResolver(
+      createModelRefResolver(() => {
+        const raw = rawSource.read().raw as {
+          models?: import('@octopi-agent/engine/config.js').ModelsConfig;
+          defaults?: import('@octopi-agent/engine/config.js').Defaults;
+        };
+        return { models: raw.models, defaults: raw.defaults };
+      }),
+    );
   }
 
   await gateway.start();

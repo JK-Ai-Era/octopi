@@ -1696,6 +1696,9 @@ export class Gateway {
         auditSink: (record) => {
           registryJournal.append('ops.registry.admin_action', { ...record });
         },
+        // model 引用软校验的 resolver 由宿主装配面后设（attachRegistryModelRefResolver，
+        // daemon 注入 createModelRefResolver 共享工厂——raw 配置在 daemon 手里）；
+        // 不经装配 = 不校验（登记边界，同 onboarding 播种面）。
       });
       console.log('[Gateway] RegistryService ready (registry.db)');
       // 渠道锚校验（评审 MIN-9）：拼错的 tenantId 不静默降级 DEFAULT——启动期点名
@@ -1968,6 +1971,18 @@ export class Gateway {
    */
   getRegistry(): import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService | undefined {
     return this.registry;
+  }
+
+  /**
+   * 注入 model 引用软校验解析器（E1 评审 MAJOR-2/3；daemon 在 start() 前调用，set-once）：
+   * 共享工厂 `createModelRefResolver`（走 resolveModelConfig 单源，raw 配置现取）。
+   *
+   * @param resolver - definition model 引用解析回调
+   */
+  attachRegistryModelRefResolver(
+    resolver: (definitionJson: string) => { provider: string; model: string }[] | null,
+  ): void {
+    this.registry?.attachModelRefResolver(resolver);
   }
 
   /**

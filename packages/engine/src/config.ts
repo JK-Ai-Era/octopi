@@ -1476,6 +1476,46 @@ export function resolveModelConfig(
   );
 }
 
+/**
+ * 定义写入软校验的 model 引用解析工厂（E1 评审 MAJOR-2/3 收口）：从 definition
+ * 提取 `model` 引用（string 档位名 / 复合 id / 内联对象）并按**运行时配置**解析成
+ * `(provider, model)` 对列表（含对象形态 `fallbackModels` 展开）——解析语义与运行时
+ * 完全同源（`resolveModelConfig`：levelMap 档位 → flattenModels 精确 id → 复合串兜底），
+ * 不做第二套字符串切分。引用解析失败（坏引用）异常穿透，由 RegistryService 包装
+ * `registry_invalid_model_ref` 拒写入。
+ *
+ * @param getRawConfig - 现取 raw 配置（热更可见）的回调
+ * @returns ModelRefResolver（null = 非 JSON / 无 model 引用 / 无模型配置上下文——不校验）
+ */
+export function createModelRefResolver(
+  getRawConfig: () => { models?: ModelsConfig; defaults?: Defaults },
+): (definitionJson: string) => { provider: string; model: string }[] | null {
+  return (definitionJson: string): { provider: string; model: string }[] | null => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(definitionJson);
+    } catch {
+      return null; // 非 JSON：写入面 requireJson 先行拒
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const modelRef = (parsed as { model?: unknown }).model;
+    if (modelRef === undefined || modelRef === null) return null;
+    const raw = getRawConfig();
+    if (!raw?.models) return null; // 无模型配置上下文：不校验
+    const cfg = resolveModelConfig(
+      modelRef as string | _ModelConfig,
+      flattenModels(raw.models),
+      raw.defaults,
+      raw.models.level,
+    );
+    const out = [{ provider: cfg.provider, model: cfg.model }];
+    for (const fb of cfg.fallbackModels ?? []) {
+      out.push({ provider: fb.provider, model: fb.model });
+    }
+    return out;
+  };
+}
+
 
 
 /**

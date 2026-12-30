@@ -356,3 +356,120 @@ describe('WebApiRouter /sessions — 租户身份收口（MAJ-3/MAJ-4 锚）', (
     expect(host.status).toBe(200);
   });
 });
+
+describe('WebApiRouter /registry/offerings — E1 模型目录（平台 admin 闸 + 状态码映射）', () => {
+  let registry: RegistryService;
+  let router: WebApiRouter;
+  beforeEach(async () => {
+    registry = await RegistryService.create({ dbPath: ':memory:' });
+    router = routerWith(registry);
+  });
+  afterEach(() => registry.close());
+
+  async function registerUser(name: string): Promise<string> {
+    const r = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/register',
+      body: { name },
+    });
+    return (r.body?.data as { token: string }).token;
+  }
+
+  it('平台 admin：GET 200 / POST 201 / 重复 POST 409 registry_offering_exists / PATCH 200', async () => {
+    const token = await registerUser('root');
+    const list0 = await call(router, { method: 'GET', url: '/api/v1/registry/offerings', token });
+    expect(list0.status).toBe(200);
+
+    const created = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token,
+      body: { displayName: 'GPT-X', providerRef: 'p1', modelId: 'm1' },
+    });
+    expect(created.status).toBe(201);
+
+    // MAJOR-1 回归锚：UNIQUE 冲突映射 409 + 既有 *_exists 命名约定（不是 500）
+    const dup = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token,
+      body: { displayName: 'again', providerRef: 'p1', modelId: 'm1' },
+    });
+    expect(dup.status).toBe(409);
+    expect(JSON.stringify(dup.body)).toContain('registry_offering_exists');
+
+    const offeringId = (created.body?.data as { offeringId: string }).offeringId;
+    const patched = await call(router, {
+      method: 'PATCH',
+      url: `/api/v1/registry/offerings/${offeringId}`,
+      token,
+      body: { enabled: false },
+    });
+    expect(patched.status).toBe(200);
+  });
+
+  it('非平台 admin（普通成员）：GET/POST 403；contextWindow 非法 400', async () => {
+    const adminToken = await registerUser('root');
+    // 第二注册用户 = 同部署非平台 admin（Q13：仅首个是平台 admin）
+    const bobToken = await registerUser('bob');
+
+    const forbiddenGet = await call(router, {
+      method: 'GET',
+      url: '/api/v1/registry/offerings',
+      token: bobToken,
+    });
+    expect(forbiddenGet.status).toBe(403);
+    const forbiddenPost = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token: bobToken,
+      body: { displayName: 'x', providerRef: 'p', modelId: 'm' },
+    });
+    expect(forbiddenPost.status).toBe(403);
+
+    // NIT-3 回归锚：contextWindow 必须正整数
+    const bad = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token: adminToken,
+      body: { displayName: 'x', providerRef: 'p', modelId: 'm', contextWindow: -5 },
+    });
+    expect(bad.status).toBe(400);
+    expect(JSON.stringify(bad.body)).toContain('registry_invalid');
+  });
+
+  it('定义写入软校验：目录配置后坏引用 POST /registry/agents → 400 registry_invalid_model_ref', async () => {
+    // registry 带玩具 resolver（服务层语义已在 e1-model-catalog 覆盖；此处锚 HTTP 映射）
+    registry.close();
+    registry = await RegistryService.create({
+      dbPath: ':memory:',
+      modelRefResolver: (definitionJson) => {
+        const parsed = JSON.parse(definitionJson) as { model?: unknown };
+        return typeof parsed.model === 'string' && parsed.model.includes('/')
+          ? [{ provider: parsed.model.split('/')[0]!, model: parsed.model.split('/').slice(1).join('/') }]
+          : [];
+      },
+    });
+    router = routerWith(registry);
+
+    const token = await registerUser('root');
+    await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token,
+      body: { displayName: 'ok', providerRef: 'p1', modelId: 'm1' },
+    });
+    const bad = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/agents',
+      token,
+      body: {
+        name: 'bad-ref',
+        definition: JSON.stringify({ model: 'p9/m9' }),
+        visibility: 'private',
+      },
+    });
+    expect(bad.status).toBe(400);
+    expect(JSON.stringify(bad.body)).toContain('registry_invalid_model_ref');
+  });
+});

@@ -27,6 +27,8 @@ import type {
   BindingId,
   KnowledgeSource,
   KnowledgeSourceId,
+  ModelOffering,
+  ModelOfferingId,
   Mount,
   MountConsumerType,
   MountId,
@@ -34,6 +36,7 @@ import type {
   SessionPolicy,
   Tenant,
   TenantId,
+  TenantOfferingView,
   User,
   UserId,
   UserRole,
@@ -56,6 +59,40 @@ export function agentOwnershipTenantOf(
   agentId: string,
 ): string {
   return registry?.getAgent(agentId)?.tenantId ?? 'default';
+}
+
+/**
+ * 租户/用户可见的 offering 序列化（不变量 6 精神，E1 测试锚）：
+ * 剥除供给接线（providerRef/modelId），只见 offeringId + 能力面。
+ * **接线状态**：E1 无生产调用（平台面端点返回全量）；租户面端点随 E2 权益面板
+ * 启用时**必须**走此函数——E2 路由测试需锚定其调用，勿另写序列化。
+ *
+ * @param offering - 平台面目录条目
+ * @returns 租户面视图
+ */
+export function toTenantOfferingView(offering: ModelOffering): TenantOfferingView {
+  return {
+    offeringId: offering.offeringId,
+    displayName: offering.displayName,
+    contextWindow: offering.contextWindow,
+    reasoning: offering.reasoning,
+    enabled: offering.enabled,
+  };
+}
+
+function mapOfferingRow(row: Record<string, unknown>): ModelOffering {
+  return {
+    offeringId: row.offering_id as ModelOfferingId,
+    displayName: row.display_name as string,
+    providerRef: row.provider_ref as string,
+    modelId: row.model_id as string,
+    contextWindow: (row.context_window as number | null) ?? null,
+    reasoning:
+      row.reasoning === null || row.reasoning === undefined ? null : Boolean(row.reasoning),
+    enabled: Boolean(row.enabled),
+    createdAt: row.created_at as number,
+    updatedAt: row.updated_at as number,
+  };
 }
 
 export interface RegisterUserInput {
@@ -123,13 +160,59 @@ export interface CreateKnowledgeSourceInput {
   actorUserId?: UserId;
 }
 
+/** E1 模型目录：创建条目（平台资产；鉴权在调用方——路由面限定平台 admin） */
+export interface CreateModelOfferingInput {
+  displayName: string;
+  /** 平台面：`models.providers` 的 key */
+  providerRef: string;
+  /** 平台面：provider `models[].id`（请求的 model 字段） */
+  modelId: string;
+  contextWindow?: number;
+  reasoning?: boolean;
+  enabled?: boolean;
+  /** M3 同款：已知操作者（路由面传入）；缺省 null = 真无主 */
+  actorUserId?: UserId;
+}
+
+export interface UpdateModelOfferingInput {
+  offeringId: ModelOfferingId;
+  patch: {
+    displayName?: string;
+    /** 换供给接线：与 modelId 成对语义，UNIQUE 冲突 fail-loud（不留静默覆盖） */
+    providerRef?: string;
+    modelId?: string;
+    /** null = 清除能力回显 */
+    contextWindow?: number | null;
+    reasoning?: boolean | null;
+    /** 停用/启用（「增改停」的停；目录行不提供删除——审计锚留存） */
+    enabled?: boolean;
+  };
+  actorUserId?: UserId;
+}
+
+/**
+ * model 引用解析回调（E1 定义写入软校验）：从 definition JSON 提取**全部** model
+ * 引用（`model` + `fallbackModels`）并解析成 `(provider, model)` 对列表。
+ * - null = 解析上下文不可用 / definition 非 JSON（不校验）
+ * - [] = 无 model 引用（不校验）
+ * - 列表 = 全部引用解析成功；解析失败（坏引用）异常穿透，由服务层包装拒写入
+ *
+ * 装配方（gateway/CLI）注入，实现须走 `resolveModelConfig` 单源（含 levelMap 档位名、
+ * flattenModels 精确 id）——共享工厂 `createModelRefResolver`；onboarding 播种面
+ * 不注入 = 不校验（宿主自装配，登记边界）。
+ */
+export type ModelRefResolver = (
+  definitionJson: string,
+) => { provider: string; model: string }[] | null;
+
 /** 保留字：platform 域哨兵不是真实租户（arch/multi-tenancy.md §6）——不得注册为租户 id */
 const RESERVED_TENANT_IDS = new Set(['platform']);
 
 /**
  * 管理操作审计记录（M3「谁改了谁的」）。
  *
- * 词表 = 16 种**成员/资产管理写**（user_*、agent_*、binding_*、mount_*、knowledge_source_* 五族）。
+ * 词表 = 18 种**成员/资产管理写**（user_*、agent_*、binding_*、mount_*、knowledge_source_*
+ * 五族 + offering_*（E1 模型目录，2026-12-31））。
  * 边界（如实声明，勿读成全量写审计）：支撑原语 `ensureTenant`（装配播种）/`issueToken` /
  * `revokeToken` / `setUserPassword`（被 user_created/reset 内部调用，动作级已覆盖）不在
  * 词表——token 生命周期与装配写随 P2-5 audit 聚合面一并收编。
@@ -154,12 +237,14 @@ export interface RegistryAuditRecord {
     | 'mount_created'
     | 'mount_deleted'
     | 'knowledge_source_created'
-    | 'knowledge_source_deleted';
+    | 'knowledge_source_deleted'
+    | 'offering_created'
+    | 'offering_updated';
   /** 操作者（null = 无主/自注册） */
   actorUserId: string | null;
   /** 目标归属租户 */
   tenantId: string;
-  targetType: 'user' | 'agent' | 'binding' | 'mount' | 'knowledge_source';
+  targetType: 'user' | 'agent' | 'binding' | 'mount' | 'knowledge_source' | 'model_offering';
   targetId: string;
   /** 动作关键字段（如 role 旧→新、purge 标志） */
   detail?: Record<string, unknown>;
@@ -171,22 +256,31 @@ export type RegistryAuditSink = (record: RegistryAuditRecord) => void;
 export class RegistryService {
   private db: RegistryDatabase;
   private auditSink: RegistryAuditSink | undefined;
+  private modelRefResolver: ModelRefResolver | undefined;
 
-  private constructor(db: RegistryDatabase, auditSink?: RegistryAuditSink) {
+  private constructor(
+    db: RegistryDatabase,
+    auditSink?: RegistryAuditSink,
+    modelRefResolver?: ModelRefResolver,
+  ) {
     this.db = db;
     this.auditSink = auditSink;
+    this.modelRefResolver = modelRefResolver;
   }
 
   /**
    * 创建 RegistryService
    *
-   * @param options - 透传 RegistryDatabase 选项（dbPath/wal/busyTimeoutMs）
+   * @param options - 透传 RegistryDatabase 选项（dbPath/wal/busyTimeoutMs）+ auditSink/modelRefResolver
    */
   static async create(
-    options?: RegistryDatabaseOptions & { auditSink?: RegistryAuditSink },
+    options?: RegistryDatabaseOptions & {
+      auditSink?: RegistryAuditSink;
+      modelRefResolver?: ModelRefResolver;
+    },
   ): Promise<RegistryService> {
-    const { auditSink, ...dbOptions } = options ?? {};
-    return new RegistryService(await RegistryDatabase.create(dbOptions), auditSink);
+    const { auditSink, modelRefResolver, ...dbOptions } = options ?? {};
+    return new RegistryService(await RegistryDatabase.create(dbOptions), auditSink, modelRefResolver);
   }
 
   /**
@@ -214,6 +308,20 @@ export class RegistryService {
 
   close(): void {
     this.db.close();
+  }
+
+  /**
+   * 装配面后设 model 引用解析器（评审 MAJOR-2/3：daemon 注入 `createModelRefResolver`
+   * 共享工厂，raw 配置现取）。set-once：重复装配 = 漂移风险，fail-loud。
+   *
+   * @param resolver - 解析回调（走 resolveModelConfig 单源）
+   * @throws registry_model_ref_resolver_already_attached 重复装配
+   */
+  attachModelRefResolver(resolver: ModelRefResolver): void {
+    if (this.modelRefResolver) {
+      throw new Error('registry_model_ref_resolver_already_attached: resolver is already set');
+    }
+    this.modelRefResolver = resolver;
   }
 
   /**
@@ -299,6 +407,7 @@ export class RegistryService {
     }
     if (input.definition !== undefined) {
       requireJson(input.definition);
+      this.checkDefinitionModelRef(input.definition);
     }
     this.requireTenant(input.tenantId);
     const owner = this.getUser(input.ownerUserId);
@@ -472,6 +581,242 @@ export class RegistryService {
     }));
   }
 
+  // ── 模型目录（E1，arch/enterprise-platform.md §6） ──
+
+  /**
+   * 创建目录条目（平台资产，不归任何租户）。鉴权在调用方（路由面限定平台 admin）。
+   *
+   * @param input - 展示名 + 供给接线（providerRef/modelId）+ 能力回显
+   * @returns 新建条目
+   * @throws registry_offering_exists 同 (providerRef, modelId) 已有条目
+   */
+  createModelOffering(input: CreateModelOfferingInput): ModelOffering {
+    const displayName = requireNonEmpty(input.displayName, 'offering display name');
+    const providerRef = requireNonEmpty(input.providerRef, 'offering provider ref');
+    const modelId = requireNonEmpty(input.modelId, 'offering model id');
+    const now = Date.now();
+    const record: ModelOffering = {
+      offeringId: randomUUID() as ModelOfferingId,
+      displayName,
+      providerRef,
+      modelId,
+      contextWindow: input.contextWindow ?? null,
+      reasoning: input.reasoning ?? null,
+      enabled: input.enabled ?? true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      this.db.raw
+        .prepare(
+          'INSERT INTO model_offerings (offering_id, display_name, provider_ref, model_id, context_window, reasoning, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(
+          record.offeringId,
+          record.displayName,
+          record.providerRef,
+          record.modelId,
+          record.contextWindow,
+          record.reasoning === null ? null : record.reasoning ? 1 : 0,
+          record.enabled ? 1 : 0,
+          record.createdAt,
+          record.updatedAt,
+        );
+    } catch (err) {
+      // UNIQUE (provider_ref, model_id)：一对供给接线只对应一条目录行（解析唯一性前提）
+      if (err instanceof Error && /UNIQUE/i.test(err.message)) {
+        throw new Error(`registry_offering_exists: ${providerRef}/${modelId} is already catalogued (patch the existing offering to rewire or re-enable it)`);
+      }
+      throw err;
+    }
+    this.recordAudit({
+      action: 'offering_created',
+      actorUserId: input.actorUserId ?? null,
+      // 目录 = 平台资产：归属 platform 哨兵域（RESERVED_TENANT_IDS 语义）
+      tenantId: 'platform',
+      targetType: 'model_offering',
+      targetId: record.offeringId,
+      detail: { displayName, providerRef, modelId },
+    });
+    return record;
+  }
+
+  /**
+   * 更新目录条目（增改停；「停」= enabled=false——目录行不提供删除，审计锚留存）。
+   * providerRef/modelId 可换接线，UNIQUE 冲突 fail-loud。
+   *
+   * @param input - offeringId + 补丁 + 操作者
+   * @returns 更新后条目
+   * @throws registry_offering_not_found / registry_offering_exists
+   */
+  updateModelOffering(input: UpdateModelOfferingInput): ModelOffering {
+    const record = this.requireModelOffering(input.offeringId);
+    const patch = input.patch;
+    const next: ModelOffering = {
+      ...record,
+      displayName:
+        patch.displayName !== undefined
+          ? requireNonEmpty(patch.displayName, 'offering display name')
+          : record.displayName,
+      providerRef:
+        patch.providerRef !== undefined
+          ? requireNonEmpty(patch.providerRef, 'offering provider ref')
+          : record.providerRef,
+      modelId:
+        patch.modelId !== undefined
+          ? requireNonEmpty(patch.modelId, 'offering model id')
+          : record.modelId,
+      contextWindow: patch.contextWindow !== undefined ? patch.contextWindow : record.contextWindow,
+      reasoning: patch.reasoning !== undefined ? patch.reasoning : record.reasoning,
+      enabled: patch.enabled ?? record.enabled,
+      updatedAt: Date.now(),
+    };
+    try {
+      this.db.raw
+        .prepare(
+          'UPDATE model_offerings SET display_name = ?, provider_ref = ?, model_id = ?, context_window = ?, reasoning = ?, enabled = ?, updated_at = ? WHERE offering_id = ?',
+        )
+        .run(
+          next.displayName,
+          next.providerRef,
+          next.modelId,
+          next.contextWindow,
+          next.reasoning === null ? null : next.reasoning ? 1 : 0,
+          next.enabled ? 1 : 0,
+          next.updatedAt,
+          next.offeringId,
+        );
+    } catch (err) {
+      if (err instanceof Error && /UNIQUE/i.test(err.message)) {
+        throw new Error(
+          `registry_offering_exists: ${next.providerRef}/${next.modelId} is already catalogued (patch the existing offering to rewire or re-enable it)`,
+        );
+      }
+      throw err;
+    }
+    this.recordAudit({
+      action: 'offering_updated',
+      actorUserId: input.actorUserId ?? null,
+      tenantId: 'platform',
+      targetType: 'model_offering',
+      targetId: next.offeringId,
+      detail: {
+        before: {
+          displayName: record.displayName,
+          providerRef: record.providerRef,
+          modelId: record.modelId,
+          enabled: record.enabled,
+        },
+        after: {
+          displayName: next.displayName,
+          providerRef: next.providerRef,
+          modelId: next.modelId,
+          enabled: next.enabled,
+        },
+      },
+    });
+    return next;
+  }
+
+  /** @param offeringId - 目录条目 id @returns 条目或 null */
+  getModelOffering(offeringId: ModelOfferingId): ModelOffering | null {
+    const row = this.db.raw
+      .prepare('SELECT * FROM model_offerings WHERE offering_id = ?')
+      .get(offeringId) as Record<string, unknown> | undefined;
+    return row ? mapOfferingRow(row) : null;
+  }
+
+  /**
+   * 列全量目录（平台面）。鉴权在调用方（路由面限定平台 admin）；
+   * 租户/用户面序列化走 `toTenantOfferingView`（不变量 6）。
+   */
+  listModelOfferings(): ModelOffering[] {
+    const rows = this.db.raw
+      .prepare('SELECT * FROM model_offerings ORDER BY created_at')
+      .all() as Record<string, unknown>[];
+    return rows.map(mapOfferingRow);
+  }
+
+  /**
+   * model 引用解析单源（E1；`sessionTenantOf` 纪律——准入/写入校验/展示共用，勿内联）。
+   * fork 5a：目录未配置（表空）= legacy 直通，存量部署零感知；表非空即视为
+   * 「目录已启用」，引用必须命中 enabled 条目（显式停用 ≠ 未配置）。
+   *
+   * @param ref - 解析后的 (provider, model) 对（调用方走 resolveModelConfig 既有单源）
+   * @returns 判定：resolved / disabled / not_found / legacy
+   */
+  resolveModelEntitlement(ref: {
+    provider: string;
+    model: string;
+  }):
+    | { status: 'resolved'; offering: ModelOffering }
+    | { status: 'disabled'; offering: ModelOffering }
+    | { status: 'not_found' }
+    | { status: 'legacy' } {
+    if (this.countModelOfferings() === 0) return { status: 'legacy' };
+    const offering = this.findModelOfferingByRef(ref);
+    if (!offering) return { status: 'not_found' };
+    return offering.enabled
+      ? { status: 'resolved', offering }
+      : { status: 'disabled', offering };
+  }
+
+  /**
+   * 定义写入软校验（E1）：目录已启用时，definition 的全部 model 引用（含
+   * fallbackModels）必须可解析且条目 enabled（坏引用写入即拒）。无 resolver
+   * （onboarding 播种面）/ 无引用 / 目录空 = 不校验（fork 5a legacy 直通）。
+   * 写入拒码走 `registry_invalid_*` 族（HTTP 400，与 registry_invalid_definition
+   * 同语义——客户端可修正的输入错误，不是资源缺失）。
+   *
+   * @param definitionJson - definition JSON 文本（已过 requireJson）
+   * @throws registry_invalid_model_ref 引用不可解析 / 命中停用条目
+   */
+  private checkDefinitionModelRef(definitionJson: string): void {
+    if (!this.modelRefResolver) return;
+    let refs: { provider: string; model: string }[] | null;
+    try {
+      refs = this.modelRefResolver(definitionJson);
+    } catch (err) {
+      // resolver 解析失败 = 坏引用（resolveModelConfig fail-loud 穿透）：包装成写入拒
+      throw new Error(`registry_invalid_model_ref: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (!refs || refs.length === 0) return;
+    for (const ref of refs) {
+      const verdict = this.resolveModelEntitlement(ref);
+      if (verdict.status === 'not_found') {
+        throw new Error(
+          `registry_invalid_model_ref: ${ref.provider}/${ref.model} is not in the model catalog`,
+        );
+      }
+      if (verdict.status === 'disabled') {
+        throw new Error(
+          `registry_invalid_model_ref: ${ref.provider}/${ref.model} is catalogued but disabled`,
+        );
+      }
+    }
+  }
+
+  private requireModelOffering(offeringId: ModelOfferingId): ModelOffering {
+    const record = this.getModelOffering(offeringId);
+    if (!record) throw new Error(`registry_offering_not_found: ${offeringId}`);
+    return record;
+  }
+
+  private findModelOfferingByRef(ref: { provider: string; model: string }): ModelOffering | null {
+    const row = this.db.raw
+      .prepare('SELECT * FROM model_offerings WHERE provider_ref = ? AND model_id = ?')
+      .get(ref.provider, ref.model) as Record<string, unknown> | undefined;
+    return row ? mapOfferingRow(row) : null;
+  }
+
+  /** 目录是否已配置（fork 5a 判定：表非空 = 已配置，含全 disabled 行） */
+  private countModelOfferings(): number {
+    const row = this.db.raw.prepare('SELECT COUNT(*) AS n FROM model_offerings').get() as {
+      n: number;
+    };
+    return row.n;
+  }
+
   /**
    * agent 管理权断言（M1）：暴露单源闸供路由在副作用（物化撤销）前预检——
    * 防「先动副作用后拒权」。
@@ -511,7 +856,10 @@ export class RegistryService {
     if (touchesContent) {
       this.requireManageAuth(record, input.viewerUserId);
     }
-    if (patch.definition !== undefined) requireJson(patch.definition);
+    if (patch.definition !== undefined) {
+      requireJson(patch.definition);
+      this.checkDefinitionModelRef(patch.definition);
+    }
     if (patch.visibility !== undefined && !VISIBILITIES.includes(patch.visibility)) {
       throw new Error(`registry_invalid_visibility: ${patch.visibility}`);
     }

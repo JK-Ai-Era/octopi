@@ -94,3 +94,38 @@ export interface KnowledgeSource {
   name: string;
   createdAt: number;
 }
+
+/** 目录条目 id（对外稳定引用；agent definition 的 model 解析命中它） */
+export type ModelOfferingId = Branded<string, 'ModelOfferingId'>;
+
+/**
+ * 模型目录条目（E1，arch/enterprise-platform.md §2.1）——平台资产（不归任何租户，
+ * 与 knowledgeSources scope=platform 同构）。
+ *
+ * `providerRef`/`modelId` 是**平台面字段**（对接 `models.providers` 的机器/商业面）；
+ * 租户/用户可见序列化一律走 `TenantOfferingView`（不变量 6 精神：租户只见
+ * offeringId 与能力面，不见供给接线）。
+ */
+export interface ModelOffering {
+  offeringId: ModelOfferingId;
+  displayName: string;
+  /** 平台面：`models.providers` 的 key（供给接线，不出租户序列化） */
+  providerRef: string;
+  /** 平台面：provider `models[].id`（请求的 model 字段，不出租户序列化） */
+  modelId: string;
+  /** 能力回显（可选）：context 窗口 / 推理模型标记 */
+  contextWindow: number | null;
+  reasoning: boolean | null;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 租户/用户可见的 offering 视图（E1 不变量 6 测试锚：无 providerRef/modelId） */
+export interface TenantOfferingView {
+  offeringId: ModelOfferingId;
+  displayName: string;
+  contextWindow: number | null;
+  reasoning: boolean | null;
+  enabled: boolean;
+}

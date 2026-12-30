@@ -276,6 +276,8 @@ export const zh = {
   // 二层 IA 小分组子页（arch/settings-face.md §2；键名与 SUBGROUPS 声明对应）
   'settingsFace.subProviders': '提供商与模型',
   'settingsFace.subProvidersDesc': '模型供应商接入、API Key 与模型档位',
+  'settingsFace.subModelCatalog': '模型目录',
+  'settingsFace.subModelCatalogDesc': '平台供给清单：模型条目的增改停（租户权益勾选随 E2）',
   'settingsFace.subModelCall': '调用参数',
   'settingsFace.subModelCallDesc': '推理调用的通用参数与默认值',
   'settingsFace.subAgentsManage': 'Agents',
@@ -994,6 +996,8 @@ export const en: Record<keyof typeof zh, string> = {
   // Two-level IA subgroups (arch/settings-face.md §2; keys mirror the SUBGROUPS declaration)
   'settingsFace.subProviders': 'Providers & models',
   'settingsFace.subProvidersDesc': 'Model provider onboarding, API keys and model tiers',
+  'settingsFace.subModelCatalog': 'Model catalog',
+  'settingsFace.subModelCatalogDesc': 'Platform supply catalog: create/update/disable model offerings (tenant entitlements in E2)',
   'settingsFace.subModelCall': 'Call parameters',
   'settingsFace.subModelCallDesc': 'Common inference call parameters and defaults',
   'settingsFace.subAgentsManage': 'Agents',

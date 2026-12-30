@@ -134,6 +134,19 @@ export class RegistryDatabase {
         user_id    TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS model_offerings (
+        offering_id    TEXT PRIMARY KEY,
+        display_name   TEXT NOT NULL,
+        provider_ref   TEXT NOT NULL,
+        model_id       TEXT NOT NULL,
+        context_window INTEGER,
+        reasoning      INTEGER,
+        enabled        INTEGER NOT NULL DEFAULT 1,
+        created_at     INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL,
+        UNIQUE (provider_ref, model_id)
+      );
     `);
     // mounts.agent_ref（T3b）：session 挂载的反物化锚（消费会话所属 agent）；
     // 存量库补列

@@ -14,7 +14,7 @@ import { getConfigSection } from '@octopi-agent/engine/config-admin/section-regi
 import { makeDiagnosticId } from '@octopi-agent/engine/config-admin/error-copy.js';
 import { listProviderAccessModes, listProviderPresets } from '@octopi-agent/engine/config-admin/model-presets.js';
 import { KNOWLEDGE_SOURCE_KINDS } from '@octopi-agent/engine/harness/knowledge/location.js';
-import type { AgentId, BindingId, SessionPolicy, User, UserId } from '@octopi-agent/engine/harness/governance/registry/types.js';
+import type { AgentId, BindingId, ModelOfferingId, SessionPolicy, User, UserId } from '@octopi-agent/engine/harness/governance/registry/types.js';
 import { DEFAULT_TENANT_ID, PLATFORM_TENANT_ID } from '@octopi-agent/core/types.js';
 import { isKnowledgeLocationAllowed } from '@octopi-agent/engine/harness/knowledge/location.js';
 import { OnboardingService, OnboardingStepInvalidError } from './onboarding.js';
@@ -4021,6 +4021,116 @@ export class WebApiRouter {
     if (relativePath === '/registry/logout' && method === 'POST') {
       registry.revokeToken(token);
       return this.json(res, 200, { ok: true, data: { revoked: true } });
+    }
+
+    // ── 模型目录（E1，arch/enterprise-platform.md §6）：平台治理面 ──
+    // 全端点平台 admin 闸（fork 2a：平台管供给）；租户/用户面序列化（toTenantOfferingView）
+    // 随 E2 权益面板启用。providerRef/modelId 只出现在平台面响应（不变量 6 精神）。
+    if (relativePath === '/registry/offerings' && method === 'GET') {
+      if (!user.isPlatformAdmin) {
+        return this.json(res, 403, {
+          ok: false,
+          error: 'registry_forbidden: platform admins manage the model catalog',
+        });
+      }
+      return this.json(res, 200, { ok: true, data: registry.listModelOfferings() });
+    }
+
+    if (relativePath === '/registry/offerings' && method === 'POST') {
+      if (!user.isPlatformAdmin) {
+        return this.json(res, 403, {
+          ok: false,
+          error: 'registry_forbidden: platform admins manage the model catalog',
+        });
+      }
+      const body = await this.readBody(req);
+      if (
+        typeof body?.displayName !== 'string' ||
+        typeof body?.providerRef !== 'string' ||
+        typeof body?.modelId !== 'string'
+      ) {
+        return this.json(res, 400, {
+          ok: false,
+          error: 'displayName, providerRef and modelId are required strings',
+        });
+      }
+      if (
+        body.contextWindow !== undefined &&
+        !(typeof body.contextWindow === 'number' && Number.isInteger(body.contextWindow) && body.contextWindow > 0)
+      ) {
+        return this.json(res, 400, {
+          ok: false,
+          error: 'registry_invalid: contextWindow must be a positive integer',
+        });
+      }
+      try {
+        const offering = registry.createModelOffering({
+          displayName: body.displayName,
+          providerRef: body.providerRef,
+          modelId: body.modelId,
+          ...(typeof body.contextWindow === 'number' ? { contextWindow: body.contextWindow } : {}),
+          ...(typeof body.reasoning === 'boolean' ? { reasoning: body.reasoning } : {}),
+          ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+          // M3（评审 M5）：管理审计 actor = 调用面已知操作者
+          actorUserId: user.userId,
+        });
+        return this.json(res, 201, { ok: true, data: offering });
+      } catch (err) {
+        return sendError(err);
+      }
+    }
+
+    if (relativePath.startsWith('/registry/offerings/') && method === 'PATCH') {
+      if (!user.isPlatformAdmin) {
+        return this.json(res, 403, {
+          ok: false,
+          error: 'registry_forbidden: platform admins manage the model catalog',
+        });
+      }
+      const offeringId = relativePath.slice('/registry/offerings/'.length) as ModelOfferingId;
+      const body = await this.readBody(req);
+      const patch: {
+        displayName?: string;
+        providerRef?: string;
+        modelId?: string;
+        contextWindow?: number | null;
+        reasoning?: boolean | null;
+        enabled?: boolean;
+      } = {};
+      if (typeof body?.displayName === 'string') patch.displayName = body.displayName;
+      if (typeof body?.providerRef === 'string') patch.providerRef = body.providerRef;
+      if (typeof body?.modelId === 'string') patch.modelId = body.modelId;
+      if (body?.contextWindow === null) {
+        patch.contextWindow = null;
+      } else if (typeof body?.contextWindow === 'number') {
+        if (!Number.isInteger(body.contextWindow) || body.contextWindow <= 0) {
+          return this.json(res, 400, {
+            ok: false,
+            error: 'registry_invalid: contextWindow must be a positive integer',
+          });
+        }
+        patch.contextWindow = body.contextWindow;
+      }
+      if (body?.reasoning === null || typeof body?.reasoning === 'boolean') {
+        patch.reasoning = body.reasoning as boolean | null;
+      }
+      if (typeof body?.enabled === 'boolean') patch.enabled = body.enabled;
+      if (Object.keys(patch).length === 0) {
+        return this.json(res, 400, {
+          ok: false,
+          error: 'registry_invalid_patch: nothing to change',
+        });
+      }
+      try {
+        const offering = registry.updateModelOffering({
+          offeringId,
+          patch,
+          actorUserId: user.userId,
+        });
+        return this.json(res, 200, { ok: true, data: offering });
+      } catch (err) {
+        return sendError(err);
+      }
     }
 
     // ── 租户成员面（M1 管理面，fork 1b 轻量两级角色）：成员列表/加人/角色/移除/重置密码 ──
