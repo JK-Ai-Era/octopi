@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 type ServiceModule = typeof import('../packages/engine/src/harness/governance/registry/service.js');
 type AdmissionModule = typeof import('../packages/engine/src/harness/governance/registry/run-admission.js');
@@ -220,6 +221,42 @@ describe('E4 offeringType=feature 扩展位（schema only，不实现）', () =>
     try {
       const offering = reg.createModelOffering({ displayName: 'M', providerRef: 'p1', modelId: 'm1' });
       expect(offering.offeringType).toBe('model');
+    } finally {
+      reg.close();
+    }
+  });
+});
+
+describe('E4 schema 迁移（NIT-3：存量旧库补列）', () => {
+  it('users 无 status / model_offerings 无 offering_type 的旧库：迁移补列，存量行 status 缺省 active', async () => {
+    const dbPath = join(home, 'migrate.db');
+    // 手造 E4 之前 schema：users 无 status，model_offerings 无 offering_type
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(`
+      CREATE TABLE users (
+        user_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL UNIQUE,
+        is_platform_admin INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT 'member',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE model_offerings (
+        offering_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, provider_ref TEXT NOT NULL,
+        model_id TEXT NOT NULL, context_window INTEGER, reasoning INTEGER,
+        enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        UNIQUE (provider_ref, model_id)
+      );
+    `);
+    raw
+      .prepare(
+        "INSERT INTO users (user_id, tenant_id, name, is_platform_admin, role, created_at) VALUES ('u-old','t-old','olduser',0,'member',1)",
+      )
+      .run();
+    raw.close();
+    // 打开 RegistryService → 迁移补列（users.status / model_offerings.offering_type）
+    const reg = await svcMod.RegistryService.create({ dbPath });
+    try {
+      const u = reg.getUserByName('olduser');
+      expect(u).not.toBeNull();
+      expect(u!.status).toBe('active'); // 存量行缺省 active（无需回填）
     } finally {
       reg.close();
     }

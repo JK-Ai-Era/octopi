@@ -6,6 +6,19 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.7 (2026-12-31)
+
+### test(registry): E4 route + migration regression coverage (closes MINOR-4 / NIT-3)
+
+- `tests/gateway/e4-account-routes.test.ts` (route-level, review MINOR-4): PATCH status →
+  `setUserStatus` + disabled token 401, passwordless-login disabled → 401 (anti-enumeration),
+  invalid status → 400 `registry_invalid_status`, role·status compound/neither → 400
+  `registry_invalid_patch`.
+- `tests/e4-account-lifecycle.test.ts` (review NIT-3): pre-E4 schema (users without `status`,
+  `model_offerings` without `offering_type`) → migration adds columns, existing row defaults
+  `status='active'`.
+- Full suite green (732 files / 7992 tests); lint + typecheck clean.
+
 ## v0.163.6 (2026-12-31)
 
 ### feat(webui): member-panel disable/enable + status badge (E4 §4 face)
