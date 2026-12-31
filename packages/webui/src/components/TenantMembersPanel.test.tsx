@@ -152,6 +152,24 @@ describe('TenantMembersPanel — 管理动作', () => {
     expect(patch.body).toEqual({ role: 'admin' });
   });
 
+  it('停用：PATCH .../users/:id 传 {status: disabled}（confirm 后发出）', async () => {
+    stubFetch(defaultResponder);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<TenantMembersPanel />);
+    await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
+
+    // bob 行（status=active）的「停用」——alice 也是 active 也有「停用」，取第 2 个（u-mem）
+    fireEvent.click(screen.getAllByText('停用')[1]!);
+    await waitFor(() => {
+      const patch = calls.find(
+        (c) => c.method === 'PATCH' && c.url.endsWith('/registry/tenants/self/users/u-mem'),
+      );
+      expect(patch).toBeTruthy();
+    });
+    const patch = calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/registry/tenants/self/users/u-mem'))!;
+    expect(patch.body).toEqual({ status: 'disabled' });
+  });
+
   it('重置密码：POST .../password 传 {password}（回执后收起输入）', async () => {
     stubFetch(defaultResponder);
     render(<TenantMembersPanel />);

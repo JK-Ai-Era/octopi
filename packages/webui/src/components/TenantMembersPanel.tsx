@@ -137,6 +137,11 @@ function TenantMembersPanelBody(): JSX.Element {
               <span className="small muted">
                 {m.role === 'admin' ? t('tenantMembers.roleAdmin') : t('tenantMembers.roleMember')}
               </span>
+              {m.status === 'disabled' && (
+                <span className="small" style={{ color: 'var(--danger, #c33)' }}>
+                  {t('tenantMembers.statusDisabled')}
+                </span>
+              )}
               <span className="small muted">{fmtDate(m.createdAt)}</span>
               <span style={{ flex: 1 }} />
               <button
@@ -150,6 +155,23 @@ function TenantMembersPanelBody(): JSX.Element {
                 }
               >
                 {m.role === 'admin' ? t('tenantMembers.actionSetMember') : t('tenantMembers.actionSetAdmin')}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary small"
+                // 授权语义在 RegistryService 单源（最后活跃 admin 不可停）——UI 不复制判定，409 如实回执
+                disabled={busy}
+                onClick={() => {
+                  if (m.status === 'active') {
+                    if (window.confirm(t('tenantMembers.disableConfirm'))) {
+                      void run(() => client.registrySetUserStatus(m.userId, 'disabled'));
+                    }
+                  } else {
+                    void run(() => client.registrySetUserStatus(m.userId, 'active'));
+                  }
+                }}
+              >
+                {m.status === 'active' ? t('tenantMembers.actionDisable') : t('tenantMembers.actionEnable')}
               </button>
               <button
                 type="button"

@@ -6,6 +6,20 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.6 (2026-12-31)
+
+### feat(webui): member-panel disable/enable + status badge (E4 §4 face)
+
+- `TenantMembersPanel`: per-member **Disable/Enable** action (calls `registrySetUserStatus`;
+  disable behind a confirm) + a **disabled** status badge. Authorization semantics stay in
+  `RegistryService` (single source) — the UI surfaces the server's 409 (`registry_last_admin`)
+  rather than re-implementing the last-active-admin rule. Closes the §4:131 member-panel gap
+  registered in `enterprise-platform.md` §9 (E4 enforcement + API shipped in v0.163.5).
+- Bilingual i18n (`tenant-admin.ts` zh/en): `statusDisabled`, `actionDisable`, `actionEnable`,
+  `disableConfirm`.
+- Tests: `TenantMembersPanel.test.tsx` disable-action case (PATCH `{status:'disabled'}` behind
+  confirm). Full suite green (731 files / 7987 tests); lint + typecheck clean.
+
 ## v0.163.5 (2026-12-31)
 
 ### feat(registry): E4 account lifecycle — users.status, disabled 三闸, token-revocation closeout, offeringType extension slot
