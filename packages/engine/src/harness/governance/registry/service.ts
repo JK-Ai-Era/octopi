@@ -44,7 +44,13 @@ import type {
   TenantEntitlement,
   UserEntitlement,
   SubjectEntitlementVerdict,
+  QuotaPolicy,
+  QuotaPolicyId,
+  QuotaLimits,
+  QuotaState,
+  QuotaUsage,
 } from './types.js';
+import { evaluateQuota, quotaPeriodKey } from './quota.js';
 
 const VISIBILITIES: readonly AgentVisibility[] = ['private', 'tenant'];
 const SESSION_POLICIES: readonly SessionPolicy[] = ['per-user', 'per-chat', 'per-message'];
@@ -102,6 +108,26 @@ function mapUserEntitlementRow(row: Record<string, unknown>): UserEntitlement {
     offeringId: row.offering_id as ModelOfferingId,
     enabled: (row.enabled as number) === 1,
     quotaPolicyId: (row.quota_policy_id as string | null) ?? null,
+    createdAt: row.created_at as number,
+    updatedAt: row.updated_at as number,
+  };
+}
+
+function mapQuotaPolicyRow(row: Record<string, unknown>): QuotaPolicy {
+  let limits: QuotaLimits = {};
+  try {
+    limits = JSON.parse((row.limits as string) || '{}') as QuotaLimits;
+  } catch {
+    // 损坏 limits 不裸抛 SyntaxError（整链 500）；回退空 = 不限并显式降级
+    console.warn(`[registry] quota policy ${String(row.quota_policy_id)} has corrupt limits; treating as unlimited`);
+  }
+  return {
+    quotaPolicyId: row.quota_policy_id as QuotaPolicyId,
+    name: row.name as string,
+    period: row.period as QuotaPolicy['period'],
+    limits,
+    scope: row.scope as QuotaPolicy['scope'],
+    subjectId: row.subject_id as string,
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
   };
@@ -270,7 +296,9 @@ export interface RegistryAuditRecord {
     | 'offering_created'
     | 'offering_updated'
     | 'entitlement_set'
-    | 'entitlement_removed';
+    | 'entitlement_removed'
+    | 'quota_set'
+    | 'quota_removed';
   /** 操作者（null = 无主/自注册） */
   actorUserId: string | null;
   /** 目标归属租户 */
@@ -283,7 +311,8 @@ export interface RegistryAuditRecord {
     | 'knowledge_source'
     | 'model_offering'
     | 'tenant_entitlement'
-    | 'user_entitlement';
+    | 'user_entitlement'
+    | 'quota_policy';
   targetId: string;
   /** 动作关键字段（如 role 旧→新、purge 标志） */
   detail?: Record<string, unknown>;
@@ -1104,6 +1133,178 @@ export class RegistryService {
       .prepare('SELECT * FROM user_entitlements WHERE user_id = ? AND offering_id = ?')
       .get(userId, offeringId) as Record<string, unknown> | undefined;
     return row ? mapUserEntitlementRow(row) : null;
+  }
+
+  // ── E3 配额（arch/enterprise-platform.md §2.1/§3/§6-E3）：per-subject 周期总额 ──
+
+  /**
+   * 写入 / 更新配额策略（按 scope+subjectId upsert；每 subject 至多一份预算）。
+   * 绑定在 subject 维度（types.ts `QuotaPolicy` 对账注释）：不是 per-offering。
+   *
+   * @param input - scope（tenant|user）+ subjectId + name + limits（缺省单位 = 不限）
+   * @param actorUserId - 操作者（审计用；缺省 null）
+   * @returns 落库后的配额策略
+   * @throws registry_invalid_quota（scope 取值非法 / limits 非法）
+   */
+  setQuotaPolicy(
+    input: {
+      scope: 'tenant' | 'user';
+      subjectId: string;
+      name: string;
+      limits: QuotaLimits;
+      actorUserId?: string | null;
+    },
+  ): QuotaPolicy {
+    if (input.scope !== 'tenant' && input.scope !== 'user') {
+      throw new Error(`registry_invalid_quota: scope must be tenant|user, got ${input.scope}`);
+    }
+    const KNOWN_UNITS = new Set([
+      'uncached_input_tokens',
+      'output_tokens',
+      'llm_calls',
+      'cost',
+      'wall_clock_ms',
+      'tool_effects',
+    ]);
+    if (Array.isArray(input.limits) || typeof input.limits !== 'object' || input.limits === null) {
+      throw new Error('registry_invalid_quota: limits must be an object of unit→number');
+    }
+    for (const [unit, limit] of Object.entries(input.limits)) {
+      if (!KNOWN_UNITS.has(unit)) {
+        throw new Error(`registry_invalid_quota: unknown quota unit "${unit}"`);
+      }
+      if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 0) {
+        throw new Error(`registry_invalid_quota: limit for ${unit} must be a non-negative number`);
+      }
+    }
+    // 主体存在性（m10，fail-loud）：不给不存在的 tenant/user 建孤立策略
+    if (input.scope === 'tenant') {
+      if (!this.hasTenant(input.subjectId as TenantId)) {
+        throw new Error(`registry_tenant_not_found: ${input.subjectId}`);
+      }
+    } else if (!this.getUser(input.subjectId as UserId)) {
+      throw new Error(`registry_user_not_found: ${input.subjectId}`);
+    }
+    const now = Date.now();
+    const limitsJson = JSON.stringify(input.limits);
+    this.db.raw
+      .prepare(
+        `INSERT INTO quota_policies (quota_policy_id, name, period, limits, scope, subject_id, created_at, updated_at)
+         VALUES (?, ?, 'calendar-month', ?, ?, ?, ?, ?)
+         ON CONFLICT (scope, subject_id)
+         DO UPDATE SET name = excluded.name, limits = excluded.limits, updated_at = excluded.updated_at`,
+      )
+      .run(`qp_${randomUUID()}`, input.name, limitsJson, input.scope, input.subjectId, now, now);
+    this.recordAudit({
+      action: 'quota_set',
+      actorUserId: input.actorUserId ?? null,
+      tenantId:
+        input.scope === 'tenant'
+          ? input.subjectId
+          : (this.getUser(input.subjectId as UserId)?.tenantId ?? ''),
+      targetType: 'quota_policy',
+      targetId: `${input.scope}:${input.subjectId}`,
+      detail: { scope: input.scope, subjectId: input.subjectId, limits: input.limits },
+    });
+    const row = this.db.raw
+      .prepare('SELECT * FROM quota_policies WHERE scope = ? AND subject_id = ?')
+      .get(input.scope, input.subjectId) as Record<string, unknown> | undefined;
+    if (!row) throw new Error(`registry_invalid_quota: write lost for ${input.scope}:${input.subjectId}`);
+    return mapQuotaPolicyRow(row);
+  }
+
+  /** 按 id 读配额策略 */
+  getQuotaPolicy(quotaPolicyId: string): QuotaPolicy | null {
+    const row = this.db.raw
+      .prepare('SELECT * FROM quota_policies WHERE quota_policy_id = ?')
+      .get(quotaPolicyId) as Record<string, unknown> | undefined;
+    return row ? mapQuotaPolicyRow(row) : null;
+  }
+
+  /** 列出配额策略（管理看板）；可按 scope 过滤 */
+  listQuotaPolicies(scope?: 'tenant' | 'user'): QuotaPolicy[] {
+    const rows = (
+      scope
+        ? this.db.raw.prepare('SELECT * FROM quota_policies WHERE scope = ? ORDER BY created_at').all(scope)
+        : this.db.raw.prepare('SELECT * FROM quota_policies ORDER BY created_at').all()
+    ) as Record<string, unknown>[];
+    return rows.map(mapQuotaPolicyRow);
+  }
+
+  /**
+   * 删除配额策略（回到「无配额 = 不限」）。审计 `quota_removed`。
+   *
+   * @throws registry_quota_not_found（行不存在）
+   */
+  deleteQuotaPolicy(input: {
+    scope: 'tenant' | 'user';
+    subjectId: string;
+    actorUserId?: string | null;
+  }): void {
+    const row = this.db.raw
+      .prepare('SELECT * FROM quota_policies WHERE scope = ? AND subject_id = ?')
+      .get(input.scope, input.subjectId) as Record<string, unknown> | undefined;
+    if (!row) {
+      throw new Error(`registry_quota_not_found: ${input.scope}:${input.subjectId}`);
+    }
+    this.db.raw
+      .prepare('DELETE FROM quota_policies WHERE scope = ? AND subject_id = ?')
+      .run(input.scope, input.subjectId);
+    this.recordAudit({
+      action: 'quota_removed',
+      actorUserId: input.actorUserId ?? null,
+      tenantId:
+        input.scope === 'tenant'
+          ? input.subjectId
+          : (this.getUser(input.subjectId as UserId)?.tenantId ?? ''),
+      targetType: 'quota_policy',
+      targetId: `${input.scope}:${input.subjectId}`,
+      detail: { scope: input.scope, subjectId: input.subjectId },
+    });
+  }
+
+  /**
+   * 解析主体生效配额策略（两级：user 覆盖 ?? tenant 默认，§2.1「租户默认策略 + 用户覆盖
+   * 策略」）。无账号主体（userId=null）只看 tenant；两者皆无 = 无配额（legacy 不限）。
+   *
+   * @param subject - 主体（tenantId + userId|null）
+   * @returns 生效 QuotaPolicy（含 limits）；无 = null
+   */
+  resolveEffectiveQuotaPolicy(subject: {
+    tenantId: string;
+    userId: string | null;
+  }): QuotaPolicy | null {
+    if (subject.userId) {
+      const u = this.db.raw
+        .prepare('SELECT * FROM quota_policies WHERE scope = \'user\' AND subject_id = ?')
+        .get(subject.userId) as Record<string, unknown> | undefined;
+      if (u) return mapQuotaPolicyRow(u);
+    }
+    const t = this.db.raw
+      .prepare('SELECT * FROM quota_policies WHERE scope = \'tenant\' AND subject_id = ?')
+      .get(subject.tenantId) as Record<string, unknown> | undefined;
+    return t ? mapQuotaPolicyRow(t) : null;
+  }
+
+  /**
+   * 主体本周期配额状态单源（§3 `quotaState(subject)`）：生效策略 + 已用 → `evaluateQuota`。
+   * **已用由调用方注入**（usage.db 是 gateway 单写者，registry 不背用量存储）——准入、
+   * run 内注入、看板三处同一实现，只换 `used` 来源。
+   *
+   * @param subject - 主体
+   * @param used - 本周期已用（usage 台账聚合，逐单位）
+   * @param at - 周期锚定时刻（缺省现在；归属 periodKey）
+   * @returns QuotaState（policyId=null = 无配额，exhausted 恒 false）
+   */
+  quotaStateFor(
+    subject: { tenantId: string; userId: string | null },
+    used: QuotaUsage,
+    at: number = Date.now(),
+  ): QuotaState {
+    const policy = this.resolveEffectiveQuotaPolicy(subject);
+    const periodKey = quotaPeriodKey(at);
+    if (!policy) return evaluateQuota({}, used, periodKey, null);
+    return evaluateQuota(policy.limits, used, periodKey, policy.quotaPolicyId);
   }
 
   /** 目录是否已配置（fork 5a 判定：表非空 = 已配置，含全 disabled 行） */

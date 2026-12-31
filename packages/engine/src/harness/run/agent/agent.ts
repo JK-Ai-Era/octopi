@@ -360,6 +360,14 @@ export class Agent {
       steeringExtras?: () => Promise<Message[]>;
       /** 本 Run 的工具部分输出通道（tool.exec.update 展示事件的发射端） */
       onToolUpdate?: AgentLoopConfig['onToolUpdate'];
+      /** E3 per-run 配额注入：剩余配额天花板 + quota 人话（透传 runAgentWithReliability） */
+      policyUnits?: {
+        maxCost?: number;
+        maxUncachedInputTokens?: number;
+        maxOutputTokens?: number;
+        maxLlmCalls?: number;
+      };
+      policyMessage?: string;
       /** @deprecated 旧路径：仅绑定 provider */
       model?: ModelProvider;
       /** @deprecated 旧路径：仅窗口 */
@@ -476,6 +484,8 @@ export class Agent {
     }
     let gen = runAgentWithReliability(context, config, harness, signal, {
       toolRuntime: runScope.toolRuntime,
+      ...(options?.policyUnits ? { policyUnits: options.policyUnits } : {}),
+      ...(options?.policyMessage ? { policyMessage: options.policyMessage } : {}),
     });
     gen = withRunScope(runScope, gen);
     gen = withAgentRunHooks(this._extensionHooks, runScope, context, signal, gen);

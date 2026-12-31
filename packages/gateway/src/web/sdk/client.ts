@@ -4110,6 +4110,51 @@ export class OctopiClient {
     );
   }
 
+  // ── E3 用量看板 + 自助用量 + 配额（arch/enterprise-platform.md §6-E3 判据 2）──
+
+  /** 自助用量（member 只读）：我的本周期用量与剩余配额 */
+  async usageSelf(period?: string): Promise<UsageSelfDto> {
+    const q = period ? `?period=${encodeURIComponent(period)}` : '';
+    const res = await this.getJson<{ ok: boolean; data: UsageSelfDto }>(`/usage/self${q}`);
+    return res.data;
+  }
+
+  /** 用量看板（平台/租户 admin）：按用户 + 按模型聚合 + 每用户配额状态 */
+  async usageSummary(period?: string): Promise<UsageSummaryDto> {
+    const q = period ? `?period=${encodeURIComponent(period)}` : '';
+    const res = await this.getJson<{ ok: boolean; data: UsageSummaryDto }>(`/usage/summary${q}`);
+    return res.data;
+  }
+
+  /** 配额策略列表（admin；租户 admin 只见本租户默认策略） */
+  async registryListQuotaPolicies(): Promise<RegistryQuotaPolicyDto[]> {
+    const res = await this.getJson<{ ok: boolean; data: RegistryQuotaPolicyDto[] }>(
+      '/registry/quota-policies',
+    );
+    return res.data;
+  }
+
+  /** 设置配额策略（upsert；per-subject 周期总额） */
+  async registrySetQuota(payload: {
+    scope: 'tenant' | 'user';
+    subjectId: string;
+    name: string;
+    limits: Record<string, number>;
+  }): Promise<RegistryQuotaPolicyDto> {
+    const res = await this.putJson<{ ok: boolean; data: RegistryQuotaPolicyDto }>(
+      '/registry/quota',
+      payload,
+    );
+    return res.data;
+  }
+
+  /** 删除配额策略（回到「无配额 = 不限」） */
+  async registryDeleteQuota(scope: 'tenant' | 'user', subjectId: string): Promise<void> {
+    await this.deleteJson(
+      `/registry/quota?scope=${encodeURIComponent(scope)}&subjectId=${encodeURIComponent(subjectId)}`,
+    );
+  }
+
   /** 加人（租户 admin / 平台 admin） */
   async registryAddMember(payload: {
     name: string;
@@ -4363,6 +4408,67 @@ export interface RegistryUserEntitlementsViewDto {
   entitlements: RegistryUserEntitlementDto[];
   tenantEntitlements: RegistryTenantEntitlementDto[];
   catalog: RegistryTenantOfferingViewDto[];
+}
+
+/** E3 配额逐单位状态（quota_exceeded / 看板剩余） */
+export interface QuotaUnitStateDto {
+  unit: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  exhausted: boolean;
+}
+
+/** E3 主体本周期配额状态（policyId null = 无配额不限） */
+export interface QuotaStateDto {
+  periodKey: string;
+  policyId: string | null;
+  units: QuotaUnitStateDto[];
+  exhausted: boolean;
+  exhaustedUnit: string | null;
+}
+
+/** E3 本周期已用（逐单位） */
+export interface QuotaUsageDto {
+  uncached_input_tokens?: number;
+  output_tokens?: number;
+  llm_calls?: number;
+}
+
+/** E3 自助用量（member 只读） */
+export interface UsageSelfDto {
+  periodKey: string;
+  usage: QuotaUsageDto;
+  quota: QuotaStateDto | null;
+}
+
+/** E3 用量看板（平台/租户 admin） */
+export interface UsageSummaryDto {
+  periodKey: string;
+  byUser: Array<{
+    userId: string | null;
+    tenantId: string | null;
+    usage: QuotaUsageDto;
+    quota: QuotaStateDto | null;
+  }>;
+  byOffering: Array<{
+    offeringId: string | null;
+    llmCalls: number;
+    inputUncachedTokens: number;
+    outputTokens: number;
+  }>;
+}
+
+/** E3 配额策略（per-subject 周期总额） */
+export interface RegistryQuotaPolicyDto {
+  quotaPolicyId: string;
+  name: string;
+  period: string;
+  limits: Record<string, number>;
+  scope: 'tenant' | 'user';
+  subjectId: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface RegistryTenantDto {

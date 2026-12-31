@@ -280,6 +280,8 @@ export const zh = {
   'settingsFace.subModelCatalogDesc': '平台供给清单：模型条目的增改停',
   'settingsFace.subModelEntitlements': '模型权益',
   'settingsFace.subModelEntitlementsDesc': '租户集勾选（平台可见目录内）与账号集收窄',
+  'settingsFace.subUsage': '用量看板',
+  'settingsFace.subUsageDesc': '本周期用量按人/模型聚合、剩余配额与自助用量',
   'settingsFace.subModelCall': '调用参数',
   'settingsFace.subModelCallDesc': '推理调用的通用参数与默认值',
   'settingsFace.subAgentsManage': 'Agents',
@@ -1003,6 +1005,8 @@ export const en: Record<keyof typeof zh, string> = {
   'settingsFace.subModelEntitlements': 'Model entitlements',
   'settingsFace.subModelEntitlementsDesc':
     'Tenant set selection (within the platform-visible catalog) and per-account narrowing',
+  'settingsFace.subUsage': 'Usage dashboard',
+  'settingsFace.subUsageDesc': 'Per-user / per-model usage, remaining quota and self-service usage',
   'settingsFace.subModelCall': 'Call parameters',
   'settingsFace.subModelCallDesc': 'Common inference call parameters and defaults',
   'settingsFace.subAgentsManage': 'Agents',

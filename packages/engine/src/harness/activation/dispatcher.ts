@@ -55,6 +55,9 @@ export class SessionRunnerDispatcher implements RunDispatcher {
       ...(req.rightsCeiling === undefined ? {} : { rightsCeiling: req.rightsCeiling }),
       // 无人值守在场性（委派继承位）：随 RunRequest 透传到 Runner 判据（缺省=按 actorType 推导）
       ...(req.unattended === true ? { unattended: true as const } : {}),
+      // E3 per-run 配额注入：剩余配额换算注入 budgetPolicy.units（缺省不注入）
+      ...(req.quotaRemaining === undefined ? {} : { policyUnits: req.quotaRemaining }),
+      ...(req.quotaMessage === undefined ? {} : { policyMessage: req.quotaMessage }),
       ...(req.actorId === undefined && req.actorType === undefined && req.tenantId === undefined ? {} : {
         principal: {
           ...(req.actorId === undefined ? {} : { actorId: req.actorId }),

@@ -169,6 +169,18 @@ export class RegistryDatabase {
         updated_at      INTEGER NOT NULL,
         PRIMARY KEY (user_id, offering_id)
       );
+
+      CREATE TABLE IF NOT EXISTS quota_policies (
+        quota_policy_id TEXT PRIMARY KEY,
+        name            TEXT NOT NULL,
+        period          TEXT NOT NULL DEFAULT 'calendar-month',
+        limits          TEXT NOT NULL DEFAULT '{}',
+        scope           TEXT NOT NULL,
+        subject_id      TEXT NOT NULL,
+        created_at      INTEGER NOT NULL,
+        updated_at      INTEGER NOT NULL,
+        UNIQUE (scope, subject_id)
+      );
     `);
     // mounts.agent_ref（T3b）：session 挂载的反物化锚（消费会话所属 agent）；
     // 存量库补列

@@ -340,6 +340,18 @@ export interface RunConfig {
    * 未设置 = 不管理（Provider 服务端默认）；`off` = 显式关闭。
    */
   thinkingLevel?: import('@octopi-agent/core/types.js').ThinkingLevel;
+  /**
+   * E3 per-run 配额注入（arch/enterprise-platform.md §3 run 内）：剩余配额天花板，
+   * 透传 agent.run → runAgentWithReliability（min 合并进 policyUnits）。
+   */
+  policyUnits?: {
+    maxCost?: number;
+    maxUncachedInputTokens?: number;
+    maxOutputTokens?: number;
+    maxLlmCalls?: number;
+  };
+  /** 配额触达人话（run 内 policy_stopped 文案） */
+  policyMessage?: string;
 }
 
 /**
@@ -2531,6 +2543,9 @@ export class SessionAwareRunner {
         resolvedModel: resolvedModel ?? undefined,
         context: runContext,
         runScope,
+        // E3 per-run 配额注入：剩余配额天花板 + quota 人话 → runAgentWithReliability
+        ...(effectiveRunConfig.policyUnits ? { policyUnits: effectiveRunConfig.policyUnits } : {}),
+        ...(effectiveRunConfig.policyMessage ? { policyMessage: effectiveRunConfig.policyMessage } : {}),
         consumeMessages: async (): Promise<Message[]> => {
           const injected: Message[] = [];
           if (inboxRun) {

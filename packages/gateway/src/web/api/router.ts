@@ -281,7 +281,7 @@ export class WebApiRouter {
       }
 
       // ── 租户与定义面（arch/multi-tenancy.md T1b）：注册/登录 + registry CRUD ──
-      if (relativePath.startsWith('/registry')) {
+      if (relativePath.startsWith('/registry') || relativePath.startsWith('/usage')) {
         return await this.handleRegistry(req, res, relativePath, method);
       }
 
@@ -4023,6 +4023,129 @@ export class WebApiRouter {
     if (relativePath === '/registry/logout' && method === 'POST') {
       registry.revokeToken(token);
       return this.json(res, 200, { ok: true, data: { revoked: true } });
+    }
+
+    // ── E3 用量看板 + 自助用量（arch/enterprise-platform.md §6-E3 判据 2）──
+    // 看板数字来自 usage_records 聚合（可重建投影）；quota 状态走 registry.quotaStateFor 单源。
+    {
+      const periodRaw = new URL(req.url ?? '', 'http://x').searchParams.get('period');
+      // 周期格式校验（M2）：只认 YYYY-MM，非法 400（不回显任意串）
+      if (periodRaw !== null && !/^\d{4}-\d{2}$/.test(periodRaw)) {
+        return this.json(res, 400, { ok: false, error: 'invalid period: expected YYYY-MM' });
+      }
+      const period = periodRaw ?? undefined;
+      if (relativePath === '/usage/self' && method === 'GET') {
+        return this.json(res, 200, {
+          ok: true,
+          data: this.gateway.usageSelf(user.userId, user.tenantId, period),
+        });
+      }
+      if (relativePath === '/usage/summary' && method === 'GET') {
+        const isTenantAdmin = user.isPlatformAdmin || user.role === 'admin';
+        if (!isTenantAdmin) {
+          return this.json(res, 403, {
+            ok: false,
+            error: 'registry_forbidden: usage summary is admin-only',
+          });
+        }
+        const tenantFilter = user.isPlatformAdmin ? undefined : user.tenantId;
+        return this.json(res, 200, {
+          ok: true,
+          data: this.gateway.usageDashboard(period, tenantFilter),
+        });
+      }
+    }
+
+    // ── E3 配额策略（平台/租户 admin）：per-subject 周期总额定义 + 绑定 ──
+    {
+      const isQuotaAdmin = user.isPlatformAdmin || user.role === 'admin';
+      if (relativePath === '/registry/quota-policies' && method === 'GET') {
+        if (!isQuotaAdmin) {
+          return this.json(res, 403, { ok: false, error: 'registry_forbidden: quota is admin-only' });
+        }
+        const all = registry.listQuotaPolicies();
+        // 租户 admin 只见本租户默认策略 + 本租户用户的覆盖策略（可管即可列，不泄漏跨租户）
+        const visible = user.isPlatformAdmin
+          ? all
+          : all.filter(
+              (p) =>
+                (p.scope === 'tenant' && p.subjectId === user.tenantId) ||
+                (p.scope === 'user' &&
+                  (registry.getUser(p.subjectId as never)?.tenantId ?? null) === user.tenantId),
+            );
+        return this.json(res, 200, { ok: true, data: visible });
+      }
+      if (relativePath === '/registry/quota' && method === 'PUT') {
+        if (!isQuotaAdmin) {
+          return this.json(res, 403, { ok: false, error: 'registry_forbidden: quota is admin-only' });
+        }
+        const body = await this.readBody(req);
+        if (
+          (body?.scope !== 'tenant' && body?.scope !== 'user') ||
+          typeof body?.subjectId !== 'string' ||
+          typeof body?.name !== 'string' ||
+          typeof body?.limits !== 'object' ||
+          body?.limits === null
+        ) {
+          return this.json(res, 400, {
+            ok: false,
+            error: 'scope (tenant|user), subjectId, name and limits are required',
+          });
+        }
+        // 租户 admin 只能配本租户/本租户用户（平台 admin 不限）
+        if (!user.isPlatformAdmin) {
+          if (body.scope === 'tenant' && body.subjectId !== user.tenantId) {
+            return this.json(res, 403, { ok: false, error: 'registry_forbidden: cross-tenant quota' });
+          }
+          if (body.scope === 'user') {
+            const target = registry.getUser(body.subjectId as never);
+            if (!target || target.tenantId !== user.tenantId) {
+              return this.json(res, 403, { ok: false, error: 'registry_forbidden: cross-tenant quota' });
+            }
+          }
+        }
+        try {
+          const policy = registry.setQuotaPolicy({
+            scope: body.scope,
+            subjectId: body.subjectId,
+            name: body.name,
+            limits: body.limits,
+            actorUserId: user.userId,
+          });
+          return this.json(res, 200, { ok: true, data: policy });
+        } catch (err) {
+          return sendError(err);
+        }
+      }
+      if (relativePath === '/registry/quota' && method === 'DELETE') {
+        if (!isQuotaAdmin) {
+          return this.json(res, 403, { ok: false, error: 'registry_forbidden: quota is admin-only' });
+        }
+        const q = new URL(req.url ?? '', 'http://x').searchParams;
+        const scope = q.get('scope');
+        const subjectId = q.get('subjectId');
+        if ((scope !== 'tenant' && scope !== 'user') || !subjectId) {
+          return this.json(res, 400, { ok: false, error: 'scope (tenant|user) and subjectId required' });
+        }
+        // 租户 admin 只能删本租户/本租户用户（fail-closed，同 PUT）
+        if (!user.isPlatformAdmin) {
+          if (scope === 'tenant' && subjectId !== user.tenantId) {
+            return this.json(res, 403, { ok: false, error: 'registry_forbidden: cross-tenant quota' });
+          }
+          if (scope === 'user') {
+            const target = registry.getUser(subjectId as never);
+            if (!target || target.tenantId !== user.tenantId) {
+              return this.json(res, 403, { ok: false, error: 'registry_forbidden: cross-tenant quota' });
+            }
+          }
+        }
+        try {
+          registry.deleteQuotaPolicy({ scope, subjectId, actorUserId: user.userId });
+          return this.json(res, 200, { ok: true, data: { deleted: true } });
+        } catch (err) {
+          return sendError(err);
+        }
+      }
     }
 
     // ── 模型目录（E1，arch/enterprise-platform.md §6）：平台治理面 ──

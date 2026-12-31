@@ -6,6 +6,44 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.4 (2026-12-31)
+
+### feat(governance): E3 quota & metering — per-subject period budgets, usage ledger, dual-point enforcement, usage dashboard
+
+- **Data model** (`arch/enterprise-platform.md` §2.1/§2.2): new `quota_policies`
+  (per-subject period totals, `scope+subject_id` unique, two-level user??tenant
+  resolution) + `usage_records` in `usage.db` (single writer = gateway). Quota
+  semantics is "how much this user/tenant may burn this period" (§1 orthogonality
+  + §3 `quotaState(userId)`) — **not** per-offering; the reserved per-offering
+  `quota_policy_id` columns stay null (future per-model granularity).
+- **Metering** (zero new measurement points): `remoteExecute` captures the run-end
+  `usageLedger` snapshot (`run.guard.metrics`) and persists it with the attribution
+  triad (tenantId/userId/periodKey) + offeringId → `usage_records`. Ledger is the
+  truth; dashboard is a rebuildable projection.
+- **Admission enforcement** (`quota_exceeded`, criterion ①): `createRunAdmissionChecker`
+  now checks `quotaStateFor` after entitlements (independent of catalog/ref);
+  over-quota registry runs are rejected at dispatch (fail-loud, unit/used/limit/period
+  in the message).
+- **Run-internal enforcement** (criterion ①): remaining quota is converted into a
+  per-run `policyUnits` ceiling injected via `RunRequest.quotaRemaining` → dispatcher →
+  Runner → `runAgentWithReliability` (min-merged, "tighten-only"). Reuses the P2/P3
+  control ladder (wrap-up → stop → `policy_stopped`) with an honest quota message
+  (only attributed when the quota ceiling is the binding constraint).
+- **Usage dashboard** (criterion ②): `/usage/self` (member, read-only) + `/usage/summary`
+  (platform/tenant admin, tenant-filtered) + `/registry/quota*` (admin CRUD) + SDK +
+  `UsageDashboardPanel` (bilingual, settings-face two-level IA). Ledger aggregation
+  equals dashboard numbers (rebuildable).
+- **Review (Tester)**: fixed 2 BLOCKER (metering event-type mismatch `run.guard.metrics`;
+  `/usage/*` routing → 404) + 5 MAJOR (cross-tenant `usageByOffering` leak, period
+  mismatch, quota-message mis-attribution, silent metering gap / handle leak, test
+  harness cast) + selected MINORs (limits unit whitelist, tenant-scoped usage lookup,
+  audit tenant attribution, barrel export, dashboard unit display, limits parse guard,
+  subject-existence validation). Spec boundaries registered in §9 (cost/unit policy,
+  period anchor, no-tenant runs, export).
+- Tests: `tests/e3-quota.test.ts` (quota eval, two-level resolution, admission reject,
+  ledger=dashboard aggregation, injection→policy event) + `tests/gateway/usage-quota-routes.test.ts`
+  (routing/auth/cross-tenant/period). Full suite green (728 files / 7969 tests).
+
 ## v0.163.3 (2026-12-31)
 
 ### fix(tools): file_search exact counts for single-file searches (+ honest exactness flag)

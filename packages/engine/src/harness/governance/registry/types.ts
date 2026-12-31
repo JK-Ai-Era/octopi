@@ -184,3 +184,82 @@ export type SubjectEntitlementVerdict =
   | { status: 'disabled'; offering: ModelOffering }
   | { status: 'not_found' }
   | { status: 'legacy' };
+
+// ── E3 配额（arch/enterprise-platform.md §2.1/§3/§6-E3）──
+
+/** 配额策略 id（对外稳定引用） */
+export type QuotaPolicyId = Branded<string, 'QuotaPolicyId'>;
+
+/**
+ * 配额计量单位（fork 3a：tokens 分项起步；词汇与 budgetPolicy.units 同组，不新造）。
+ * cost/wall_clock_ms/tool_effects 保留位——pricing 接好 / 需要时启用，MVP 不执法。
+ */
+export type QuotaUnit =
+  | 'uncached_input_tokens'
+  | 'output_tokens'
+  | 'llm_calls'
+  | 'cost'
+  | 'wall_clock_ms'
+  | 'tool_effects';
+
+/** 配额上限（unit → 每周期上限；缺省单位 = 不限） */
+export type QuotaLimits = Partial<Record<QuotaUnit, number>>;
+
+/** 本周期已用（unit → 累计；与 QuotaLimits 同词汇） */
+export type QuotaUsage = Partial<Record<QuotaUnit, number>>;
+
+/** 配额周期：MVP 仅 calendar-month（'YYYY-MM'） */
+export type QuotaPeriod = 'calendar-month';
+
+/**
+ * 配额策略定义（E3）。**per-subject 周期总额**语义（§1 正交表「这个人/租户这个周期
+ * 最多烧多少」+ §3 `quotaState(userId)`）——不是 per-offering。
+ *
+ * **绑定对账（实施期定，勿读成 §2.1 草图原样）**：§2.1 草图把 `quotaPolicyId` 挂在
+ * per-offering 的 `tenant/user_entitlements` 上，但那无法表达「这个人本月总额」（多模型
+ * 各自封顶 ≠ 跨模型总额封顶）。故绑定落在 subject 维度：`scope`+`subject_id` 唯一定位
+ * 「这个租户/用户的预算」。entitlement 两表的 `quota_policy_id` 预留列**留作将来
+ * per-offering 粒度**，本期恒 null（登记边界）。
+ *
+ * `scope`+`subject_id` UNIQUE：每个 subject 至多一份预算。两级语义（§2.1「租户默认
+ * 策略 + 用户覆盖策略」）在 `resolveEffectiveQuota` 里解析：user 预算 ?? tenant 默认预算。
+ */
+export interface QuotaPolicy {
+  quotaPolicyId: QuotaPolicyId;
+  name: string;
+  period: QuotaPeriod;
+  limits: QuotaLimits;
+  /** 绑定主体类型：tenant=租户默认预算 / user=用户覆盖预算 */
+  scope: 'tenant' | 'user';
+  /** 绑定主体 id（tenantId 或 userId）；与 scope 唯一 */
+  subjectId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * 单单位配额状态（人话可读；§3 执法码 `quota_exceeded` 带 unit/used/limit/period）。
+ */
+export interface QuotaUnitState {
+  unit: QuotaUnit;
+  used: number;
+  limit: number;
+  remaining: number;
+  /** 该单位是否已用尽（used >= limit） */
+  exhausted: boolean;
+}
+
+/**
+ * 主体本周期配额状态（`quotaState(subject)` 单源输出）。
+ * `policyId === null` = 无配额（legacy 直通 / 不限）。
+ */
+export interface QuotaState {
+  periodKey: string;
+  policyId: QuotaPolicyId | null;
+  /** 逐单位状态（仅配置了上限的单位）；空 = 无上限 */
+  units: QuotaUnitState[];
+  /** 任一单位已用尽（准入拒 / run 内 wrap-up→stop 的判据） */
+  exhausted: boolean;
+  /** 触发 exhausted 的单位（人话文案用）；未耗尽 = null */
+  exhaustedUnit: QuotaUnit | null;
+}

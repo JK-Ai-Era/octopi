@@ -23,7 +23,8 @@
  */
 
 import type { RegistryService } from './service.js';
-import type { EntitlementSubject } from './types.js';
+import type { EntitlementSubject, QuotaUsage } from './types.js';
+import { quotaExceededMessage } from './quota.js';
 
 /** checker 输入 = 派发面准入原料（registry 域不反向依赖 activation 类型） */
 export interface RunAdmissionInput {
@@ -43,39 +44,68 @@ export interface RunAdmissionInput {
 /** run 准入判定：throw Error（执法码族开头）= 拒绝启动 */
 export type RunAdmissionChecker = (input: RunAdmissionInput) => void;
 
+/** createRunAdmissionChecker 可选依赖（E3 配额：usage.db 是 gateway 单写者，已用注入） */
+export interface RunAdmissionDeps {
+  /**
+   * 主体本周期已用（逐单位聚合，来自 usage 台账）。缺省 = 不执法配额（E2 only）。
+   * registry 不背用量存储——由派发面（gateway）注入 usage.db 聚合结果。
+   */
+  quotaUsed?: (subject: EntitlementSubject) => QuotaUsage;
+  /** 周期锚定时刻（测试注入；缺省 Date.now()） */
+  now?: () => number;
+}
+
 /**
- * 构造 run 准入 checker（E2）。
+ * 构造 run 准入 checker（E2 权益 + E3 配额，同点同链）。
  *
- * @param registry - 权益判定单源（`resolveSubjectEntitlement`）
- * @returns checker；命中 `model_not_found` / `offering_disabled` / `model_not_entitled`
- *   时 throw（fail-loud，run 不启动）
+ * 执法顺序：权益（model_not_found/offering_disabled/model_not_entitled）→ 配额
+ * （quota_exceeded）。配额是 per-subject 周期总额，与 model ref 无关——即便目录未配
+ * 置（legacy）/无主 model ref，registry 托管 run 仍判配额（预算独立于目录）。
+ *
+ * @param registry - 权益/配额判定单源（`resolveSubjectEntitlement` + `quotaStateFor`）
+ * @param deps - 可选配额已用注入（见 RunAdmissionDeps）
+ * @returns checker；命中执法码族时 throw（fail-loud，run 不启动）
  */
-export function createRunAdmissionChecker(registry: RegistryService): RunAdmissionChecker {
+export function createRunAdmissionChecker(
+  registry: RegistryService,
+  deps?: RunAdmissionDeps,
+): RunAdmissionChecker {
   return (input) => {
     if (!input.registryManaged) return;
-    const ref = input.ref ?? undefined;
-    if (!ref || !input.tenantId) return;
+    if (!input.tenantId) return;
     const userId = input.userId ?? null;
     const subject: EntitlementSubject = {
       tenantId: input.tenantId as EntitlementSubject['tenantId'],
       userId: (userId ?? null) as EntitlementSubject['userId'],
     };
-    const verdict = registry.resolveSubjectEntitlement(subject, ref);
-    switch (verdict.status) {
-      case 'not_found':
-        // 脱敏：不回显供给坐标（不变量 6）；displayName 是租户可见面
-        throw new Error(`model_not_found: requested model is not in the model catalog`);
-      case 'disabled':
-        throw new Error(
-          `offering_disabled: ${verdict.offering.displayName} is disabled in the model catalog`,
-        );
-      case 'not_entitled':
-        throw new Error(
-          `model_not_entitled: ${verdict.offering.displayName} is not entitled for this ${verdict.reason === 'tenant_set' ? 'tenant' : 'account'}`,
-        );
-      case 'legacy':
-      case 'resolved':
-        return;
+    // E2 权益（仅当有主 model ref；legacy/no-ref 跳过权益但仍判配额）
+    const ref = input.ref ?? undefined;
+    if (ref) {
+      const verdict = registry.resolveSubjectEntitlement(subject, ref);
+      switch (verdict.status) {
+        case 'not_found':
+          // 脱敏：不回显供给坐标（不变量 6）；displayName 是租户可见面
+          throw new Error(`model_not_found: requested model is not in the model catalog`);
+        case 'disabled':
+          throw new Error(
+            `offering_disabled: ${verdict.offering.displayName} is disabled in the model catalog`,
+          );
+        case 'not_entitled':
+          throw new Error(
+            `model_not_entitled: ${verdict.offering.displayName} is not entitled for this ${verdict.reason === 'tenant_set' ? 'tenant' : 'account'}`,
+          );
+        case 'legacy':
+        case 'resolved':
+          break;
+      }
+    }
+    // E3 配额（per-subject 周期总额，独立于目录/权益）：已用由派发面注入
+    if (deps?.quotaUsed) {
+      const used = deps.quotaUsed(subject);
+      const quotaState = registry.quotaStateFor(subject, used, deps.now ? deps.now() : Date.now());
+      if (quotaState.exhausted) {
+        throw new Error(quotaExceededMessage(quotaState));
+      }
     }
   };
 }

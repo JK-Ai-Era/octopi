@@ -132,6 +132,19 @@ export interface RunRequest {
    * 缺省 = 由 actorType 推导（判据单源在 Runner）。
    */
   unattended?: boolean;
+  /**
+   * E3 per-run 配额注入（arch/enterprise-platform.md §3 run 内）：gateway 派发期算出的
+   * 剩余配额天花板，换算注入 budgetPolicy.units（P3 enforcement + P2 控制梯 →
+   * `policy_stopped`）。缺省 = 不注入（E2/E3 前语义）。
+   */
+  quotaRemaining?: {
+    maxCost?: number;
+    maxUncachedInputTokens?: number;
+    maxOutputTokens?: number;
+    maxLlmCalls?: number;
+  };
+  /** 配额触达人话（run 内 policy_stopped 文案） */
+  quotaMessage?: string;
 }
 
 /** Run audit record (Principal fields reserved — I6) */

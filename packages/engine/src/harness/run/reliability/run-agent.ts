@@ -180,6 +180,31 @@ function estimateCost(
   return inputCost + cachedCost + outputCost;
 }
 
+/**
+ * E3 per-run 配额注入合并：注入的剩余配额与 harness 配置 policyUnits 取逐单位 min
+ * （只能收紧不能放宽，对齐 rightsCeiling 精神）。缺省单位沿用另一侧。
+ *
+ * @param configured - harness 配置的 policyUnits（可空）
+ * @param injected - per-run 注入的剩余配额天花板
+ * @returns 合并后的 policyUnits（逐单位 min）
+ */
+function mergeMinPolicyUnits(
+  configured: ReliabilityConfig['policyUnits'],
+  injected: ReliabilityConfig['policyUnits'],
+): NonNullable<ReliabilityConfig['policyUnits']> {
+  const pickMin = (a?: number, b?: number): number | undefined => {
+    if (a === undefined) return b;
+    if (b === undefined) return a;
+    return Math.min(a, b);
+  };
+  return {
+    maxCost: pickMin(configured?.maxCost, injected?.maxCost),
+    maxUncachedInputTokens: pickMin(configured?.maxUncachedInputTokens, injected?.maxUncachedInputTokens),
+    maxOutputTokens: pickMin(configured?.maxOutputTokens, injected?.maxOutputTokens),
+    maxLlmCalls: pickMin(configured?.maxLlmCalls, injected?.maxLlmCalls),
+  };
+}
+
 // ── Harness 资源 ──
 
 // Re-export core interface for backward compatibility
@@ -631,12 +656,30 @@ export async function* runAgentWithReliability(
      * noteHumanWait 钩子装在它身上；显式传参消除 ALS 隐式绑定的错绑面（可绑到外层 run）。
      */
     toolRuntime?: import('../run-scope.js').RunToolRuntime;
+    /**
+     * E3 per-run 配额注入（arch/enterprise-platform.md §3 run 内）：剩余配额换算成
+     * policyUnits 天花板（P3 单位 enforcement + P2 控制梯 wrap-up→stop，终态
+     * `policy_stopped`）。与 harness 配置的 policyUnits 取 min（只能收紧不能放宽）。
+     */
+    policyUnits?: {
+      maxCost?: number;
+      maxUncachedInputTokens?: number;
+      maxOutputTokens?: number;
+      maxLlmCalls?: number;
+    };
+    /** 配额触达的人话文案（quota 注入时覆盖默认 `[Resource] ... 超限` 文案） */
+    policyMessage?: string;
   },
 ): AsyncGenerator<HarnessLoopEvent> {
   const state = createInitialState(
     (harness.config as ReliabilityConfig | undefined)?.checkpointInterval ?? 15,
   );
   const relConfig = { ...DEFAULT_RELIABILITY_CONFIG, ...(harness.config as ReliabilityConfig | undefined) };
+  // E3 per-run 配额注入：剩余配额收紧 policyUnits（min 合并，只能收紧不能放宽）+ quota 人话
+  const quotaMessage = options?.policyMessage;
+  if (options?.policyUnits) {
+    relConfig.policyUnits = mergeMinPolicyUnits(relConfig.policyUnits, options.policyUnits);
+  }
 
   // per-run Budget：从 harness 模板克隆，避免长驻进程 / 并发 session 共享计数
   const templateBudget = harness.budget;
@@ -1713,7 +1756,20 @@ export async function* runAgentWithReliability(
 
           // 根据 onPolicyHit 配置决定行为
           if (exceededUnit) {
-            const userMessage = `[Resource] ${exceededUnit} 超限（${exceededUsed.toFixed?.(2) ?? exceededUsed} / ${exceededHard}）`;
+            // M3 诚实归因：仅当命中的 hard 值 === 注入的 quota 剩余（per-run 配额天花板）
+            // 才用配额人话；否则是 harness 自身 policyUnits 预算，用默认 [Resource] 文案。
+            const injectedCap = options?.policyUnits
+              ? ({
+                  uncached_input_tokens: options.policyUnits.maxUncachedInputTokens,
+                  output_tokens: options.policyUnits.maxOutputTokens,
+                  llm_calls: options.policyUnits.maxLlmCalls,
+                  cost: options.policyUnits.maxCost,
+                } as Record<string, number | undefined>)[exceededUnit]
+              : undefined;
+            const isQuotaHit = quotaMessage !== undefined && injectedCap === exceededHard;
+            const userMessage = isQuotaHit
+              ? `${quotaMessage}（${exceededUnit} ${exceededUsed} / ${exceededHard}）`
+              : `[Resource] ${exceededUnit} 超限（${exceededUsed.toFixed?.(2) ?? exceededUsed} / ${exceededHard}）`;
 
             if (onPolicyHit === 'wrap_up_then_stop') {
               // 先 wrap-up，再 stop

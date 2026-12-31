@@ -27,6 +27,7 @@ import { TenantMembersPanel } from './TenantMembersPanel';
 import { RegistryAgentsPanel } from './RegistryAgentsPanel';
 import { ModelCatalogPanel } from './ModelCatalogPanel';
 import { EntitlementsPanel } from './EntitlementsPanel';
+import { UsageDashboardPanel } from './UsageDashboardPanel';
 import { ChannelBindingsPanel } from './ChannelBindingsPanel';
 import { RegistryMountsPanel } from './RegistryMountsPanel';
 import { SchemaSectionCard } from './SectionCards';
@@ -69,6 +70,7 @@ export const PANEL_IDS = [
   'registryAgents',
   'modelCatalog',
   'entitlements',
+  'usageDashboard',
   'channelBindings',
   'registryMounts',
 ] as const;
@@ -108,6 +110,7 @@ export const SUBGROUPS: readonly SettingsSubgroup[] = [
   { id: 'models.providers', group: 'models', label: 'settingsFace.subProviders', desc: 'settingsFace.subProvidersDesc', icon: 'providers', items: [{ kind: 'panel', id: 'modelSettings' }] },
   { id: 'models.catalog', group: 'models', label: 'settingsFace.subModelCatalog', desc: 'settingsFace.subModelCatalogDesc', icon: 'providers', items: [{ kind: 'panel', id: 'modelCatalog' }] },
   { id: 'models.entitlements', group: 'models', label: 'settingsFace.subModelEntitlements', desc: 'settingsFace.subModelEntitlementsDesc', icon: 'providers', items: [{ kind: 'panel', id: 'entitlements' }] },
+  { id: 'models.usage', group: 'models', label: 'settingsFace.subUsage', desc: 'settingsFace.subUsageDesc', icon: 'providers', items: [{ kind: 'panel', id: 'usageDashboard' }] },
   { id: 'models.call', group: 'models', label: 'settingsFace.subModelCall', desc: 'settingsFace.subModelCallDesc', icon: 'call', items: [{ kind: 'section', name: 'modelCall' }, { kind: 'section', name: 'defaults' }] },
   // ── 组2 Agents 与协作 ──
   { id: 'agents.agents', group: 'agents', label: 'settingsFace.subAgentsManage', desc: 'settingsFace.subAgentsManageDesc', icon: 'agents', items: [{ kind: 'panel', id: 'agentSettings' }] },
@@ -257,6 +260,7 @@ function renderPanel(id: SettingsPanelId, onNavigate: SettingsWorkspaceProps['on
     registryAgents: () => <RegistryAgentsPanel />,
     modelCatalog: () => <ModelCatalogPanel />,
     entitlements: () => <EntitlementsPanel />,
+    usageDashboard: () => <UsageDashboardPanel />,
     channelBindings: () => <ChannelBindingsPanel />,
     registryMounts: () => <RegistryMountsPanel />,
   };

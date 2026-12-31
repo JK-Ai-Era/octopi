@@ -845,6 +845,10 @@ export class Gateway {
   private registry?: import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService;
   /** E2 run 准入执法 checker（registry 创建时构造；run-assembly 注入） */
   private _runAdmission?: import('@octopi-agent/engine/harness/governance/registry/run-admission.js').RunAdmissionChecker;
+  /** E3 用量台账（usage.db，gateway 单写者）：计量落点 + quotaState used + 看板 */
+  private _usageStore?: import('@octopi-agent/engine/harness/governance/accounting/usage-store.js').UsageStore;
+  /** E3 周期键单源（registry/quota.ts quotaPeriodKey；init 时暂存供 sync 侧用） */
+  private _quotaPeriodKey?: (at?: number) => string;
   /** registry 托管 agent 运行时桥（T2）：家当物化 + 定义换装；宿主注入（daemon，start 前） */
   private registryAgentBridge?: {
     materialize(
@@ -1414,6 +1418,8 @@ export class Gateway {
     }
     this.archiveSvc?.close();
     this.archiveSvc = undefined;
+    this._usageStore?.close();
+    this._usageStore = undefined;
     this.registry?.close();
     this.registry = undefined;
     try {
@@ -1675,6 +1681,7 @@ export class Gateway {
     // API 按服务化契约设计（分布式时迁 C 机服务、调用面不变）
     {
       // start 重试同样先拆旧实例，避免双 writer
+      this._usageStore?.close();
       this.registry?.close();
       const { RegistryService } = await import(
         '@octopi-agent/engine/harness/governance/registry/service.js'
@@ -1706,7 +1713,22 @@ export class Gateway {
       const { createRunAdmissionChecker } = await import(
         '@octopi-agent/engine/harness/governance/registry/run-admission.js'
       );
-      this._runAdmission = createRunAdmissionChecker(this.registry);
+      // E3 用量台账（usage.db，gateway 单写者）：计量落点 + quotaState used + 看板。
+      // 单写者纪律与 ops.registry.jsonl 同进程；quota 已用注入 checker（registry 不背用量存储）。
+      const { UsageStore } = await import(
+        '@octopi-agent/engine/harness/governance/accounting/usage-store.js'
+      );
+      const { quotaPeriodKey } = await import(
+        '@octopi-agent/engine/harness/governance/registry/quota.js'
+      );
+      this._usageStore = await UsageStore.create({
+        dbPath: join(getOctopiHome(), 'usage.db'),
+      });
+      this._quotaPeriodKey = quotaPeriodKey;
+      this._runAdmission = createRunAdmissionChecker(this.registry, {
+        quotaUsed: (subject) =>
+          this._usageStore!.usageForPeriod(subject.tenantId, subject.userId, quotaPeriodKey()),
+      });
       console.log('[Gateway] RegistryService ready (registry.db)');
       // 渠道锚校验（评审 MIN-9）：拼错的 tenantId 不静默降级 DEFAULT——启动期点名
       for (const [label, anchor] of this.channelTenants) {
@@ -3234,6 +3256,8 @@ export class Gateway {
     this.sessionSchedules = undefined;
     this.jobService?.dispose();
     this.jobService = undefined;
+    this._usageStore?.close();
+    this._usageStore = undefined;
     this.registry?.close();
     this.registry = undefined;
     // 委派运行时持有送达回执订阅（常驻 gatewayBus）：停机回收 + 清缓存，
@@ -10203,6 +10227,21 @@ export class Gateway {
       req.triggers.map((t) => t.id),
       streamToken,
     );
+    // E3 run 内配额注入：主体本周期剩余配额 → policyUnits 天花板（run 内控制梯
+    // wrap-up→stop，终态 policy_stopped）。准入已判超配额拒；此处只在未超时注入剩余。
+    {
+      const qTenantId =
+        req.tenantId ??
+        req.triggers.map((t) => t.tenantId).find((id) => typeof id === 'string' && id.length > 0);
+      const qUserId =
+        req.triggers.map((t) => t.userId).find((id) => typeof id === 'string' && id.length > 0) ??
+        null;
+      const injection = this.computeQuotaInjection(qTenantId, qUserId);
+      if (injection) {
+        req.quotaRemaining = injection.policyUnits;
+        req.quotaMessage = injection.policyMessage;
+      }
+    }
     const backend = this.getRunBackend();
     const iter = backend.startRun(req);
     // 跨进程 Observer 镜像：Runner 直采进 run 实例自己的 hub，gateway hub（服务
@@ -10233,6 +10272,27 @@ export class Gateway {
       admitFromStream(event);
       this.fanoutContinuationEvents(req.sessionId, event, streamToken);
     };
+    // E3 计量（usage.db，gateway 单写者）：捕获流上 run_guard_metrics 的累计 usageLedger，
+    // run 终态落台账（归属三键 + offeringId）。fire-and-forget，失败 warn 不断流。
+    const usageCapture: {
+      snap?: import('@octopi-agent/engine/harness/governance/accounting/usage-ledger.js').UsageLedgerSnapshot;
+    } = {};
+    const trackUsage = (event: AgentEvent): void => {
+      // 事件类型双形态（runner adaptLoopEvent 映射为 'run.guard.metrics' 点号；
+      // harness 原生是 'run_guard_metrics' 下划线；hub.ts 同款容忍）
+      if (event.type !== 'run.guard.metrics' && event.type !== 'run_guard_metrics') return;
+      const ul = (
+        event.data as
+          | {
+              usageLedger?: import('@octopi-agent/engine/harness/governance/accounting/usage-ledger.js').UsageLedgerSnapshot;
+            }
+          | undefined
+      )?.usageLedger;
+      if (ul) usageCapture.snap = ul;
+    };
+    const persistUsage = (): void => {
+      void this.persistRunUsage(req, usageCapture.snap);
+    };
     const onAbort = (): void => {
       void backend
         .control({ type: 'abort', sessionId: req.sessionId, reason: 'caller_aborted' })
@@ -10240,10 +10300,15 @@ export class Gateway {
     };
     if (!signal) {
       return (async function* () {
-        for await (const event of iter) {
-          mirrorEvent(event);
-          fanout(event);
-          yield event;
+        try {
+          for await (const event of iter) {
+            mirrorEvent(event);
+            fanout(event);
+            trackUsage(event);
+            yield event;
+          }
+        } finally {
+          persistUsage();
         }
       })();
     }
@@ -10253,12 +10318,190 @@ export class Gateway {
         for await (const event of iter) {
           mirrorEvent(event);
           fanout(event);
+          trackUsage(event);
           yield event;
         }
       } finally {
+        persistUsage();
         signal.removeEventListener('abort', onAbort);
       }
     })();
+  }
+
+  /**
+   * E3 计量落点：run 终态 UsageLedgerSnapshot → usage_records（usage.db，gateway 单写者）。
+   * 归属三键（tenantId/userId/periodKey）+ offeringId（registry 解析，可空）。零新造计量——
+   * 只给既有账本快照加持久化去处。失败 warn 不断流（metering 缺口显式申报）。
+   *
+   * @param req - run 请求（归属来源：tenantId/userId/agentId/sessionId/requestId）
+   * @param snap - 流上捕获的累计 usageLedger（run_guard_metrics）
+   */
+  private async persistRunUsage(
+    req: import('@octopi-agent/engine/harness/activation/index.js').RunRequest,
+    snap: import('@octopi-agent/engine/harness/governance/accounting/usage-ledger.js').UsageLedgerSnapshot | undefined,
+  ): Promise<void> {
+    if (!this._usageStore) return;
+    if (!snap) {
+      // 显式申报计量缺口（M4）：run 未产出 usageLedger（agent_end 前异常中断等）→ 台账缺此 run
+      console.warn(
+        `[Gateway] usage record skipped (metering gap: no usageLedger snapshot for run ${req.requestId})`,
+      );
+      return;
+    }
+    try {
+      const { quotaPeriodKey } = await import(
+        '@octopi-agent/engine/harness/governance/registry/quota.js'
+      );
+      const tenantId =
+        req.tenantId ??
+        req.triggers.map((t) => t.tenantId).find((id) => typeof id === 'string' && id.length > 0) ??
+        null;
+      const userId =
+        req.triggers.map((t) => t.userId).find((id) => typeof id === 'string' && id.length > 0) ??
+        null;
+      let offeringId: string | null = null;
+      const agentRec = this.registry?.getAgent(req.agentId as never);
+      if (agentRec && this.registry) {
+        const ref = this.registry.resolvePrimaryModelRef(agentRec.definition);
+        if (ref) {
+          const verdict = this.registry.resolveModelEntitlement(ref);
+          if (verdict.status === 'resolved' || verdict.status === 'disabled') {
+            offeringId = verdict.offering.offeringId as string;
+          }
+        }
+      }
+      this._usageStore.recordUsage({
+        ts: Date.now(),
+        periodKey: quotaPeriodKey(),
+        tenantId,
+        userId,
+        agentId: req.agentId,
+        sessionId: req.sessionId,
+        runId: req.requestId,
+        offeringId,
+        llmCalls: snap.llmCalls,
+        inputUncachedTokens: snap.inputUncachedTokens,
+        inputCachedTokens: snap.inputCachedTokens,
+        inputCacheWriteTokens: snap.inputCacheWriteTokens,
+        outputTokens: snap.outputTokens,
+        summaryLlmCalls: snap.summaryLlmCalls ?? 0,
+        summaryOutputTokens: snap.summaryOutputTokens ?? 0,
+        toolCalls: snap.toolCalls,
+        elapsedMs: snap.elapsedMs,
+      });
+    } catch (err) {
+      console.warn(
+        `[Gateway] usage record persist failed (metering gap for run ${req.requestId}):`,
+        err,
+      );
+    }
+  }
+
+  /**
+   * E3 run 内配额注入（arch/enterprise-platform.md §3）：主体本周期剩余配额 → policyUnits
+   * 天花板 + quota 人话。派发期算出、随 RunRequest 注入（run 内 P2/P3 控制梯 wrap-up→stop，
+   * 终态 `policy_stopped`）。无配额策略 = 不注入（legacy 不限）。
+   *
+   * @param tenantId - 租户主体
+   * @param userId - 用户主体（null = 系统/无账号 → 租户聚合）
+   * @returns 注入载荷（policyUnits + policyMessage）；无配额 = null
+   */
+  private computeQuotaInjection(
+    tenantId: string | undefined,
+    userId: string | null,
+  ): { policyUnits: Record<string, number>; policyMessage: string } | null {
+    if (!this.registry || !this._usageStore || !this._quotaPeriodKey || !tenantId) return null;
+    const subject = { tenantId, userId };
+    const policy = this.registry.resolveEffectiveQuotaPolicy(subject);
+    if (!policy) return null;
+    const used = this._usageStore.usageForPeriod(tenantId, userId, this._quotaPeriodKey());
+    const state = this.registry.quotaStateFor(subject, used);
+    const policyUnits: Record<string, number> = {};
+    for (const u of state.units) {
+      if (u.unit === 'uncached_input_tokens') policyUnits.maxUncachedInputTokens = u.remaining;
+      else if (u.unit === 'output_tokens') policyUnits.maxOutputTokens = u.remaining;
+      else if (u.unit === 'llm_calls') policyUnits.maxLlmCalls = u.remaining;
+      // cost/wall_clock_ms/tool_effects 是 evaluateQuota 保留位（不执法）——不注入，
+      // 保持准入/run 内两点口径一致（m2）。
+    }
+    return {
+      policyUnits,
+      policyMessage: `本月配额已用尽（Monthly quota exhausted for ${state.periodKey}）`,
+    };
+  }
+
+  /**
+   * E3 用量看板（平台/租户 admin，§6-E3 判据 2）：按用户 + 按模型聚合本周期用量，
+   * 附每用户配额状态（used/limit/remaining）。数字来自 usage_records 聚合（可重建投影）。
+   *
+   * @param periodKey - 周期键（'YYYY-MM'）
+   * @param tenantFilter - 限定租户（租户 admin 只见本租户；平台 admin 不限）
+   * @returns 看板视图（byUser + byOffering）
+   */
+  usageDashboard(periodKey?: string, tenantFilter?: string): {
+    periodKey: string;
+    byUser: Array<{
+      userId: string | null;
+      tenantId: string | null;
+      usage: import('@octopi-agent/engine/harness/governance/registry/types.js').QuotaUsage;
+      quota: import('@octopi-agent/engine/harness/governance/registry/types.js').QuotaState | null;
+    }>;
+    byOffering: Array<{
+      offeringId: string | null;
+      llmCalls: number;
+      inputUncachedTokens: number;
+      outputTokens: number;
+    }>;
+  } {
+    const pk = periodKey ?? this._quotaPeriodKey?.() ?? new Date().toISOString().slice(0, 7);
+    const empty = { periodKey: pk, byUser: [], byOffering: [] };
+    if (!this._usageStore || !this.registry) return empty;
+    const byOffering = this._usageStore.usageByOffering(pk, tenantFilter);
+    const rows = this._usageStore.usageByUser(pk, tenantFilter);
+    const byUser = rows.map((r) => {
+      const usage: import('@octopi-agent/engine/harness/governance/registry/types.js').QuotaUsage = {
+        uncached_input_tokens: r.inputUncachedTokens,
+        output_tokens: r.outputTokens,
+        llm_calls: r.llmCalls,
+      };
+      // 周期一致（M2）：quota 状态按 pk 月内时刻求值，与 used 同周期
+      const at = Date.parse(`${pk}-01T12:00:00Z`);
+      const quota =
+        r.tenantId != null
+          ? this.registry!.quotaStateFor(
+              { tenantId: r.tenantId, userId: r.userId },
+              usage,
+              at,
+            )
+          : null;
+      return { userId: r.userId, tenantId: r.tenantId, usage, quota };
+    });
+    return { periodKey: pk, byUser, byOffering };
+  }
+
+  /**
+   * E3 自助用量（member 只读，§6-E3）：我的本周期用量与剩余配额。
+   *
+   * @param userId - 调用者用户 id
+   * @param tenantId - 调用者租户
+   * @param periodKey - 周期键
+   * @returns 自助用量视图（used + quotaState）
+   */
+  usageSelf(
+    userId: string,
+    tenantId: string,
+    periodKey?: string,
+  ): {
+    periodKey: string;
+    usage: import('@octopi-agent/engine/harness/governance/registry/types.js').QuotaUsage;
+    quota: import('@octopi-agent/engine/harness/governance/registry/types.js').QuotaState | null;
+  } {
+    const pk = periodKey ?? this._quotaPeriodKey?.() ?? new Date().toISOString().slice(0, 7);
+    const usage = this._usageStore ? this._usageStore.usageForPeriod(tenantId, userId, pk) : {};
+    // 周期一致（M2）：quota 状态按 pk 月内时刻求值，与 used 同周期
+    const at = Date.parse(`${pk}-01T12:00:00Z`);
+    const quota = this.registry ? this.registry.quotaStateFor({ tenantId, userId }, usage, at) : null;
+    return { periodKey: pk, usage, quota };
   }
 
   /**
