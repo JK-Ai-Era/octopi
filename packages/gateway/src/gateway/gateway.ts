@@ -9749,6 +9749,9 @@ export class Gateway {
       runtime: this.runtime,
       msg: {
         ...msg,
+        // 渠道 run 主体（拍板「谁的 bot 谁负责」）：认证主体（WS/REST）优先；
+        // 渠道消息无认证身份 → binding owner 账（无主 binding ownerUserId=null 保持 undefined=只判租户集）
+        userId: msg.userId ?? (resolution.binding?.ownerUserId ?? undefined),
         content: routed.content,
         metadata: { ...(msg.metadata ?? {}), ...attachMetadata },
         onDelivery: (delivery) => {

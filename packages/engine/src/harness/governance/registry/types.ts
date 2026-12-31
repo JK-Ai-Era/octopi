@@ -70,6 +70,10 @@ export interface Binding {
   platform: string;
   identity: string;
   agentId: AgentId;
+  /** 渠道 run 主体 = bot owner（2026-12-31 拍板「谁的 bot 谁负责」）：
+   * 渠道场景账号收窄/准入判定用 owner 账（fork 4a 配额归属同语义）。
+   * null = 无主 legacy（存量迁移行）——渠道 run 只判租户集。 */
+  ownerUserId: UserId | null;
   sessionPolicy: SessionPolicy;
   createdAt: number;
 }

@@ -12,12 +12,11 @@
  * 判定范围与显式边界（如实声明，勿误读为全覆盖）：
  * - **只判 registry 托管 agent**（§9：宿主 config agents 不入权益执法——平台自己的
  *   钥匙自己管）；`registryManaged=false` 直接放行。
- * - 主体解析在**触发面**（Trigger.userId 填充时）：认证 identity 优先 → session owner
- *   （fork 7「配额归 session owner」）→ 无账号主体（只判租户集）。**不取 senderId**
- *   ——senderId 客户端可自报，评审 M2）。
- * - **渠道场景是账号集盲区**：渠道 senderId 不是 registry userId，渠道会话的 owner
- *   定义待拍板（fork 7「适配器可信 sender 落地后再细分」）——渠道 run 现阶段只判
- *   租户集，账号集 deny 对其不生效（这是 fork 7 拍板的 MVP 形态，不是放行捷径）。
+ * - 主体解析在**触发面**（Trigger.userId 填充时）：认证 identity 优先 → 渠道
+ *   binding.ownerUserId（拍板「谁的 bot 谁负责」，2026-12-31）→ 无账号主体（只判
+ *   租户集）。**不取 senderId**——senderId 客户端可自报，评审 M2）。
+ * - 渠道无主 binding（ownerUserId=null，存量 legacy）与显式寻址/无绑定路由 = 无账号
+ *   主体，只判租户集（登记边界，arch/enterprise-platform.md §9）。
  * - 只判 agent definition 的**主 model 引用**；fallback 链与消息级 modelOverride 不入
  *   E2 判定（E3 前的登记边界）。
  * - 无租户主体（未接身份层的创建路径）= 不执法（库嵌入形态无 registry）。

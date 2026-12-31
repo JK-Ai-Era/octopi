@@ -551,6 +551,41 @@ describe('T5 双租户全流程演练（arch/multi-tenancy.md T5，站站相扣�
     expect(chanA.sent[chanA.sent.length - 1].content).toBe('AGENT_A_SYS');
   });
 
+  it('站7 渠道 owner 主体（拍板「谁的 bot 谁负责」）：无认证身份 → binding owner 账收窄即拒；换 owner=未收窄账号照常', async () => {
+    const registry = gateway.getRegistry()!;
+    // 站4 binding 缺省 owner=创建者 userAId（alice）；站6 已禁用 alice 的账号集。
+    // 渠道消息无认证身份（msg 不带 userId）→ 主体=owner(=alice) → model_not_entitled 且无 LLM 调用
+    const before = chanA.sent.length;
+    await gateway.send(msg('chan-a', 'u1', 'hi', 'm7a', 'c7a'));
+    const denied = chanA.sent.slice(before);
+    expect(denied.map((r) => r.content).join('\n')).toContain('model_not_entitled');
+    expect(denied.map((r) => r.content).join('\n')).not.toContain('AGENT_A_SYS');
+
+    // owner 变更=租户级动作（alice 是 tA admin）：换 owner=同租户未收窄账号 → 照常跑
+    const userA3 = await registry.createUserInTenant({ tenantId: tA, name: 'alice3' });
+    const bindingA = registry.resolveBinding({ tenantId: tA, platform: 'chan-a', identity: 'u1' })!;
+    expect(bindingA.ownerUserId).toBe(userAId); // 拍板缺省=创建者
+    const updated = registry.updateBinding({
+      bindingId: bindingA.bindingId,
+      tenantId: tA,
+      viewerUserId: userAId,
+      patch: { ownerUserId: userA3.userId },
+    });
+    expect(updated.ownerUserId).toBe(userA3.userId);
+    await gateway.send(msg('chan-a', 'u1', 'hi', 'm7b', 'c7b'));
+    expect(chanA.sent[chanA.sent.length - 1].content).toBe('AGENT_A_SYS');
+
+    // legacy 无主 binding（owner_user_id NULL 迁移态）→ 无账号主体、只判租户集：
+    // 尽管 alice 账号集被禁（站6），无主绑定的渠道 run 照常放行（评审 MINOR-5 行为钉）
+    (registry as unknown as { db: { raw: { prepare(sql: string): { run(...args: unknown[]): unknown } } } }).db.raw
+      .prepare(
+        'INSERT INTO bindings (binding_id, tenant_id, platform, identity, agent_id, owner_user_id, session_policy, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)',
+      )
+      .run('b-legacy-drill', tA, 'chan-a', 'u-legacy', agentA.agentId, 'per-user', Date.now());
+    await gateway.send(msg('chan-a', 'u-legacy', 'hi', 'm7c', 'c7c'));
+    expect(chanA.sent[chanA.sent.length - 1].content).toBe('AGENT_A_SYS');
+  });
+
   it('终站 隔离矩阵：agents/sessions/knowledge/audit 四面 A/B 互不可见', async () => {
     // ── agents 面（HTTP 闸）：各域只见本域 agent ──
     const agA = await call(router, { method: 'GET', url: '/api/v1/registry/agents', token: aliceToken });

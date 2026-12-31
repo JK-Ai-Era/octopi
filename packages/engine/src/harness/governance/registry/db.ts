@@ -104,6 +104,7 @@ export class RegistryDatabase {
         platform       TEXT NOT NULL,
         identity       TEXT NOT NULL,
         agent_id       TEXT NOT NULL,
+        owner_user_id  TEXT,
         session_policy TEXT NOT NULL DEFAULT 'per-user',
         created_at     INTEGER NOT NULL,
         UNIQUE (tenant_id, platform, identity)
@@ -194,6 +195,13 @@ export class RegistryDatabase {
     const tokenCols = this.db.prepare('PRAGMA table_info(auth_tokens)').all() as Array<{ name: string }>;
     if (!tokenCols.some((c) => c.name === 'expires_at')) {
       this.db.exec('ALTER TABLE auth_tokens ADD COLUMN expires_at INTEGER');
+    }
+
+    // 渠道 owner（拍板「谁的 bot 谁负责」）：bindings 补 owner_user_id；
+    // 存量行保持 NULL = 无主 legacy（渠道 run 只判租户集），新建绑定默认=创建者。
+    const bindingCols = this.db.prepare('PRAGMA table_info(bindings)').all() as Array<{ name: string }>;
+    if (!bindingCols.some((c) => c.name === 'owner_user_id')) {
+      this.db.exec('ALTER TABLE bindings ADD COLUMN owner_user_id TEXT');
     }
   }
 

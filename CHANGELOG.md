@@ -6,6 +6,53 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.2 (2026-12-31)
+
+### feat(registry): channel run principal — binding owner (「谁的 bot 谁负责」)
+
+- **Channel run principal landed (decision 2026-12-31, option a)**: channel sessions'
+  run subject = `binding.ownerUserId` — "whose bot, who is accountable". Account-set
+  narrowing / admission now judge the owner's account for channel runs. (Quota
+  attribution will follow this owner semantic at E3 — fork 4a; this change does no
+  metering.)
+- `bindings` gains `owner_user_id` (nullable): default = binding creator; explicit
+  owner assignment/change is a tenant-level admin action (shared `assertTenantAdmin`
+  gate); explicit owner outside the binding tenant is rejected
+  (`registry_cross_tenant_owner`; "unknown id" and "other tenant" return the same
+  error — no existence oracle). Legacy rows stay NULL = unowned: channel runs fall
+  back to tenant-set-only judging (explicit legacy semantic, pinned by drill tests).
+- Owner-anchor integrity (independent-review MAJOR fixes): deleting a binding owned by
+  someone else requires tenant/platform admin (blocks the delete-and-recreate bypass of
+  the owner gate); `removeUser` refuses while the user still owns bindings
+  (`registry_user_owns_bindings`, HTTP 409) — an owner is transferred or removed
+  explicitly, never left dangling (a dangling owner would silently drop account
+  narrowing to tenant-set-only).
+- Trusted principal channel unchanged (`Trigger.userId`); the fill happens at the
+  channel dispatch plane (`gateway handleInboundMessage`): authenticated principal
+  (WS/REST identity) wins; channel messages without identity fall back to binding owner.
+  The admission checker is untouched (E2 dispatch-plane enforcement stands). Registered
+  boundary: explicit-addressed / binding-less routes and unowned bindings have no
+  account principal (tenant-set-only judging) — same class as the host-face no-account
+  boundary (arch/enterprise-platform.md §9).
+- Scope note: option b (「谁指挥 agent 就只能用谁的权限」) belongs to the planned
+  tenant-level/platform-level agent topic — separate initiative, recorded in
+  arch/enterprise-platform.md §9.
+- Management surface: `ownerUserId` on `POST/PATCH /registry/bindings` (admin-gated
+  change; invalid non-string values are rejected 400, never silently defaulted;
+  response DTO carries `ownerUserId`), SDK `RegistryBindingDto.ownerUserId`, WebUI
+  channel bindings panel owner chip + edit selector (owner sent only when actually
+  changed; members-load failure is surfaced, not swallowed).
+- Tests: `tests/registry-bindings.test.ts` (default owner pinned to creator, explicit
+  same-tenant owner write, cross-tenant owner 400, member forbidden / tenant admin
+  change with DB read-back, delete-guard and removeUser-guard regressions, HTTP
+  passthrough + validation, pre-migration legacy DB upgrade path) and **tenancy-drill
+  station 7** (end-to-end: unauthenticated channel message → owner account narrowed →
+  `model_not_entitled` with no LLM call; owner switched to an un-narrowed account →
+  runs normally; legacy unowned binding → tenant-set-only judging). Full suite 7950
+  green (9 skip), lint 0, arch/check-sync green. Independent review (2 MAJOR /
+  8 MINOR / 4 NIT) verified finding-by-finding; both MAJORs fixed with regression
+  tests, remaining items fixed or registered as boundaries in arch/enterprise-platform.md §9.
+
 ## v0.163.1 (2026-12-31)
 
 ### feat(registry): enterprise resource governance E2 — entitlements + run admission

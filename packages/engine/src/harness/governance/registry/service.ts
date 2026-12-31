@@ -158,6 +158,8 @@ export interface CreateBindingInput {
   sessionPolicy?: SessionPolicy;
   /** 操作者（fork 2b 写闸）：目标 agent 的 owner / 本租户 admin / 平台 admin */
   viewerUserId: UserId;
+  /** 渠道 run 主体；缺省=创建者。显式指定=租户级管理动作（仅租户 admin/平台 admin） */
+  ownerUserId?: UserId;
 }
 
 export interface CreateMountInput {
@@ -1257,7 +1259,7 @@ export class RegistryService {
    * 创建渠道绑定（路由真相源）。agent 须属于同租户（挂载/绑定不出租户）。
    * 写闸（fork 2b，MIN-5 收紧）：目标 agent 的 owner / 本租户 admin / 平台 admin。
    *
-   * @param input - 租户/平台/身份/agent/会话策略/操作者
+   * @param input - 租户/平台/身份/agent/会话策略/操作者/可选 owner（缺省=创建者）
    */
   createBinding(input: CreateBindingInput): Binding {
     const platform = requireNonEmpty(input.platform, 'platform');
@@ -1280,19 +1282,29 @@ export class RegistryService {
     if (existing) {
       throw new Error(`registry_binding_exists: ${platform}:${identity} already bound to ${existing.agentId}`);
     }
+    // 渠道 run 主体（拍板「谁的 bot 谁负责」）：默认=创建者；显式指定他人=租户级管理动作。
+    // 缺省与显式走同一 owner 归属断言（MINOR-7）：平台 admin 跨租户创建时缺省 owner 会跨租户，
+    // fail-loud 要求显式指定本租户 owner，不静默落无主
+    let ownerUserId: UserId = input.viewerUserId;
+    if (input.ownerUserId !== undefined) {
+      this.assertTenantAdmin(input.viewerUserId, input.tenantId);
+      ownerUserId = input.ownerUserId;
+    }
+    this.assertBindingOwnerInTenant(ownerUserId, input.tenantId);
     const binding: Binding = {
       bindingId: randomUUID() as BindingId,
       tenantId: input.tenantId,
       platform,
       identity,
       agentId: input.agentId,
+      ownerUserId,
       sessionPolicy,
       createdAt: Date.now(),
     };
     try {
       this.db.raw
         .prepare(
-          'INSERT INTO bindings (binding_id, tenant_id, platform, identity, agent_id, session_policy, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO bindings (binding_id, tenant_id, platform, identity, agent_id, owner_user_id, session_policy, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         )
         .run(
           binding.bindingId,
@@ -1300,6 +1312,7 @@ export class RegistryService {
           binding.platform,
           binding.identity,
           binding.agentId,
+          binding.ownerUserId,
           binding.sessionPolicy,
           binding.createdAt,
         );
@@ -1317,7 +1330,7 @@ export class RegistryService {
       tenantId: input.tenantId,
       targetType: 'binding',
       targetId: binding.bindingId,
-      detail: { platform, identity, agentId: input.agentId, sessionPolicy },
+      detail: { platform, identity, agentId: input.agentId, ownerUserId, sessionPolicy },
     });
     return binding;
   }
@@ -1874,6 +1887,14 @@ export class RegistryService {
       // fail-loud 而非静默转无主：ownerUserId 悬空会让管理断言（R2）失去归属
       throw new Error(`registry_user_owns_agents: transfer or delete the user's ${owned.n} agent(s) first`);
     }
+    // 同口径守护 bindings.owner_user_id（评审 MAJOR-2）：owner 悬空会让渠道 run 主体蒸发、
+    // 账号收窄静默退化为只判租户集——先转移/删除绑定再移除用户
+    const ownedBindings = this.db.raw
+      .prepare('SELECT COUNT(*) AS n FROM bindings WHERE owner_user_id = ?')
+      .get(input.userId) as { n: number };
+    if (ownedBindings.n > 0) {
+      throw new Error(`registry_user_owns_bindings: transfer or delete the user's ${ownedBindings.n} binding(s) first`);
+    }
     this.db.raw.exec('BEGIN');
     try {
       this.db.raw.prepare('DELETE FROM auth_tokens WHERE user_id = ?').run(input.userId);
@@ -1965,7 +1986,7 @@ export class RegistryService {
     bindingId: BindingId;
     tenantId: TenantId;
     viewerUserId: UserId;
-    patch: { agentId?: AgentId; sessionPolicy?: SessionPolicy };
+    patch: { agentId?: AgentId; sessionPolicy?: SessionPolicy; ownerUserId?: UserId };
   }): Binding {
     const binding = this.requireBinding(input.bindingId, input.tenantId);
     const patch = input.patch;
@@ -1989,11 +2010,18 @@ export class RegistryService {
         this.requireBindingManageAuth(agent, input.viewerUserId);
       }
     }
+    // owner 变更 = 租户级管理动作（拍板「谁的 bot 谁负责」，租户/平台 admin 可改）
+    let nextOwner: UserId | null = binding.ownerUserId;
+    if (patch.ownerUserId !== undefined) {
+      this.assertTenantAdmin(input.viewerUserId, binding.tenantId);
+      this.assertBindingOwnerInTenant(patch.ownerUserId, binding.tenantId);
+      nextOwner = patch.ownerUserId;
+    }
     const nextAgent = patch.agentId ?? binding.agentId;
     const nextPolicy = patch.sessionPolicy ?? binding.sessionPolicy;
     this.db.raw
-      .prepare('UPDATE bindings SET agent_id = ?, session_policy = ? WHERE binding_id = ?')
-      .run(nextAgent, nextPolicy, binding.bindingId);
+      .prepare('UPDATE bindings SET agent_id = ?, session_policy = ?, owner_user_id = ? WHERE binding_id = ?')
+      .run(nextAgent, nextPolicy, nextOwner, binding.bindingId);
     this.recordAudit({
       action: 'binding_updated',
       actorUserId: input.viewerUserId,
@@ -2003,9 +2031,10 @@ export class RegistryService {
       detail: {
         ...(patch.agentId ? { agentFrom: binding.agentId, agentTo: nextAgent } : {}),
         ...(patch.sessionPolicy ? { policyFrom: binding.sessionPolicy, policyTo: nextPolicy } : {}),
+        ...(patch.ownerUserId !== undefined ? { ownerFrom: binding.ownerUserId, ownerTo: nextOwner } : {}),
       },
     });
-    return { ...binding, agentId: nextAgent, sessionPolicy: nextPolicy };
+    return { ...binding, agentId: nextAgent, sessionPolicy: nextPolicy, ownerUserId: nextOwner };
   }
 
   /**
@@ -2025,6 +2054,11 @@ export class RegistryService {
     } else {
       this.requireBindingGhostAdmin(binding.tenantId, input.viewerUserId);
     }
+    // owner 守护（评审 MAJOR-1）：删了重建同 triple 会把缺省 owner 重置为创建者——
+    // 删除「别人主责」的绑定须租户/平台 admin，堵「删了重建绕过 owner 变更闸」
+    if (binding.ownerUserId !== null && binding.ownerUserId !== input.viewerUserId) {
+      this.assertTenantAdmin(input.viewerUserId, binding.tenantId);
+    }
     this.db.raw.prepare('DELETE FROM bindings WHERE binding_id = ?').run(input.bindingId);
     this.recordAudit({
       action: 'binding_deleted',
@@ -2035,6 +2069,14 @@ export class RegistryService {
       detail: { agentId: binding.agentId, platform: binding.platform, identity: binding.identity },
     });
     return true;
+  }
+
+  /** owner 归属断言：owner 须是本租户用户；「不存在 / 他租户」同一错误（NIT-1 不泄漏存在性） */
+  private assertBindingOwnerInTenant(ownerUserId: UserId, tenantId: TenantId): void {
+    const owner = this.getUser(ownerUserId);
+    if (!owner || owner.tenantId !== tenantId) {
+      throw new Error('registry_cross_tenant_owner: binding owner must belong to the binding tenant');
+    }
   }
 
   private requireBinding(bindingId: BindingId, tenantId: TenantId): Binding {
@@ -2219,6 +2261,7 @@ function rowToBinding(row: Record<string, unknown>): Binding {
     platform: row.platform as string,
     identity: row.identity as string,
     agentId: row.agent_id as AgentId,
+    ownerUserId: ((row.owner_user_id as string | null | undefined) ?? null) as UserId | null,
     sessionPolicy: row.session_policy as SessionPolicy,
     createdAt: row.created_at as number,
   };

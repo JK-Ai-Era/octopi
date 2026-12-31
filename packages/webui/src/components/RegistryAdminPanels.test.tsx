@@ -271,6 +271,7 @@ describe('ChannelBindingsPanel', () => {
                 platform: 'weixin',
                 identity: 'bot-a',
                 agentId: 'a-1',
+                ownerUserId: 'u-1',
                 sessionPolicy: 'per-chat',
                 createdAt: 1,
               },
@@ -284,6 +285,101 @@ describe('ChannelBindingsPanel', () => {
     await waitFor(() => expect(screen.getByText(/weixin \/ bot-a/)).toBeTruthy());
     expect(screen.getByText('→ helper')).toBeTruthy();
     expect(screen.getAllByText('per-chat（每群/每对话）')[0]).toBeTruthy();
+  });
+
+  it('owner chip：具名 owner 解析成员名；null=无主（legacy）', async () => {
+    stubFetch((url, method) => {
+      if (url.endsWith('/registry/bindings') && method === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            ok: true,
+            data: [
+              {
+                bindingId: 'b-1',
+                tenantId: 't-1',
+                platform: 'weixin',
+                identity: 'bot-a',
+                agentId: 'a-1',
+                ownerUserId: 'u-1',
+                sessionPolicy: 'per-chat',
+                createdAt: 1,
+              },
+              {
+                bindingId: 'b-2',
+                tenantId: 't-1',
+                platform: 'weixin',
+                identity: 'bot-legacy',
+                agentId: 'a-1',
+                ownerUserId: null,
+                sessionPolicy: 'per-user',
+                createdAt: 1,
+              },
+            ],
+          },
+        };
+      }
+      return agentsResponder(url, method);
+    });
+    render(<ChannelBindingsPanel />);
+    await waitFor(() => expect(screen.getByText(/weixin \/ bot-a/)).toBeTruthy());
+    // 具名 owner 解析成员名（u-1 = alice）
+    expect(screen.getByText(/归属（bot 主人）: alice/)).toBeTruthy();
+    // null = 无主 legacy
+    expect(screen.getByText(/归属（bot 主人）: 无主（legacy）/)).toBeTruthy();
+  });
+
+  it('owner 仅实际变更时随 PATCH 携带（只改策略不带 owner——非 admin 不误撞闸）', async () => {
+    stubFetch((url, method) => {
+      if (url.endsWith('/registry/bindings') && method === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            ok: true,
+            data: [
+              {
+                bindingId: 'b-1',
+                tenantId: 't-1',
+                platform: 'weixin',
+                identity: 'bot-a',
+                agentId: 'a-1',
+                ownerUserId: 'u-1',
+                sessionPolicy: 'per-user',
+                createdAt: 1,
+              },
+            ],
+          },
+        };
+      }
+      if (url.endsWith('/registry/bindings/b-1') && method === 'PATCH') {
+        return { ok: true, status: 200, body: { ok: true, data: {} } };
+      }
+      return agentsResponder(url, method);
+    });
+    render(<ChannelBindingsPanel />);
+    await waitFor(() => expect(screen.getByText(/weixin \/ bot-a/)).toBeTruthy());
+
+    // 只改策略 → PATCH 不带 ownerUserId
+    fireEvent.click(screen.getByText('编辑'));
+    let selects = document.querySelectorAll('select');
+    fireEvent.change(selects[1]!, { target: { value: 'per-message' } });
+    fireEvent.click(screen.getByText('保存'));
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true));
+    const patch1 = calls.find((c) => c.method === 'PATCH')!;
+    expect(patch1.body).not.toHaveProperty('ownerUserId');
+
+    // 再改 owner → PATCH 带 ownerUserId（删掉「仅变更时携带」判定本用例必红）
+    await waitFor(() => expect(screen.getAllByText('编辑').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getAllByText('编辑')[0]!);
+    selects = document.querySelectorAll('select');
+    fireEvent.change(selects[2]!, { target: { value: 'u-2' } });
+    fireEvent.click(screen.getByText('保存'));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').length).toBe(2));
+    const patch2 = calls.filter((c) => c.method === 'PATCH')[1]!;
+    // 只钉「owner 变更时携带」这一行为；policy 经重载回显为服务端值，不耦合
+    expect(patch2.body).toMatchObject({ ownerUserId: 'u-2' });
   });
 
   it('编辑下拉含当前绑定目标兜底（m2 锚：绑到不可见 agent 时显示原值不错行）', async () => {
@@ -301,6 +397,7 @@ describe('ChannelBindingsPanel', () => {
                 platform: 'weixin',
                 identity: 'bot-a',
                 agentId: 'a-hidden',
+                ownerUserId: 'u-1',
                 sessionPolicy: 'per-user',
                 createdAt: 1,
               },

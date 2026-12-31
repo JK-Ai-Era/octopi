@@ -4204,6 +4204,7 @@ export class OctopiClient {
     platform: string;
     identity: string;
     agentId: string;
+    ownerUserId?: string;
     sessionPolicy?: RegistrySessionPolicyDto;
   }): Promise<RegistryBindingDto> {
     const res = await this.postJson<{ ok: boolean; data: RegistryBindingDto }>('/registry/bindings', payload);
@@ -4213,7 +4214,7 @@ export class OctopiClient {
   /** 改渠道绑定（换目标 agent / sessionPolicy；双向闸） */
   async registryUpdateBinding(
     bindingId: string,
-    patch: { agentId?: string; sessionPolicy?: RegistrySessionPolicyDto },
+    patch: { agentId?: string; sessionPolicy?: RegistrySessionPolicyDto; ownerUserId?: string },
   ): Promise<RegistryBindingDto> {
     const res = await this.patchJson<{ ok: boolean; data: RegistryBindingDto }>(
       `/registry/bindings/${encodeURIComponent(bindingId)}`,
@@ -4403,6 +4404,7 @@ export interface RegistryBindingDto {
   platform: string;
   identity: string;
   agentId: string;
+  ownerUserId: string | null;
   sessionPolicy: RegistrySessionPolicyDto;
   createdAt: number;
 }

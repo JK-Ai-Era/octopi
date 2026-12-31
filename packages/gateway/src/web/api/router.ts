@@ -3947,7 +3947,8 @@ export class WebApiRouter {
             : msg.includes('UNIQUE constraint failed') ||
                 msg.includes('_exists') ||
                 msg.startsWith('registry_last_admin') ||
-                msg.startsWith('registry_user_owns_agents')
+                msg.startsWith('registry_user_owns_agents') ||
+                msg.startsWith('registry_user_owns_bindings')
               ? 409
               : 500;
       return this.json(res, status, { ok: false, error: msg });
@@ -4509,6 +4510,10 @@ export class WebApiRouter {
           error: 'platform, identity and agentId are required strings',
         });
       }
+      // ownerUserId 与 sessionPolicy 同口径：在场但非法 = 400 明示，不静默落默认 owner
+      if (body.ownerUserId !== undefined && (typeof body.ownerUserId !== 'string' || body.ownerUserId.length === 0)) {
+        return this.json(res, 400, { ok: false, error: 'registry_invalid: ownerUserId must be a non-empty string' });
+      }
       // sessionPolicy 与 PATCH 同校验：非法值 400 明示，不静默落 per-user
       if (
         body.sessionPolicy !== undefined &&
@@ -4528,6 +4533,9 @@ export class WebApiRouter {
           identity: body.identity,
           agentId: body.agentId as AgentId,
           viewerUserId: user.userId,
+          ...(typeof body.ownerUserId === 'string' && body.ownerUserId.length > 0
+            ? { ownerUserId: body.ownerUserId as UserId }
+            : {}),
           ...(body.sessionPolicy === 'per-user' || body.sessionPolicy === 'per-chat' || body.sessionPolicy === 'per-message'
             ? { sessionPolicy: body.sessionPolicy }
             : {}),
@@ -4807,8 +4815,13 @@ export class WebApiRouter {
         }
         if (method === 'PATCH') {
           const body = await this.readBody(req);
-          const patch: { agentId?: AgentId; sessionPolicy?: SessionPolicy } = {};
+          const patch: { agentId?: AgentId; sessionPolicy?: SessionPolicy; ownerUserId?: UserId } = {};
           if (typeof body?.agentId === 'string') patch.agentId = body.agentId as AgentId;
+          // ownerUserId 在场但非法 = 400 明示（与 POST/sessionPolicy 同口径），不静默忽略
+          if (body?.ownerUserId !== undefined && (typeof body.ownerUserId !== 'string' || body.ownerUserId.length === 0)) {
+            return this.json(res, 400, { ok: false, error: 'registry_invalid: ownerUserId must be a non-empty string' });
+          }
+          if (typeof body?.ownerUserId === 'string' && body.ownerUserId.length > 0) patch.ownerUserId = body.ownerUserId as UserId;
           if (body?.sessionPolicy !== undefined) {
             if (
               body.sessionPolicy !== 'per-user' &&
@@ -4822,10 +4835,10 @@ export class WebApiRouter {
             }
             patch.sessionPolicy = body.sessionPolicy;
           }
-          if (patch.agentId === undefined && patch.sessionPolicy === undefined) {
+          if (patch.agentId === undefined && patch.sessionPolicy === undefined && patch.ownerUserId === undefined) {
             return this.json(res, 400, {
               ok: false,
-              error: 'nothing to patch: provide agentId and/or sessionPolicy',
+              error: 'nothing to patch: provide agentId, sessionPolicy and/or ownerUserId',
             });
           }
           // MIN-7：平台 admin 可跨租户管（对齐知识面口径）；binding 归属域用行内域
