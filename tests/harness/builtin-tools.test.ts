@@ -342,6 +342,106 @@ describe('file_search', () => {
     expect(result.hints.some((h: string) => h.includes('max_file_bytes'))).toBe(true);
   });
 
+  it('single-file path: counts exactly past max_results (totalMatches is the true total)', async () => {
+    await writeFile(join(tmpDir, 'hits.txt'), 'NEEDLE one\nplain\nNEEDLE two\nplain\nNEEDLE three\n');
+    const tool = createFileSearchTool();
+    const result = await tool.handler(
+      { pattern: 'NEEDLE', path: join(tmpDir, 'hits.txt'), max_results: 1 },
+      makeContext({ cwd: tmpDir }),
+    ) as any;
+
+    // 单文件根触顶不停扫：精确总数 3（修复前是下界 1）；预览仍受 max_results 收
+    expect(result.totalMatches).toBe(3);
+    expect(result.matches.length).toBe(1);
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedReason).toBe('max_results');
+    expect(result.totalMatchesExact).toBe(true);
+    expect(result.matchedFiles[0].matches).toBe(3); // 每文件计数同样精确（F4）
+  });
+
+  it('single-file path: max_results=1 can prove uniqueness (totalMatches===1, not truncated)', async () => {
+    await writeFile(join(tmpDir, 'one.txt'), 'plain\nNEEDLE once\nplain\n');
+    const tool = createFileSearchTool();
+    const result = await tool.handler(
+      { pattern: 'NEEDLE', path: join(tmpDir, 'one.txt'), max_results: 1 },
+      makeContext({ cwd: tmpDir }),
+    ) as any;
+
+    // 修复前该探针恒 truncated:true（触顶停扫、totalMatches 只是下界），唯一性永远不可证
+    expect(result.totalMatches).toBe(1);
+    expect(result.truncated).toBe(false);
+    expect(result.matches.length).toBe(1);
+    expect(result.totalMatchesExact).toBe(true);
+  });
+
+  it('directory path: stops at cap and totalMatches stays a lower bound (old semantics pinned)', async () => {
+    await writeFile(join(tmpDir, 'd-a.txt'), 'NEEDLE\nNEEDLE\n');
+    await writeFile(join(tmpDir, 'd-b.txt'), 'NEEDLE\nNEEDLE\n');
+    const tool = createFileSearchTool();
+    const result = await tool.handler(
+      { pattern: 'NEEDLE', path: tmpDir, glob: 'd-*.txt', max_results: 2 },
+      makeContext({ cwd: tmpDir }),
+    ) as any;
+
+    // 实际命中 4；触顶 2 即停扫（不全量计数）——目录根保持下界语义
+    expect(result.totalMatches).toBe(2);
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedReason).toBe('max_results');
+    expect(result.totalMatchesExact).toBe(false); // 目录触顶停扫 ⇒ 不可证精确
+  });
+
+  it('single-file path with context_lines: deferred matches are still counted exactly', async () => {
+    await writeFile(join(tmpDir, 'ctx.txt'), 'p1\np2\nNEEDLE a\np3\np4\nNEEDLE b\np5\np6\nNEEDLE c\np7\np8\n');
+    const tool = createFileSearchTool();
+    const result = await tool.handler(
+      { pattern: 'NEEDLE', path: join(tmpDir, 'ctx.txt'), max_results: 1, context_lines: 2 },
+      makeContext({ cwd: tmpDir }),
+    ) as any;
+
+    // context_lines 的 pending 终刷不得漏计：3 命中全数进 totalMatches（精确）
+    expect(result.totalMatches).toBe(3);
+    expect(result.matches.length).toBe(1);
+    expect(result.totalMatchesExact).toBe(true);
+    expect(result.matchedFiles[0].matches).toBe(3);
+  });
+
+  it('directory path with context_lines: final flush cannot leak one past the cap (F2)', async () => {
+    await writeFile(join(tmpDir, 'c-a.txt'), 'NEEDLE\nNEEDLE\np1\np2\np3\n');
+    await writeFile(join(tmpDir, 'c-b.txt'), 'NEEDLE\nNEEDLE\np1\np2\np3\n');
+    const tool = createFileSearchTool();
+    const result = await tool.handler(
+      { pattern: 'NEEDLE', path: tmpDir, glob: 'c-*.txt', max_results: 2, context_lines: 2 },
+      makeContext({ cwd: tmpDir }),
+    ) as any;
+
+    // 旧语义终刷会漏发第 3 条（先发后检）；修复后既不保留也不计数——cap 严格成立
+    expect(result.matches.length).toBe(2);
+    expect(result.totalMatches).toBe(2);
+    expect(result.totalMatchesExact).toBe(false);
+  });
+
+  it('mid-read failure marks totalMatchesExact=false instead of silently claiming exact (F1)', async () => {
+    if (process.platform === 'win32') return; // chmod 语义仅 POSIX
+    const locked = join(tmpDir, 'locked.txt');
+    await writeFile(locked, 'NEEDLE\nNEEDLE\n');
+    const { chmodSync } = await import('node:fs');
+    chmodSync(locked, 0o000);
+    try {
+      const tool = createFileSearchTool();
+      const result = await tool.handler(
+        { pattern: 'NEEDLE', path: locked },
+        makeContext({ cwd: tmpDir }),
+      ) as any;
+
+      // 打开/流读失败 ⇒ 不装精确（修复前单文件路径会返回 truncated:false 的假精确）
+      expect(result.totalMatchesExact).toBe(false);
+      expect(result.diagnostics.filesScanFailed).toBe(1);
+      expect(result.hints.some((h: string) => h.includes('filesScanFailed'))).toBe(true);
+    } finally {
+      chmodSync(locked, 0o600);
+    }
+  });
+
   it('should OR multiple patterns', async () => {
     const tool = createFileSearchTool();
     const result = await tool.handler(

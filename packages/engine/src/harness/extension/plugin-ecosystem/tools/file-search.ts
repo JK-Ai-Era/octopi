@@ -59,6 +59,8 @@ interface SearchDiagnostics {
   filesSkippedOversize: number;
   /** 头 4KB 含 NUL 被判为二进制跳过的文件数 */
   filesSkippedBinary: number;
+  /** 行扫描中途读错误的文件数（>0 时 totalMatchesExact=false，计数不可信为全量） */
+  filesScanFailed: number;
   maxFileBytes: number;
 }
 
@@ -69,11 +71,19 @@ type TruncatedReason = 'max_results' | 'l1_cap' | 'max_results+l1_cap';
 interface SearchResult {
   matches: SearchMatch[];
   /**
-   * 返回的匹配条数（= matches.length）。max_results 截断时真实命中更多，
-   * 此字段是下界（见 truncatedReason），不是全量总数
+   * 匹配总数——**按匹配行计数**（lineMatches 行内去重，每行至多一条）。精确性以
+   * `totalMatchesExact` 为准：单文件根（path 指向文件）触顶 max_results 后继续计数，
+   * `totalMatches === 1` 证明恰有一行命中；目录根触顶 max_results 时提前停扫，此字段
+   * 是下界（见 truncated/truncatedReason）
    */
   totalMatches: number;
-  /** 每文件命中数（按命中数降序、文件名升序；max_results 截断时只覆盖已返回的命中） */
+  /**
+   * totalMatches 是否精确全量：读错误（diagnostics.filesScanFailed > 0）或目录根触顶
+   * 提前停扫时为 false。唯一性证明（totalMatches === 1）仅在此为 true 时成立（F1：
+   * 流读中断不再静默装精确）
+   */
+  totalMatchesExact: boolean;
+  /** 每文件命中数（按命中数降序、文件名升序；单文件根=精确计数，目录根触顶时只覆盖已扫描部分） */
   matchedFiles: Array<{ file: string; matches: number }>;
   /** 有信息被收起：max_results（条数截断）和/或 l1_cap（预览体收缩） */
   truncated: boolean;
@@ -176,7 +186,8 @@ function ageFileSearchResult(result: unknown): string | undefined {
   }
 
   const shown = matches.length;
-  // totalMatches 是「已返回条数」，max_results 截断时真实命中更多——如实标注下界
+  // shown = 已返回条数；truncated 时真实命中更多（max_results 截断时目录根
+  // totalMatches 为下界、单文件根为精确总数；l1_cap 收缩不影响计数）——保守标注不虚报
   const count = r.truncated === true ? `>=${shown} (truncated)` : `${shown}`;
   const head = `[aged] file_search ${count} hits in ${byFile.size} file(s)`;
   if (byFile.size === 0) return `${head} — no locators retained`;
@@ -194,6 +205,9 @@ export function createFileSearchTool(options?: { summary?: ToolSummarySupport })
         'Provide `pattern` (one term) or `patterns` (any-of literals) — match semantics on those params. ' +
         '`glob` filters by relative path (always case-insensitive; `**` crosses directories, `*` does not). ' +
         '`path` = root dir to walk recursively, or one file to search. ' +
+        'For a single-file `path`, `totalMatches` is exact (`totalMatchesExact`; it counts matching lines — ' +
+        '`totalMatches === 1` proves exactly one matching line). Directory scans stop early at `max_results` ' +
+        '(counts then lower bounds); a mid-read failure sets `totalMatchesExact: false`. ' +
         'Empty results include diagnostics.hints for how to retry. ' +
         'Default case-insensitive content match (`case_sensitive=true` for exact). ' +
         'Files scanned as line streams; `max_file_bytes` skips larger files; first 4KB NUL ⇒ treated as binary.',
@@ -214,7 +228,7 @@ export function createFileSearchTool(options?: { summary?: ToolSummarySupport })
         },
         path: {
           type: 'string',
-          description: 'Root directory to search from (default: current directory)',
+          description: 'Root directory to search from (default: current directory), or one file to search (counted exactly)',
         },
         glob: {
           type: 'string',
@@ -243,7 +257,10 @@ export function createFileSearchTool(options?: { summary?: ToolSummarySupport })
         },
         max_results: {
           type: 'number',
-          description: 'Maximum number of matches to return (default: 50, max: 200)',
+          description:
+            'Maximum number of matches to return (default: 50, max: 200). ' +
+            'Directory scans stop early at the cap (totalMatches then a lower bound); ' +
+            'single-file scans keep counting beyond the cap (totalMatches exact).',
           minimum: 1,
           maximum: 200,
         },
@@ -291,6 +308,14 @@ export function createFileSearchTool(options?: { summary?: ToolSummarySupport })
       }
 
       const allMatches: SearchMatch[] = [];
+      /** 全量命中计数（单文件精确模式触顶后继续累加；目录模式=已扫描到的下界） */
+      let matchCount = 0;
+      /** 单文件根：触顶不停扫、精确计数（唯一性可证）；目录根保持提前停扫下界语义 */
+      let exactCount = false;
+      /** 目录根触顶提前停扫（totalMatchesExact=false 的判据之一） */
+      let scanStoppedEarly = false;
+      /** 行扫描中途读错误的文件数（F1：精确计数以无读错误为前提） */
+      let filesScanFailed = 0;
       let filesSeen = 0;
       let filesMatchedByGlob = 0;
       let filesSearched = 0;
@@ -357,20 +382,35 @@ export function createFileSearchTool(options?: { summary?: ToolSummarySupport })
         }
 
         filesSearched += 1;
-        await searchFileLines({
+        const cleanRead = await searchFileLines({
           fullPath,
           relPath,
           matchers: content.matchers,
           contextLines,
           onMatch: (match) => {
-            allMatches.push(match);
-            perFileCounts.set(match.file, (perFileCounts.get(match.file) ?? 0) + 1);
-            if (allMatches.length >= maxResults) {
+            if (allMatches.length < maxResults) {
+              matchCount += 1;
+              allMatches.push(match);
+              perFileCounts.set(match.file, (perFileCounts.get(match.file) ?? 0) + 1);
+              if (!exactCount && allMatches.length >= maxResults) {
+                // 目录模式：触顶即停扫（shouldStop 依此生效）——totalMatches 是下界
+                truncated = true;
+                scanStoppedEarly = true;
+              }
+            } else if (exactCount) {
+              // 单文件精确模式：触顶后继续计数（总数/每文件计数全量精确），不再保留预览
+              matchCount += 1;
+              perFileCounts.set(match.file, (perFileCounts.get(match.file) ?? 0) + 1);
+              truncated = true;
+            } else {
+              // 目录模式触顶后的漏网（context_lines 终刷每轮先发后检，可再送一条）：
+              // 既不保留也不计数——维持 totalMatches === matches.length === cap（F2）
               truncated = true;
             }
           },
-          shouldStop: () => truncated,
+          shouldStop: () => (exactCount ? false : truncated),
         });
+        if (!cleanRead) filesScanFailed += 1;
       }
 
       async function walk(dir: string): Promise<void> {
@@ -405,6 +445,9 @@ export function createFileSearchTool(options?: { summary?: ToolSummarySupport })
       // path 可为目录（递归）或单文件（只搜该文件）
       const rootInfo = await stat(rootPath).catch(() => null);
       if (rootInfo?.isFile()) {
+        // 单文件根：整文件反正要读——触顶不停扫，继续计数给出精确 totalMatches
+        // （`totalMatches === 1` 即可证锚点唯一；目录根触顶仍是下界语义）
+        exactCount = true;
         await considerFile(rootPath, basename(rootPath).split('\\').join('/'));
       } else {
         await walk(rootPath);
@@ -423,6 +466,7 @@ export function createFileSearchTool(options?: { summary?: ToolSummarySupport })
         filesSkipped,
         filesSkippedOversize,
         filesSkippedBinary,
+        filesScanFailed,
         maxFileBytes,
       };
 
@@ -431,8 +475,8 @@ export function createFileSearchTool(options?: { summary?: ToolSummarySupport })
         .map(([file, matches]) => ({ file, matches }))
         .sort((a, b) => b.matches - a.matches || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 
-      const hints = buildHints({
-        totalMatches: allMatches.length,
+      const hints: string[] = buildHints({
+        totalMatches: matchCount,
         content,
         patternModeRequested: patternMode,
         glob,
@@ -464,9 +508,16 @@ export function createFileSearchTool(options?: { summary?: ToolSummarySupport })
               ? 'l1_cap'
               : undefined;
 
+      if (filesScanFailed > 0) {
+        hints.push(
+          `${filesScanFailed} file(s) failed mid-read (see diagnostics.filesScanFailed): counts are not provably complete (totalMatchesExact=false)`,
+        );
+      }
+
       return {
         matches: shrunk.matches,
-        totalMatches: allMatches.length,
+        totalMatches: matchCount,
+        totalMatchesExact: filesScanFailed === 0 && (exactCount || !scanStoppedEarly),
         matchedFiles,
         truncated: truncated || Boolean(shrunk.cap),
         truncatedReason,
@@ -523,7 +574,8 @@ async function searchFileLines(options: {
   contextLines: number;
   onMatch: (match: SearchMatch) => void;
   shouldStop: () => boolean;
-}): Promise<void> {
+}): Promise<boolean> {
+  // 返回 false = 打开/流读失败（F1：如实上报，精确计数以此为前提）
   const { createReadStream } = await import('node:fs');
   const { createInterface } = await import('node:readline');
 
@@ -533,14 +585,15 @@ async function searchFileLines(options: {
   try {
     stream = createReadStream(fullPath, { encoding: 'utf8' });
   } catch {
-    // 同步打开失败（权限/路径失效）→ 本文件无匹配
-    return;
+    // 同步打开失败（权限/路径失效）→ 本文件按读失败上报（不静默当「无匹配」）
+    return false;
   }
 
   const rl = createInterface({ input: stream, crlfDelay: Infinity });
   const beforeRing: string[] = [];
   const pending: Array<{ line: number; content: string; before: string[]; after: string[] }> = [];
   let lineNo = 0;
+  let readFailed = false;
 
   const flushReady = (final: boolean) => {
     while (pending.length > 0) {
@@ -588,11 +641,13 @@ async function searchFileLines(options: {
     }
     flushReady(true);
   } catch {
-    // 流中断（读错误）→ 丢弃未完成上下文，已回调的保留
+    // 流中断（读错误）→ 丢弃未完成上下文，已回调的保留；如实上报（F1）
+    readFailed = true;
   } finally {
     rl.close();
     stream.destroy();
   }
+  return !readFailed;
 }
 
 // ── glob 编译 ──

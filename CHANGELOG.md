@@ -6,6 +6,36 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.3 (2026-12-31)
+
+### fix(tools): file_search exact counts for single-file searches (+ honest exactness flag)
+
+- Single-file `path` roots no longer stop scanning at `max_results`: the returned
+  `matches` array is still capped, but `totalMatches` and `matchedFiles[].matches`
+  are now exact — `totalMatches === 1` proves exactly one matching line (counts are
+  per matching line; `lineMatches` dedupes in-line repeats). Previously the probe
+  always reported `truncated: true` with a lower-bound count, so uniqueness could
+  never be proven from a capped result.
+- New contract field `totalMatchesExact` (review MAJOR): uniqueness claims hold only
+  when it is true. A mid-read failure (new `diagnostics.filesScanFailed`) marks the
+  result not-exact with a hint instead of silently claiming exactness — stream read
+  errors were previously swallowed.
+- Directory roots keep the early-stop lower-bound semantics (performance on large
+  trees; pinned by test), with one cleanup (review MINOR): the context_lines final
+  flush can no longer leak one match past the cap — overflow matches are neither
+  retained nor counted (`totalMatches === matches.length === cap`).
+- Contract surfaces synced: `SearchResult` JSDoc (per-line counting, exactness
+  preconditions), tool description + `path`/`max_results` parameter docs, age-view
+  comment (l1_cap does not affect counts).
+- Tests: `tests/harness/builtin-tools.test.ts` +3 and assertions extended (exact
+  count at cap with matchedFiles, the previously-impossible uniqueness probe,
+  directory lower-bound pinned, context_lines deferred-count exactness, the
+  final-flush leak regression, chmod-000 mid-read failure ⇒ `totalMatchesExact=false`).
+  Full suite 7956 green (9 skip), lint 0, arch/check-sync green. Independent review
+  (1 MAJOR / 3 MINOR / 3 NIT) verified finding-by-finding and all fixed or accepted
+  with rationale (F7 directory exactly-at-cap stays conservatively truncated — old
+  semantics, intentionally kept).
+
 ## v0.163.2 (2026-12-31)
 
 ### feat(registry): channel run principal — binding owner (「谁的 bot 谁负责」)
