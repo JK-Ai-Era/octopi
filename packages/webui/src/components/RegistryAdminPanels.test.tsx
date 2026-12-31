@@ -72,8 +72,8 @@ function agentsResponder(url: string, method: string): RouteResult {
         data: {
           tenant: { tenantId: 't-1', name: 'acme', createdAt: 1 },
           members: [
-            { userId: 'u-1', tenantId: 't-1', name: 'alice', isPlatformAdmin: true, role: 'admin', createdAt: 1 },
-            { userId: 'u-2', tenantId: 't-1', name: 'bob', isPlatformAdmin: false, role: 'member', createdAt: 2 },
+            { userId: 'u-1', tenantId: 't-1', name: 'alice', isPlatformAdmin: true, role: 'admin', status: 'active', createdAt: 1 },
+            { userId: 'u-2', tenantId: 't-1', name: 'bob', isPlatformAdmin: false, role: 'member', status: 'active', createdAt: 2 },
           ],
         },
       },

@@ -4174,6 +4174,15 @@ export class OctopiClient {
     return res.data;
   }
 
+  /** 启用/停用成员（E4 三闸：停用即撤全部 token + 拒新 run；最后活跃 admin 不可停） */
+  async registrySetUserStatus(userId: string, status: RegistryUserStatusDto): Promise<RegistryUserDto> {
+    const res = await this.patchJson<{ ok: boolean; data: RegistryUserDto }>(
+      `/registry/tenants/self/users/${encodeURIComponent(userId)}`,
+      { status },
+    );
+    return res.data;
+  }
+
   /** 移除成员（级联撤 token；名下有 agent 时 409） */
   async registryRemoveMember(userId: string): Promise<{ removed: boolean }> {
     const res = await this.deleteJson<{ ok: boolean; data: { removed: boolean } }>(
@@ -4346,6 +4355,10 @@ export class OctopiClient {
 // ── Registry wire DTO（JSON 形状；brand 传输层退化为 string）──
 
 export type RegistryUserRoleDto = 'admin' | 'member';
+/** 账号状态（E4）：active=正常 / disabled=停用 */
+export type RegistryUserStatusDto = 'active' | 'disabled';
+/** offering 类型（E4 扩展位）：model=LLM（现值）/ feature=预留（schema only，不实现） */
+export type RegistryOfferingTypeDto = 'model' | 'feature';
 export type RegistryAgentVisibilityDto = 'private' | 'tenant';
 export type RegistrySessionPolicyDto = 'per-user' | 'per-chat' | 'per-message';
 export type RegistryMountConsumerTypeDto = 'agent' | 'project' | 'session';
@@ -4362,6 +4375,8 @@ export interface RegistryOfferingDto {
   modelId: string;
   contextWindow: number | null;
   reasoning: boolean | null;
+  /** E4 扩展位：model=LLM（现值）/ feature=预留（schema only，不实现） */
+  offeringType: RegistryOfferingTypeDto;
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
@@ -4483,6 +4498,8 @@ export interface RegistryUserDto {
   name: string;
   isPlatformAdmin: boolean;
   role: RegistryUserRoleDto;
+  /** 账号状态（E4）：active=正常 / disabled=停用（三闸全拒） */
+  status: RegistryUserStatusDto;
   createdAt: number;
 }
 

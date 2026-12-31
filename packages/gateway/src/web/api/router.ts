@@ -3994,7 +3994,8 @@ export class WebApiRouter {
       const remote = req.socket?.remoteAddress ?? '';
       const isLoopback = remote === '' || remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
       const user = isLoopback ? registry.getUserByName(body.name) : undefined;
-      if (!user || registry.hasPassword(user.userId)) {
+      // E4 三闸①（登录拒）：disabled 账号即便免密名登录也拒（同 401 invalid_credentials，防枚举）
+      if (!user || user.status === 'disabled' || registry.hasPassword(user.userId)) {
         await new Promise((r) => setTimeout(r, 500));
         return this.json(res, 401, { ok: false, error: 'invalid_credentials' });
       }
@@ -4441,17 +4442,41 @@ export class WebApiRouter {
       const targetUserId = memberMatch[1] as UserId;
       try {
         if (method === 'PATCH') {
-          // 角色任命/降级（service 内护栏：最后 admin 不可降、平台 admin 归平台管）
+          // 角色任命/降级 或 启用/停用（E4 三闸）：service 内护栏（最后 admin 不可降/停、
+          // 平台 admin 归平台管）。单次只改一项（role / status 二选一，避免半吊子复合写）。
           const body = await this.readBody(req);
-          if (body?.role !== 'admin' && body?.role !== 'member') {
+          const wantsRole = body?.role !== undefined;
+          const wantsStatus = body?.status !== undefined;
+          if (wantsRole === wantsStatus) {
+            // 两项皆缺 = 无操作；两项皆给 = 复合写，均拒（单责任单请求）
             return this.json(res, 400, {
               ok: false,
-              error: `registry_invalid_role: ${String(body?.role)}`,
+              error: 'registry_invalid_patch: exactly one of role or status is required',
             });
           }
-          const updated = registry.setUserRole({
+          if (wantsRole) {
+            if (body.role !== 'admin' && body.role !== 'member') {
+              return this.json(res, 400, {
+                ok: false,
+                error: `registry_invalid_role: ${String(body.role)}`,
+              });
+            }
+            const updated = registry.setUserRole({
+              userId: targetUserId,
+              role: body.role,
+              viewerUserId: user.userId,
+            });
+            return this.json(res, 200, { ok: true, data: updated });
+          }
+          if (body.status !== 'active' && body.status !== 'disabled') {
+            return this.json(res, 400, {
+              ok: false,
+              error: `registry_invalid_status: ${String(body.status)}`,
+            });
+          }
+          const updated = registry.setUserStatus({
             userId: targetUserId,
-            role: body.role,
+            status: body.status,
             viewerUserId: user.userId,
           });
           return this.json(res, 200, { ok: true, data: updated });

@@ -81,6 +81,7 @@ export class RegistryDatabase {
         name              TEXT NOT NULL UNIQUE,
         is_platform_admin INTEGER NOT NULL DEFAULT 0,
         role              TEXT NOT NULL DEFAULT 'member',
+        status            TEXT NOT NULL DEFAULT 'active',
         created_at        INTEGER NOT NULL
       );
 
@@ -143,6 +144,7 @@ export class RegistryDatabase {
         model_id       TEXT NOT NULL,
         context_window INTEGER,
         reasoning      INTEGER,
+        offering_type  TEXT NOT NULL DEFAULT 'model',
         enabled        INTEGER NOT NULL DEFAULT 1,
         created_at     INTEGER NOT NULL,
         updated_at     INTEGER NOT NULL,
@@ -204,9 +206,20 @@ export class RegistryDatabase {
       this.db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member'");
       this.db.exec("UPDATE users SET role = 'admin'");
     }
+    // E4 账号生命周期（arch/enterprise-platform.md §5）：users.status 停用位。存量行
+    // 缺省 'active'（既有用户均正常，无需回填；disabled 由 setUserStatus 显式置）。
+    if (!userCols.some((c) => c.name === 'status')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+    }
     const tokenCols = this.db.prepare('PRAGMA table_info(auth_tokens)').all() as Array<{ name: string }>;
     if (!tokenCols.some((c) => c.name === 'expires_at')) {
       this.db.exec('ALTER TABLE auth_tokens ADD COLUMN expires_at INTEGER');
+    }
+    // E4 offeringType=feature 扩展位（§7，schema only，不实现）：model_offerings 补
+    // offering_type；存量行缺省 'model'（现有目录条目均为 LLM，无 feature 语义实现）。
+    const offeringCols = this.db.prepare('PRAGMA table_info(model_offerings)').all() as Array<{ name: string }>;
+    if (!offeringCols.some((c) => c.name === 'offering_type')) {
+      this.db.exec("ALTER TABLE model_offerings ADD COLUMN offering_type TEXT NOT NULL DEFAULT 'model'");
     }
 
     // 渠道 owner（拍板「谁的 bot 谁负责」）：bindings 补 owner_user_id；

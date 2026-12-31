@@ -6,6 +6,38 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.5 (2026-12-31)
+
+### feat(registry): E4 account lifecycle — users.status, disabled 三闸, token-revocation closeout, offeringType extension slot
+
+- **Data model** (`arch/enterprise-platform.md` §5/§6-E4): `users.status ∈ {active, disabled}`
+  (schema migration, same-batch precedent as `role`) + `model_offerings.offering_type`
+  (`model` | `feature` — **schema-only extension slot**, feature semantics not implemented per §7).
+- **disabled 三闸** (criterion: a disabled account is rejected at all three gates):
+  ① **登录拒** — `authenticate` + passwordless name login return `null`/401 (same shape as a
+  wrong password, anti-enumeration); ② **auth_tokens 全撤** — `setUserStatus(disabled)` revokes
+  all session tokens (in one transaction); ③ **新 run 准入拒** — `createRunAdmissionChecker`
+  throws `user_disabled` at the account level (before registry/tenant scoping — config agents
+  included). Existing runs drain (no mid-run abort).
+- **Token-revocation closeout** (OP-TEN-3): `resetUserPassword` revokes all session tokens
+  (regression-tested); `resolveToken` now also deletes a disabled account's token row (prevents
+  revival on re-enable); `issueToken` refuses disabled accounts (defense in depth).
+- **Last-active-admin guards** (review MAJOR-1 fix): `setUserStatus`/`setUserRole`/`removeUser`
+  all use an **active**-aware admin count (`countActiveAdminsInTenant`/`countActivePlatformAdmins`
+  single source; disabled admins don't hold a slot) — closing a lockout bypass where one could
+  disable an admin then demote/remove the last active one.
+- **API/SDK contract**: `PATCH /registry/tenants/self/users/:id` accepts `role` XOR `status`;
+  `RegistryUserDto.status`, `RegistryOfferingDto.offeringType`, `registrySetUserStatus` added.
+- **Review (Tester)**: verified each finding; fixed MAJOR-1 (guard bypass) + MINOR-1/2/3/6/7/8
+  (admission scope + §9 registration, token cleanup, test un-masking, DTO, error-code prefix,
+  transaction) + NIT-1; the E4 scope tension (§4:131 WebUI panel vs §6-E4 steps) is registered
+  in §9 (enforcement + API shipped; WebUI member-panel button is a §4 follow-up).
+- Also fixes a pre-existing E3 test typecheck debt (`tests/e3-quota.test.ts` import path +
+  `ReliabilityConfig`/`LLMResponse` literals) that was breaking `npm run lint`.
+- Tests: `tests/e4-account-lifecycle.test.ts` (11 — three-gate rejection, enable recovery,
+  un-masked token revocation, last-active-admin regression, status default, offeringType).
+  Full suite green (731 files / 7986 tests); lint + typecheck clean.
+
 ## v0.163.4 (2026-12-31)
 
 ### feat(governance): E3 quota & metering — per-subject period budgets, usage ledger, dual-point enforcement, usage dashboard

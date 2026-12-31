@@ -22,6 +22,19 @@ export type AgentVisibility = 'private' | 'tenant';
  * 不是 RBAC：角色表/权限矩阵属 P3；这里只显式化「注册者=事实 admin」。 */
 export type UserRole = 'admin' | 'member';
 
+/**
+ * 账号状态（E4，arch/enterprise-platform.md §5）：active=正常 / disabled=停用。
+ * disabled 三闸：登录拒 + `auth_tokens` 全撤 + 新 run 准入拒（存量 run 跑完，不腰斩）。
+ */
+export type UserStatus = 'active' | 'disabled';
+
+/**
+ * offering 类型（E4 扩展位，arch/enterprise-platform.md §7）：model=LLM 目录条目（唯一
+ * 现值）；feature=租户级功能 entitlement **预留位（schema only，不实现）**——只留列，
+ * 不实现功能开关语义（§7 明确不做功能开关全体系）。
+ */
+export type OfferingType = 'model' | 'feature';
+
 /** 渠道会话策略：per-user 常驻 / per-chat 群会话 / per-message 单发 */
 export type SessionPolicy = 'per-user' | 'per-chat' | 'per-message';
 
@@ -48,6 +61,8 @@ export interface User {
   isPlatformAdmin: boolean;
   /** 租户内角色（fork 1b）：admin=租户管理面（成员/绑定/所有权）；member=普通成员 */
   role: UserRole;
+  /** 账号状态（E4）：active=正常 / disabled=停用（三闸全拒） */
+  status: UserStatus;
   createdAt: number;
 }
 
@@ -120,6 +135,8 @@ export interface ModelOffering {
   /** 能力回显（可选）：context 窗口 / 推理模型标记 */
   contextWindow: number | null;
   reasoning: boolean | null;
+  /** E4 扩展位：model=LLM（现值）/ feature=租户功能 entitlement 预留（schema only，不实现） */
+  offeringType: OfferingType;
   enabled: boolean;
   createdAt: number;
   updatedAt: number;

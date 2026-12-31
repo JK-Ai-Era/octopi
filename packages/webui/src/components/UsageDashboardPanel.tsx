@@ -8,7 +8,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
-  RegistryUserDto,
   UsageSelfDto,
   UsageSummaryDto,
 } from '@octopi-agent/gateway/web/sdk/client';

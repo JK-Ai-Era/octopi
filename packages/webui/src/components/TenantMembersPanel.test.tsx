@@ -55,8 +55,8 @@ function stubFetch(responder: (url: string, method: string) => RouteResult): voi
 const SELF_OK = {
   tenant: { tenantId: 't-1', name: 'acme', createdAt: 1 },
   members: [
-    { userId: 'u-admin', tenantId: 't-1', name: 'alice', isPlatformAdmin: true, role: 'admin', createdAt: 1 },
-    { userId: 'u-mem', tenantId: 't-1', name: 'bob', isPlatformAdmin: false, role: 'member', createdAt: 2 },
+    { userId: 'u-admin', tenantId: 't-1', name: 'alice', isPlatformAdmin: true, role: 'admin', status: 'active', createdAt: 1 },
+    { userId: 'u-mem', tenantId: 't-1', name: 'bob', isPlatformAdmin: false, role: 'member', status: 'active', createdAt: 2 },
   ],
 };
 

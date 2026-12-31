@@ -40,6 +40,7 @@ import type {
   User,
   UserId,
   UserRole,
+  UserStatus,
   EntitlementSubject,
   TenantEntitlement,
   UserEntitlement,
@@ -142,6 +143,7 @@ function mapOfferingRow(row: Record<string, unknown>): ModelOffering {
     contextWindow: (row.context_window as number | null) ?? null,
     reasoning:
       row.reasoning === null || row.reasoning === undefined ? null : Boolean(row.reasoning),
+    offeringType: row.offering_type === 'feature' ? 'feature' : 'model',
     enabled: Boolean(row.enabled),
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
@@ -266,8 +268,9 @@ const RESERVED_TENANT_IDS = new Set(['platform']);
 /**
  * 管理操作审计记录（M3「谁改了谁的」）。
  *
- * 词表 = 20 种**成员/资产管理写**（user_*、agent_*、binding_*、mount_*、knowledge_source_*
- * 五族 + offering_*（E1 模型目录，2026-12-31）+ entitlement_*（E2 权益，2026-12-31））。
+ * 词表 = **成员/资产管理写**（user_*、agent_*、binding_*、mount_*、knowledge_source_*
+ * 五族 + offering_*（E1 模型目录）+ entitlement_*（E2 权益）+ quota_*（E3 配额）；
+ * 不硬编码计数，新增动作随 union 增补）。
  * 边界（如实声明，勿读成全量写审计）：支撑原语 `ensureTenant`（装配播种）/`issueToken` /
  * `revokeToken` / `setUserPassword`（被 user_created/reset 内部调用，动作级已覆盖）不在
  * 词表——token 生命周期与装配写随 P2-5 audit 聚合面一并收编。
@@ -280,6 +283,7 @@ export interface RegistryAuditRecord {
     | 'user_registered'
     | 'user_created'
     | 'user_role_set'
+    | 'user_status_changed'
     | 'user_removed'
     | 'user_password_reset'
     | 'agent_created'
@@ -434,7 +438,7 @@ export class RegistryService {
     });
     return {
       tenant: { tenantId, name, createdAt: now },
-      user: { userId, tenantId, name, isPlatformAdmin: isFirst, role: 'admin', createdAt: now },
+      user: { userId, tenantId, name, isPlatformAdmin: isFirst, role: 'admin', status: 'active', createdAt: now },
     };
   }
 
@@ -670,6 +674,7 @@ export class RegistryService {
       modelId,
       contextWindow: input.contextWindow ?? null,
       reasoning: input.reasoning ?? null,
+      offeringType: 'model',
       enabled: input.enabled ?? true,
       createdAt: now,
       updatedAt: now,
@@ -1772,7 +1777,10 @@ export class RegistryService {
    * @returns 不透明 token（存储于 registry.db auth_tokens）
    */
   issueToken(userId: UserId, ttlMs?: number): AuthToken {
-    if (!this.getUser(userId)) throw new Error(`registry_user_not_found: ${userId}`);
+    const user = this.getUser(userId);
+    if (!user) throw new Error(`registry_user_not_found: ${userId}`);
+    // E4 三闸纵深：disabled 账号不签发 token（路由外门已拒，此处兜竞态/非路由调用面）
+    if (user.status === 'disabled') throw new Error(`registry_user_disabled: ${userId}`);
     const token = randomUUID() as AuthToken;
     const now = Date.now();
     this.db.raw
@@ -1796,7 +1804,14 @@ export class RegistryService {
       this.revokeToken(token); // 过期条目不留账面（防无限堆积）
       return null;
     }
-    return this.getUser(row.user_id as UserId);
+    const user = this.getUser(row.user_id as UserId);
+    // E4 三闸纵深：disabled 账号的 token 不解析且顺手清除（同过期清理先例）——闸②（setUserStatus
+    // →disabled）会全撤 auth_tokens，此处兜并发/竞态漏网行；顺手删是防 re-enable 后漏网 token 复活。
+    if (user && user.status === 'disabled') {
+      this.revokeToken(token);
+      return null;
+    }
+    return user;
   }
 
   /**
@@ -1917,7 +1932,10 @@ export class RegistryService {
     const hash = await scryptAsync(input.password, cred.password_salt, 32);
     const expected = Buffer.from(cred.password_hash, 'hex');
     if (hash.length !== expected.length || !timingSafeEqual(hash, expected)) return null;
-    return this.getUser(row!.user_id as UserId);
+    // E4 三闸①（登录拒）：disabled 账号不签发会话。返回 null 与口令错同形状——
+    // 路由统一 401 invalid_credentials，防枚举不区分「disabled」与「口令错」。
+    const user = this.getUser(row!.user_id as UserId);
+    return user && user.status !== 'disabled' ? user : null;
   }
 
   /**
@@ -1986,6 +2004,7 @@ export class RegistryService {
       name,
       isPlatformAdmin: Boolean(input.isPlatformAdmin),
       role,
+      status: 'active',
       createdAt: now,
     };
   }
@@ -2043,8 +2062,13 @@ export class RegistryService {
     if (target.isPlatformAdmin && !viewer.isPlatformAdmin) {
       throw new Error('registry_forbidden: platform admins are managed by a platform admin');
     }
-    if (target.role === 'admin' && input.role === 'member' && this.countAdminsInTenant(target.tenantId) <= 1) {
-      throw new Error('registry_last_admin: tenant must keep at least one admin');
+    if (
+      target.role === 'admin' &&
+      target.status === 'active' &&
+      input.role === 'member' &&
+      this.countActiveAdminsInTenant(target.tenantId) <= 1
+    ) {
+      throw new Error('registry_last_admin: tenant must keep at least one active admin');
     }
     this.db.raw.prepare('UPDATE users SET role = ? WHERE user_id = ?').run(input.role, input.userId);
     this.recordAudit({
@@ -2056,6 +2080,63 @@ export class RegistryService {
       detail: { roleFrom: target.role, roleTo: input.role },
     });
     return { ...target, role: input.role };
+  }
+
+  /**
+   * 启用/停用成员（E4 账号生命周期，arch/enterprise-platform.md §5）。
+   *
+   * 闸同 setUserRole（平台 admin / 本租户 admin，平台 admin 只能平台 admin 管）。
+   * disabled 触发三闸之二：全撤 `auth_tokens`（登录拒=authenticate、准入拒=run-admission
+   * 另两闸分别把关）。护栏：不能停用最后一个**活跃** admin（同 removeUser 口径——停用后
+   * 无人能再登录启用，管理面锁死）。
+   *
+   * @param input - 目标用户 + 新状态 + 操作者
+   * @returns 更新后的用户
+   * @throws registry_forbidden / registry_invalid_status / registry_last_admin
+   */
+  setUserStatus(input: { userId: UserId; status: UserStatus; viewerUserId: UserId }): User {
+    const target = this.requireUser(input.userId);
+    if (input.status !== 'active' && input.status !== 'disabled') {
+      throw new Error(`registry_invalid_status: ${input.status}`);
+    }
+    this.assertTenantAdmin(input.viewerUserId, target.tenantId);
+    const viewer = this.requireUser(input.viewerUserId);
+    if (target.isPlatformAdmin && !viewer.isPlatformAdmin) {
+      throw new Error('registry_forbidden: platform admins are managed by a platform admin');
+    }
+    // 停用守护（active→disabled 才需护）：停用最后一个活跃 admin 会锁死管理面（无人可再启用）
+    if (input.status === 'disabled' && target.status === 'active') {
+      if (target.role === 'admin' && this.countActiveAdminsInTenant(target.tenantId) <= 1) {
+        throw new Error('registry_last_admin: tenant must keep at least one active admin');
+      }
+      if (target.isPlatformAdmin && this.countActivePlatformAdmins() <= 1) {
+        throw new Error('registry_last_admin: platform must keep at least one active platform admin');
+      }
+    }
+    let tokensRevoked = 0;
+    this.db.raw.exec('BEGIN');
+    try {
+      this.db.raw.prepare('UPDATE users SET status = ? WHERE user_id = ?').run(input.status, input.userId);
+      // E4 三闸之二：disabled 全撤会话 token（enable 不涉 token；停用即刻锁出存量会话）
+      if (input.status === 'disabled') {
+        tokensRevoked = Number(
+          this.db.raw.prepare('DELETE FROM auth_tokens WHERE user_id = ?').run(input.userId).changes ?? 0,
+        );
+      }
+      this.db.raw.exec('COMMIT');
+    } catch (err) {
+      this.db.raw.exec('ROLLBACK');
+      throw err;
+    }
+    this.recordAudit({
+      action: 'user_status_changed',
+      actorUserId: input.viewerUserId,
+      tenantId: target.tenantId,
+      targetType: 'user',
+      targetId: input.userId,
+      detail: { statusFrom: target.status, statusTo: input.status, tokensRevoked },
+    });
+    return { ...target, status: input.status };
   }
 
   /**
@@ -2074,12 +2155,12 @@ export class RegistryService {
     if (target.isPlatformAdmin && !viewer.isPlatformAdmin) {
       throw new Error('registry_forbidden: platform admins are managed by a platform admin');
     }
-    if (target.role === 'admin' && this.countAdminsInTenant(target.tenantId) <= 1) {
-      throw new Error('registry_last_admin: tenant must keep at least one admin');
+    if (target.role === 'admin' && target.status === 'active' && this.countActiveAdminsInTenant(target.tenantId) <= 1) {
+      throw new Error('registry_last_admin: tenant must keep at least one active admin');
     }
-    if (target.isPlatformAdmin && this.countPlatformAdmins() <= 1) {
-      // 防平台面锁死（评审 m7）：最后一个平台 admin 不可移除
-      throw new Error('registry_last_admin: platform must keep at least one platform admin');
+    if (target.isPlatformAdmin && target.status === 'active' && this.countActivePlatformAdmins() <= 1) {
+      // 防平台面锁死（评审 m7）：最后一个活跃平台 admin 不可移除
+      throw new Error('registry_last_admin: platform must keep at least one active platform admin');
     }
     const owned = this.db.raw
       .prepare('SELECT COUNT(*) AS n FROM agents WHERE owner_user_id = ?')
@@ -2364,19 +2445,19 @@ export class RegistryService {
     }
   }
 
-  /** 租户内 admin 数（最后 admin 护栏用） */
-  private countAdminsInTenant(tenantId: TenantId): number {
+  /** 租户内活跃 admin 数（E4：最后活跃 admin 不可移/降/停，防管理面锁死；disabled admin 不计名额） */
+  private countActiveAdminsInTenant(tenantId: TenantId): number {
     const row = this.db.raw
-      .prepare("SELECT COUNT(*) AS n FROM users WHERE tenant_id = ? AND role = 'admin'")
+      .prepare("SELECT COUNT(*) AS n FROM users WHERE tenant_id = ? AND role = 'admin' AND status = 'active'")
       .get(tenantId) as { n: number };
     return row.n;
   }
 
-  /** 平台 admin 数（最后平台 admin 护栏用，评审 m7） */
-  private countPlatformAdmins(): number {
-    const row = this.db.raw.prepare('SELECT COUNT(*) AS n FROM users WHERE is_platform_admin = 1').get() as {
-      n: number;
-    };
+  /** 平台活跃 admin 数（E4 停用守护） */
+  private countActivePlatformAdmins(): number {
+    const row = this.db.raw
+      .prepare("SELECT COUNT(*) AS n FROM users WHERE is_platform_admin = 1 AND status = 'active'")
+      .get() as { n: number };
     return row.n;
   }
 
@@ -2437,6 +2518,7 @@ function rowToUser(row: Record<string, unknown>): User {
     name: row.name as string,
     isPlatformAdmin: row.is_platform_admin === 1,
     role: row.role === 'admin' ? 'admin' : 'member',
+    status: row.status === 'disabled' ? 'disabled' : 'active',
     createdAt: row.created_at as number,
   };
 }

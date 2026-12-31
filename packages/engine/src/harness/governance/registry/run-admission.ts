@@ -10,8 +10,10 @@
  * 错误文案只带租户可见的 displayName（不变量 6 精神：不回显 providerRef/modelId 供给坐标）。
  *
  * 判定范围与显式边界（如实声明，勿误读为全覆盖）：
- * - **只判 registry 托管 agent**（§9：宿主 config agents 不入权益执法——平台自己的
- *   钥匙自己管）；`registryManaged=false` 直接放行。
+ * - **disabled 账号闸（E4 三闸③）是账号级**：先于下述 registry 收窄执行——只要触发面带
+ *   `userId` 且该账号 disabled，一律拒（config agent 也拦）；无账号主体（userId=null）不判。
+ * - **权益/配额只判 registry 托管 agent**（§9：宿主 config agents 不入权益执法——平台自己的
+ *   钥匙自己管）；`registryManaged=false` 对权益/配额直接放行。
  * - 主体解析在**触发面**（Trigger.userId 填充时）：认证 identity 优先 → 渠道
  *   binding.ownerUserId（拍板「谁的 bot 谁负责」，2026-12-31）→ 无账号主体（只判
  *   租户集）。**不取 senderId**——senderId 客户端可自报，评审 M2）。
@@ -23,7 +25,7 @@
  */
 
 import type { RegistryService } from './service.js';
-import type { EntitlementSubject, QuotaUsage } from './types.js';
+import type { EntitlementSubject, QuotaUsage, UserId } from './types.js';
 import { quotaExceededMessage } from './quota.js';
 
 /** checker 输入 = 派发面准入原料（registry 域不反向依赖 activation 类型） */
@@ -71,9 +73,19 @@ export function createRunAdmissionChecker(
   deps?: RunAdmissionDeps,
 ): RunAdmissionChecker {
   return (input) => {
+    const userId = input.userId ?? null;
+    // E4 三闸③（新 run 准入拒，arch/enterprise-platform.md §5）：disabled 账号不启动**任何**新 run
+    // ——账号级闸，先于 agent 类型/租户收窄（config agent 一并拦：账号锁出不看 agent 归属）。
+    // 本 checker 只在派发/启动期跑——存量 run 已过准入，不受影响（不腰斩）。无账号主体
+    // （userId=null）不判（登记边界 §9）。
+    if (userId) {
+      const u = registry.getUser(userId as UserId);
+      if (u?.status === 'disabled') {
+        throw new Error('user_disabled: account is disabled');
+      }
+    }
     if (!input.registryManaged) return;
     if (!input.tenantId) return;
-    const userId = input.userId ?? null;
     const subject: EntitlementSubject = {
       tenantId: input.tenantId as EntitlementSubject['tenantId'],
       userId: (userId ?? null) as EntitlementSubject['userId'],

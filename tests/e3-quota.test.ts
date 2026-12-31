@@ -13,7 +13,7 @@ import { Agent } from '../packages/engine/src/harness/run/agent/agent.js';
 import { runAgentWithReliability } from '../packages/engine/src/harness/run/reliability/run-agent.js';
 import type { ReliabilityConfig } from '../packages/engine/src/harness/run/reliability/run-agent.js';
 import type { HarnessLoopEvent } from '../packages/engine/src/harness/run/reliability/harness-events.js';
-import type { ModelProvider, LLMResponse, LLMStreamChunk } from '../packages/core/src/interfaces/model-provider.js';
+import type { ModelProvider, LLMResponse, LLMStreamChunk } from '@octopi-agent/core/interfaces/model-provider.js';
 
 type ServiceModule = typeof import('../packages/engine/src/harness/governance/registry/service.js');
 type AdmissionModule = typeof import('../packages/engine/src/harness/governance/registry/run-admission.js');
@@ -314,8 +314,9 @@ function makeMockProvider(responses: LLMResponse[]): ModelProvider {
 
 function quotaHarness(): ReliabilityConfig {
   return {
-    planningRetry: { maxAttempts: 0, steerInstruction: '' },
+    planningRetry: { maxAttempts: 0 },
     emptyResponseRetry: { maxAttempts: 0, steerInstruction: '' },
+    interceptionRetry: { maxAttempts: 0, steerInstruction: '' },
     noopThreshold: 3,
     loopDetection: { enabled: false },
     wrapUp: { steps: 1, onPolicyHit: 'wrap_up_then_stop' },
@@ -333,6 +334,8 @@ describe('E3 run 内配额注入（policyUnits → policy_stopped 文案）', ()
     const provider = makeMockProvider([
       {
         content: 'hello',
+        model: 'test-model',
+        finishReason: 'stop',
         usage: {
           inputUncachedTokens: 10,
           inputCachedTokens: 0,
@@ -343,6 +346,8 @@ describe('E3 run 内配额注入（policyUnits → policy_stopped 文案）', ()
       },
       {
         content: 'world',
+        model: 'test-model',
+        finishReason: 'stop',
         usage: {
           inputUncachedTokens: 10,
           inputCachedTokens: 0,
