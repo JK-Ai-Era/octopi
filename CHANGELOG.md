@@ -6,6 +6,35 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.9 (2027-01-01)
+
+### feat(config): key-level governance metadata (gov tags) + three-guard tests
+
+- **Config governance plane** (arch/config-governance.md, ratified 2027-01-01): three laws
+  (blast-radius decides the owning tier / tenants reference supplies, never create them /
+  governance overrides may only tighten) × two axes (scope `platform|tenant|user` × auth
+  `host-ops|platform-admin|tenant-admin|owner`) with a monotone-override rule. Five classes
+  A–E map to seven GOV class codes (`deploy`/`supply`/`supplyRouting`/`govern`/`hostDerived`/
+  `asset`/`tune`); E (engine tuning knobs) is closed as platform-default, not delegated.
+- `packages/engine/src/config-schema/gov.ts`: `GOV` class constants + `resolveGovLeaves`
+  (leaf walk with inheritance merge) + `resolveGovAtPath` + `findIncompleteGov`. Tags ride
+  Zod `.meta({ gov })` and flow through `toJSONSchema` (machine-readable; `.meta` is
+  non-mutating so shared fragments are safe to tag at use sites). Segment-level tags at the
+  composition sites (`engine.ts`, `src/config-schema/index.ts`), leaf exceptions at definition
+  sites (`agent.ts` whitelist four keys = asset; `models.ts` providers effective=next-run /
+  level=supplyRouting; `substrate.ts` knowledge safety keys; `browser.ts` network/confirm).
+- `tests/config-governance.test.ts` three guards: ① full-leaf coverage (every key classified —
+  an unclassified new key fails CI) ② **whitelist cross-check mechanizing MAJ-5**: every
+  registry-definition whitelist key must map to a `gov.scope='tenant'` config key
+  (`ALLOWED_DEFINITION_KEYS` exported from `src/registry-bridge.ts` as the single source);
+  `name`/`description` are definition-face-only keys (proved stripped by `normalizeConfigRaw`)
+  ③ arch doc table sync — the full key→governance table in `arch/config-governance.md` §4 is
+  schema-derived (`GOV_TABLE_WRITE=1 npx vitest run tests/config-governance.test.ts`
+  regenerates) and drift-checked in CI.
+- No behavior change: pure metadata + tests + docs. `octopi.schema.json` regenerated (gov keys
+  flow through). Known findings registered in arch §9 (definition `name`/`description` dead
+  keys; settings face lacks role-tiered rendering; host-mode agent self-privilege surface).
+
 ## v0.163.8 (2027-01-01)
 
 ### feat(registry): model offerings must resolve to a configured L1 provider/model

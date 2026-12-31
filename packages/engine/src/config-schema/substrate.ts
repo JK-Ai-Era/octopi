@@ -4,6 +4,7 @@
  * @module
  */
 import { z } from 'zod';
+import { GOV } from './gov.js';
 
 /** Knowledge 全局缺省（agents[].knowledge.recall 覆盖） */
 export const KnowledgeConfigSchema = z.object({
@@ -12,7 +13,8 @@ export const KnowledgeConfigSchema = z.object({
     .object({
       allowPublic: z.boolean().default(false),
     })
-    .default({ allowPublic: false }),
+    .default({ allowPublic: false })
+    .meta({ gov: GOV.deploy }),
   /** Knowledge Service 连接（v2：Gateway 不打开 knowledge.db） */
   service: z
     .object({
@@ -26,9 +28,10 @@ export const KnowledgeConfigSchema = z.object({
       /** Service 连接建立超时（manageLocal 启动握手等待，缺省 30s）；远程模式无独立连接阶段，请求由 timeoutMs 约束 */
       connectTimeoutMs: z.number().int().positive().optional().meta({ default: 30000 }),
     })
-    .optional(),
+    .optional()
+    .meta({ gov: GOV.deploy }),
   /** true = Knowledge 不可用则 run 失败（默认 fail-open） */
-  required: z.boolean().optional().meta({ default: false }),
+  required: z.boolean().optional().meta({ default: false, gov: GOV.govern }),
   recall: z.enum(['off', 'hint', 'hybrid', 'inject']).optional().meta({ default: "hybrid" }),
   /** RAG 后置判断（agents[].knowledge.ragJudge 覆盖）：auto = 配置了 models.decision 即把关 */
   ragJudge: z.enum(['auto', 'off']).optional().meta({ default: "auto" }),
@@ -78,7 +81,7 @@ export const KnowledgeConfigSchema = z.object({
        * embedding 外发前敏感形态策略（默认 redact）
        * allow=原文；redact=脱敏后 embed；skip=命中不写向量
        */
-      embedSecretPolicy: z.enum(['allow', 'redact', 'skip']).optional().meta({ default: 'redact' }),
+      embedSecretPolicy: z.enum(['allow', 'redact', 'skip']).optional().meta({ default: 'redact', gov: GOV.govern }),
     })
     .optional(),
   index: z
@@ -156,9 +159,11 @@ export const KnowledgeConfigSchema = z.object({
           intentTimeoutMs: z.number().int().positive().optional().meta({ default: 800 }),
           emptyMessagePrompt: z.string().optional(),
         })
-        .optional(),
+        .optional()
+        .meta({ gov: GOV.tune }),
     })
-    .optional(),
+    .optional()
+    .meta({ gov: GOV.govern }),
 });
 
 export const MemoryConfigSchema = z.object({

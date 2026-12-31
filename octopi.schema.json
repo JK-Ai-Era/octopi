@@ -3,6 +3,12 @@
   "type": "object",
   "properties": {
     "subsystems": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "auditDir": {
@@ -305,6 +311,12 @@
             }
           },
           "persona": {
+            "gov": {
+              "scope": "tenant",
+              "auth": "owner",
+              "overridable": "full",
+              "effective": "next-run"
+            },
             "anyOf": [
               {
                 "type": "string",
@@ -416,9 +428,21 @@
                   "model"
                 ]
               }
-            ]
+            ],
+            "gov": {
+              "scope": "tenant",
+              "auth": "owner",
+              "overridable": "full",
+              "effective": "next-run"
+            }
           },
           "tools": {
+            "gov": {
+              "scope": "tenant",
+              "auth": "owner",
+              "overridable": "full",
+              "effective": "next-run"
+            },
             "type": "object",
             "properties": {
               "allow": {
@@ -451,6 +475,12 @@
             "description": "Absolute path or ~-prefixed (~/…, ~\\…, bare ~); ~user is not supported"
           },
           "skills": {
+            "gov": {
+              "scope": "tenant",
+              "auth": "owner",
+              "overridable": "full",
+              "effective": "next-run"
+            },
             "type": "array",
             "items": {
               "type": "string"
@@ -658,6 +688,12 @@
           "id",
           "model"
         ]
+      },
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "next-run"
       }
     },
     "models": {
@@ -752,9 +788,18 @@
               "baseUrl",
               "models"
             ]
+          },
+          "gov": {
+            "effective": "next-run"
           }
         },
         "level": {
+          "gov": {
+            "scope": "platform",
+            "auth": "platform-admin",
+            "overridable": "none",
+            "effective": "next-run"
+          },
           "type": "object",
           "propertyNames": {
             "type": "string"
@@ -1051,9 +1096,21 @@
       },
       "required": [
         "providers"
-      ]
+      ],
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      }
     },
     "defaults": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "contextWindow": {
@@ -1063,6 +1120,12 @@
       }
     },
     "plugins": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "loadPaths": {
@@ -1153,6 +1216,12 @@
       "additionalProperties": false
     },
     "budgetPolicy": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "maxWallClockMs": {
@@ -1261,6 +1330,12 @@
       }
     },
     "runGuard": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "enabled": {
@@ -1305,6 +1380,12 @@
       }
     },
     "fleet": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "replicasPerVersion": {
@@ -1322,6 +1403,12 @@
       }
     },
     "modelCall": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "idleTimeoutMs": {
@@ -1351,6 +1438,12 @@
       }
     },
     "agentRuntime": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "coalesceWindowMs": {
@@ -1398,6 +1491,12 @@
       }
     },
     "schedules": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "maxOpenPerSession": {
@@ -1418,6 +1517,12 @@
       }
     },
     "archives": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "trashRetentionDays": {
@@ -1455,6 +1560,12 @@
       }
     },
     "contextEngine": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "type": {
@@ -1584,6 +1695,12 @@
       }
     },
     "summary": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "modelLevel": {
@@ -1753,6 +1870,12 @@
       }
     },
     "documents": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "extract": {
@@ -1846,6 +1969,12 @@
       }
     },
     "imageView": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "maxEdge": {
@@ -1875,11 +2004,23 @@
       }
     },
     "knowledge": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "projects": {
           "default": {
             "allowPublic": false
+          },
+          "gov": {
+            "scope": "platform",
+            "auth": "host-ops",
+            "overridable": "none",
+            "effective": "restart-required"
           },
           "type": "object",
           "properties": {
@@ -1890,6 +2031,12 @@
           }
         },
         "service": {
+          "gov": {
+            "scope": "platform",
+            "auth": "host-ops",
+            "overridable": "none",
+            "effective": "restart-required"
+          },
           "type": "object",
           "properties": {
             "baseUrl": {
@@ -1924,6 +2071,12 @@
         },
         "required": {
           "default": false,
+          "gov": {
+            "scope": "platform",
+            "auth": "platform-admin",
+            "overridable": "tighten",
+            "effective": "restart-required"
+          },
           "type": "boolean"
         },
         "recall": {
@@ -2073,6 +2226,12 @@
             },
             "embedSecretPolicy": {
               "default": "redact",
+              "gov": {
+                "scope": "platform",
+                "auth": "platform-admin",
+                "overridable": "tighten",
+                "effective": "restart-required"
+              },
               "type": "string",
               "enum": [
                 "allow",
@@ -2251,6 +2410,12 @@
           }
         },
         "attachments": {
+          "gov": {
+            "scope": "platform",
+            "auth": "platform-admin",
+            "overridable": "tighten",
+            "effective": "restart-required"
+          },
           "type": "object",
           "properties": {
             "maxFiles": {
@@ -2318,6 +2483,12 @@
               }
             },
             "inject": {
+              "gov": {
+                "scope": "platform",
+                "auth": "platform-admin",
+                "overridable": "none",
+                "effective": "restart-required"
+              },
               "type": "object",
               "properties": {
                 "fullTextMaxChars": {
@@ -2356,6 +2527,12 @@
       }
     },
     "context": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "constitution": {
@@ -2449,6 +2626,12 @@
       }
     },
     "memory": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "profile": {
@@ -2796,6 +2979,12 @@
       }
     },
     "cognition": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "enabled": {
@@ -2874,6 +3063,12 @@
       }
     },
     "wisdom": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "enabled": {
@@ -2933,6 +3128,12 @@
       }
     },
     "security": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "enforce": {
@@ -2971,6 +3172,12 @@
       }
     },
     "credentials": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "requireBindings": {
@@ -2980,6 +3187,12 @@
       }
     },
     "session": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "dmScope": {
@@ -3000,6 +3213,12 @@
       }
     },
     "tenancy": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "unboundChannelPolicy": {
@@ -3013,6 +3232,12 @@
       }
     },
     "toolIsolation": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "string",
       "enum": [
         "none",
@@ -3021,6 +3246,12 @@
       ]
     },
     "effectPolicy": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "next-run"
+      },
       "type": "object",
       "properties": {
         "mode": {
@@ -3272,6 +3503,12 @@
       }
     },
     "sessionAcl": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "roles": {
@@ -3444,6 +3681,12 @@
       }
     },
     "fileSend": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "maxBytes": {
@@ -3461,6 +3704,12 @@
       }
     },
     "observability": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "level": {
@@ -3568,6 +3817,12 @@
       }
     },
     "observer": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "level": {
@@ -3671,6 +3926,12 @@
       }
     },
     "concurrency": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "providerPool": {
@@ -3788,6 +4049,12 @@
       }
     },
     "webSearch": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "provider": {
@@ -3877,6 +4144,12 @@
       }
     },
     "browser": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "enabled": {
@@ -3970,6 +4243,12 @@
           "minLength": 1
         },
         "network": {
+          "gov": {
+            "scope": "platform",
+            "auth": "platform-admin",
+            "overridable": "tighten",
+            "effective": "restart-required"
+          },
           "type": "object",
           "properties": {
             "domains": {
@@ -4054,6 +4333,12 @@
         },
         "confirm": {
           "default": "standard",
+          "gov": {
+            "scope": "platform",
+            "auth": "platform-admin",
+            "overridable": "tighten",
+            "effective": "restart-required"
+          },
           "type": "string",
           "enum": [
             "strict",
@@ -4064,6 +4349,12 @@
       }
     },
     "delegation": {
+      "gov": {
+        "scope": "platform",
+        "auth": "platform-admin",
+        "overridable": "tighten",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "maxActiveDelegationsPerSession": {
@@ -4075,6 +4366,12 @@
       }
     },
     "language": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "string",
       "enum": [
         "zh",
@@ -4082,6 +4379,12 @@
       ]
     },
     "deploymentMode": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "string",
       "enum": [
         "personal",
@@ -4090,6 +4393,12 @@
       ]
     },
     "gateway": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "port": {
@@ -4133,6 +4442,12 @@
       "additionalProperties": false
     },
     "web": {
+      "gov": {
+        "scope": "platform",
+        "auth": "host-ops",
+        "overridable": "none",
+        "effective": "restart-required"
+      },
       "type": "object",
       "properties": {
         "dir": {

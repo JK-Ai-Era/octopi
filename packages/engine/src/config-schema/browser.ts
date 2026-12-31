@@ -8,6 +8,7 @@
  * @module
  */
 import { z } from 'zod';
+import { GOV } from './gov.js';
 
 export const BrowserConfigSchema = z.object({
   /** 工具面注册开关（缺省 true） */
@@ -61,7 +62,8 @@ export const BrowserConfigSchema = z.object({
       /** 私网/环回放行（缺省 false；与 http_request 语义对齐） */
       allowPrivateNetwork: z.boolean().optional().meta({ default: false }),
     })
-    .optional(),
+    .optional()
+    .meta({ gov: GOV.govern }),
   /**
    * stealth（P3）：`fallback` = engine=stealth 的后端链（`->` 分隔，缺省
    * `rebrowser->camoufox`）；挑战判定命中切下一后端重试一次（有界），仍败走 HITL。
@@ -87,5 +89,5 @@ export const BrowserConfigSchema = z.object({
    * `strict` = 所有非 GET 过闸（含页内 fetch/XHR）；`standard`（缺省）= 仅文档级
    * （表单提交/密码/上传）；`off` = 全放开。
    */
-  confirm: z.enum(['strict', 'standard', 'off']).optional().meta({ default: "standard" }),
+  confirm: z.enum(['strict', 'standard', 'off']).optional().meta({ default: "standard", gov: GOV.govern }),
 });

@@ -14,6 +14,8 @@ import { expandHomePath } from '@octopi-agent/engine/paths.js';
 import { GatewayOverrideConfigSchema } from '@octopi-agent/gateway/config-schema/gateway.js';
 import { WebConfigSchema } from './webui.js';
 
+import { GOV } from '@octopi-agent/engine/config-schema/gov.js';
+
 // ── 公开片段 re-export（兼容旧 import 路径）──
 
 export {
@@ -72,17 +74,20 @@ export { NetworkHostSchema } from '@octopi-agent/engine/config-schema/shared.js'
  */
 export const OctopiConfigSchema = engineConfigSchema.extend({
   /** 产品语言（CLI/webui/tui 共读；缺省 zh） */
-  language: z.enum(['zh', 'en']).optional(),
+  language: z.enum(['zh', 'en']).optional().meta({ gov: GOV.deploy }),
   /**
    * 部署模式（product-onboarding.md §4）：
    * personal = 个人使用（单租户单用户免登录）；organization = 单组织多用户；
    * multi-organization = 多组织多租户。缺省按 personal 语义运行。
    */
-  deploymentMode: z.enum(['personal', 'organization', 'multi-organization']).optional(),
+  deploymentMode: z
+    .enum(['personal', 'organization', 'multi-organization'])
+    .optional()
+    .meta({ gov: GOV.deploy }),
   /** 未来 @octopi-agent/gateway 进程面覆盖；无键时由 toGatewayConfig() 派生 */
-  gateway: GatewayOverrideConfigSchema.optional(),
+  gateway: GatewayOverrideConfigSchema.optional().meta({ gov: GOV.deploy }),
   /** 未来 @octopi-agent/webui */
-  web: WebConfigSchema.optional(),
+  web: WebConfigSchema.optional().meta({ gov: GOV.deploy }),
 });
 
 /** @deprecated 使用 {@link OctopiConfigSchema}；历史名保留 */

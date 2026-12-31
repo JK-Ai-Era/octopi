@@ -13,6 +13,7 @@ import {
   ToolPolicySchema,
 } from './shared.js';
 import { EffectPolicyConfigSchema } from './governance.js';
+import { GOV } from './gov.js';
 import {
   channelInstanceNameError,
   PLUGIN_HOOK_NAMES,
@@ -30,13 +31,13 @@ export const AgentConfigSchema = z.object({
   /** ToolEffectPolicy 运行模式（P3）；与 tools allow/deny 无关 */
   effectPolicy: EffectPolicyConfigSchema.optional(),
   /** 文件式 persona 目录，或内联 systemPrompt。legacy string 形态等价 home（同路径契约） */
-  persona: z.union([ConfigPathSchema, InlinePersonaSchema]).optional(),
-  model: z.union([z.string().min(1), ModelConfigSchema]),
-  tools: ToolPolicySchema.optional(),
+  persona: z.union([ConfigPathSchema, InlinePersonaSchema]).optional().meta({ gov: GOV.asset }),
+  model: z.union([z.string().min(1), ModelConfigSchema]).meta({ gov: GOV.asset }),
+  tools: ToolPolicySchema.optional().meta({ gov: GOV.asset }),
   /** Skill 目录（缺省 `home/skills`）：与 `workspace`/`home` 同规（绝对或 `~` 形态，拒相对） */
   skillDirectory: ConfigPathSchema.optional(),
   /** Skill 启用清单（按 skill id = SKILL.md 目录名）：只启用列出的 Skill；缺省 = 目录内全部；`[]` = 全部关闭（未命中的 id 在 discover 时告警） */
-  skills: z.array(z.string()).optional(),
+  skills: z.array(z.string()).optional().meta({ gov: GOV.asset }),
   /**
    * 技能审查策略（skill-creator；缺省 human）：
    * - `human`：一切提交须人工批准

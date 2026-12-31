@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { InlineModelConfigSchema } from './shared.js';
+import { GOV } from './gov.js';
 
 const ModelInputTypeSchema = z.enum(['text', 'image', 'audio', 'video']);
 
@@ -166,8 +167,10 @@ const DecisionModelConfigSchema = z.object({
 });
 
 export const ModelsConfigSchema = z.object({
-  providers: z.record(z.string(), ModelProviderConfigSchema),
-  level: z.record(z.string(), LevelConfigSchema).optional(),
+  providers: z
+    .record(z.string(), ModelProviderConfigSchema)
+    .meta({ gov: { effective: 'next-run' } }),
+  level: z.record(z.string(), LevelConfigSchema).optional().meta({ gov: GOV.supplyRouting }),
   embedding: EmbeddingModelConfigSchema.optional(),
   rerank: RerankModelConfigSchema.optional(),
   decision: DecisionModelConfigSchema.optional(),
