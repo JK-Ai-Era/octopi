@@ -262,6 +262,17 @@ export type ModelRefResolver = (
   definitionJson: string,
 ) => { provider: string; model: string }[] | null;
 
+/**
+ * L1 供给清单回调（模型目录 offering 写入校验）：返回当前 `models.providers` 下
+ * 全部 `(provider, model)` 对。
+ * - null = 供给上下文不可用（不校验，边界同 fork 5a legacy 直通）
+ * - 列表 = 参与校验：offering 的 providerRef/modelId 必须命中其中一对
+ *
+ * 装配方（gateway/CLI）注入，实现走 `flattenModels` 单源（共享工厂
+ * `createModelSupplierCatalog`）；onboarding 播种面不注入 = 不校验。
+ */
+export type ModelSupplierCatalog = () => { provider: string; model: string }[] | null;
+
 /** 保留字：platform 域哨兵不是真实租户（arch/multi-tenancy.md §6）——不得注册为租户 id */
 const RESERVED_TENANT_IDS = new Set(['platform']);
 
@@ -329,30 +340,39 @@ export class RegistryService {
   private db: RegistryDatabase;
   private auditSink: RegistryAuditSink | undefined;
   private modelRefResolver: ModelRefResolver | undefined;
+  private modelSupplierCatalog: ModelSupplierCatalog | undefined;
 
   private constructor(
     db: RegistryDatabase,
     auditSink?: RegistryAuditSink,
     modelRefResolver?: ModelRefResolver,
+    modelSupplierCatalog?: ModelSupplierCatalog,
   ) {
     this.db = db;
     this.auditSink = auditSink;
     this.modelRefResolver = modelRefResolver;
+    this.modelSupplierCatalog = modelSupplierCatalog;
   }
 
   /**
    * 创建 RegistryService
    *
-   * @param options - 透传 RegistryDatabase 选项（dbPath/wal/busyTimeoutMs）+ auditSink/modelRefResolver
+   * @param options - 透传 RegistryDatabase 选项（dbPath/wal/busyTimeoutMs）+ auditSink/modelRefResolver/modelSupplierCatalog
    */
   static async create(
     options?: RegistryDatabaseOptions & {
       auditSink?: RegistryAuditSink;
       modelRefResolver?: ModelRefResolver;
+      modelSupplierCatalog?: ModelSupplierCatalog;
     },
   ): Promise<RegistryService> {
-    const { auditSink, modelRefResolver, ...dbOptions } = options ?? {};
-    return new RegistryService(await RegistryDatabase.create(dbOptions), auditSink, modelRefResolver);
+    const { auditSink, modelRefResolver, modelSupplierCatalog, ...dbOptions } = options ?? {};
+    return new RegistryService(
+      await RegistryDatabase.create(dbOptions),
+      auditSink,
+      modelRefResolver,
+      modelSupplierCatalog,
+    );
   }
 
   /**
@@ -394,6 +414,41 @@ export class RegistryService {
       throw new Error('registry_model_ref_resolver_already_attached: resolver is already set');
     }
     this.modelRefResolver = resolver;
+  }
+
+  /**
+   * 装配面后设 L1 供给清单（offering 写入校验；set-once，重复装配 fail-loud）。
+   *
+   * @param catalog - 返回 `models.providers` 全部 (provider, model) 对的回调
+   * @throws registry_model_supplier_catalog_already_attached 重复装配
+   */
+  attachModelSupplierCatalog(catalog: ModelSupplierCatalog): void {
+    if (this.modelSupplierCatalog) {
+      throw new Error(
+        'registry_model_supplier_catalog_already_attached: supplier catalog is already set',
+      );
+    }
+    this.modelSupplierCatalog = catalog;
+  }
+
+  /**
+   * offering 写入校验：providerRef/modelId 必须命中 L1 已配置的 (provider, model) 对。
+   * 未装配供给清单 = 不校验（登记边界，同 fork 5a legacy 语义）；provider 不存在 /
+   * model 不在该 provider 的 models[] 里均拒（400 族 `registry_invalid_model_ref`）。
+   *
+   * @param providerRef - 待写入的 provider key
+   * @param modelId - 待写入的 model id
+   * @throws registry_invalid_model_ref 未命中 L1 供给
+   */
+  private checkOfferingSupplierRef(providerRef: string, modelId: string): void {
+    if (!this.modelSupplierCatalog) return;
+    const catalog = this.modelSupplierCatalog();
+    if (!catalog) return;
+    if (!catalog.some((c) => c.provider === providerRef && c.model === modelId)) {
+      throw new Error(
+        `registry_invalid_model_ref: offering ${providerRef}/${modelId} must match a configured model in models.providers`,
+      );
+    }
   }
 
   /**
@@ -666,6 +721,7 @@ export class RegistryService {
     const displayName = requireNonEmpty(input.displayName, 'offering display name');
     const providerRef = requireNonEmpty(input.providerRef, 'offering provider ref');
     const modelId = requireNonEmpty(input.modelId, 'offering model id');
+    this.checkOfferingSupplierRef(providerRef, modelId);
     const now = Date.now();
     const record: ModelOffering = {
       offeringId: randomUUID() as ModelOfferingId,
@@ -744,6 +800,13 @@ export class RegistryService {
       enabled: patch.enabled ?? record.enabled,
       updatedAt: Date.now(),
     };
+    // 仅「换接线」（值实际变化）时校验 L1 供给：只改 enabled/displayName 的孤儿条目
+    // 仍可停用/改名；读-改-写的 PATCH 传回原 wiring 值不触发校验（值未变）
+    const rewired =
+      next.providerRef !== record.providerRef || next.modelId !== record.modelId;
+    if (rewired) {
+      this.checkOfferingSupplierRef(next.providerRef, next.modelId);
+    }
     try {
       this.db.raw
         .prepare(

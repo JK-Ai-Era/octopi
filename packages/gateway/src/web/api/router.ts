@@ -3935,20 +3935,23 @@ export class WebApiRouter {
 
     const sendError = (err: unknown): boolean => {
       const msg = err instanceof Error ? err.message : String(err);
-      const status = msg.includes('_not_found')
+      // 只认「错误码前缀」形态（`<code>: detail` / 无 detail）：用户输入拼进详情串
+      // 时（如 providerRef="p_not_found"）不得误判族（曾把 registry_invalid_model_ref 映成 404）
+      const code = msg.split(':', 1)[0]!.trim();
+      const status = code.endsWith('_not_found')
         ? 404
-        : msg.startsWith('registry_forbidden')
+        : code.startsWith('registry_forbidden')
           ? 403
-          : msg.startsWith('registry_cross_tenant') ||
-              msg.startsWith('registry_invalid') ||
-              msg.includes('_required') ||
-              msg.startsWith('registry_empty')
+          : code.startsWith('registry_cross_tenant') ||
+              code.startsWith('registry_invalid') ||
+              code.endsWith('_required') ||
+              code.startsWith('registry_empty')
             ? 400
             : msg.includes('UNIQUE constraint failed') ||
-                msg.includes('_exists') ||
-                msg.startsWith('registry_last_admin') ||
-                msg.startsWith('registry_user_owns_agents') ||
-                msg.startsWith('registry_user_owns_bindings')
+                code.endsWith('_exists') ||
+                code.startsWith('registry_last_admin') ||
+                code.startsWith('registry_user_owns_agents') ||
+                code.startsWith('registry_user_owns_bindings')
               ? 409
               : 500;
       return this.json(res, status, { ok: false, error: msg });

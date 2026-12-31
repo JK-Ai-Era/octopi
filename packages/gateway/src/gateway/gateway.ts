@@ -843,6 +843,13 @@ export class Gateway {
   }
   /** 租户与定义面（arch/multi-tenancy.md，Q12）：registry.db 进程内单例 */
   private registry?: import('@octopi-agent/engine/harness/governance/registry/service.js').RegistryService;
+  /**
+   * 暂存待挂的 model 引用解析器（E1 软校验）：daemon 在 start() 前调用 attach——
+   * 那会儿 registry 还没创建，必须暂存到 start() 里 registry 就位后再挂（否则是空操作）。
+   */
+  private pendingModelRefResolver?: import('@octopi-agent/engine/harness/governance/registry/service.js').ModelRefResolver;
+  /** 暂存待挂的 L1 供给清单（E1 offering 写入校验）：同上，start() 前注入、registry 就位后挂 */
+  private pendingModelSupplierCatalog?: import('@octopi-agent/engine/harness/governance/registry/service.js').ModelSupplierCatalog;
   /** E2 run 准入执法 checker（registry 创建时构造；run-assembly 注入） */
   private _runAdmission?: import('@octopi-agent/engine/harness/governance/registry/run-admission.js').RunAdmissionChecker;
   /** E3 用量台账（usage.db，gateway 单写者）：计量落点 + quotaState used + 看板 */
@@ -1709,6 +1716,23 @@ export class Gateway {
         // daemon 注入 createModelRefResolver 共享工厂——raw 配置在 daemon 手里）；
         // 不经装配 = 不校验（登记边界，同 onboarding 播种面）。
       });
+      // daemon 在 start() 前 attach 的 resolver / 供给清单于此刻挂载（此前 registry 未建，
+      // 直接挂会是空操作——E1 软校验与 offering 供给校验的生产链路靠这一步真正接通）。
+      if (this.pendingModelRefResolver) {
+        this.registry.attachModelRefResolver(this.pendingModelRefResolver);
+      } else {
+        // 装配漏了 vs 故意不装配在运行期不可区分 → 启动期点名（与 channelTenants 漂移告警同规）
+        console.warn(
+          '[Gateway] model ref resolver not attached — agent definition model refs are not soft-checked (call attachRegistryModelRefResolver)',
+        );
+      }
+      if (this.pendingModelSupplierCatalog) {
+        this.registry.attachModelSupplierCatalog(this.pendingModelSupplierCatalog);
+      } else {
+        console.warn(
+          '[Gateway] model supplier catalog not attached — offering providerRef/modelId are not L1-checked (call attachRegistryModelSupplierCatalog)',
+        );
+      }
       // E2 run 准入执法：checker 随 registry 构造（先于 assembly 懒建；toolPolicy 同构）
       const { createRunAdmissionChecker } = await import(
         '@octopi-agent/engine/harness/governance/registry/run-admission.js'
@@ -2005,13 +2029,45 @@ export class Gateway {
   /**
    * 注入 model 引用软校验解析器（E1 评审 MAJOR-2/3；daemon 在 start() 前调用，set-once）：
    * 共享工厂 `createModelRefResolver`（走 resolveModelConfig 单源，raw 配置现取）。
+   * registry 未就位（start() 前）时暂存，start() 里 registry 创建后再挂（此前直接
+   * `this.registry?.attach…` 是空操作——软校验实际没接上）。
    *
    * @param resolver - definition model 引用解析回调
    */
   attachRegistryModelRefResolver(
-    resolver: (definitionJson: string) => { provider: string; model: string }[] | null,
+    resolver: import('@octopi-agent/engine/harness/governance/registry/service.js').ModelRefResolver,
   ): void {
-    this.registry?.attachModelRefResolver(resolver);
+    // set-once：重复装配 fail-loud（与 RegistryService.attachModelRefResolver 同义）；
+    // 先校验再写 pending，避免抛错后 live registry 与 pending 漂移（评审 F4）
+    if (this.pendingModelRefResolver !== undefined) {
+      throw new Error('registry_model_ref_resolver_already_attached: resolver is already set');
+    }
+    this.pendingModelRefResolver = resolver;
+    if (this.registry) {
+      this.registry.attachModelRefResolver(resolver);
+    }
+  }
+
+  /**
+   * 注入 L1 供给清单（E1 offering 写入校验；daemon 在 start() 前调用，set-once）：
+   * 共享工厂 `createModelSupplierCatalog`（flattenModels 单源）。同 resolver 一样
+   * 支持 start() 前暂存、registry 就位后挂载；重复装配 fail-loud。
+   *
+   * @param catalog - 返回 models.providers 全部 (provider, model) 对的回调
+   * @throws registry_model_supplier_catalog_already_attached 重复装配
+   */
+  attachRegistryModelSupplierCatalog(
+    catalog: import('@octopi-agent/engine/harness/governance/registry/service.js').ModelSupplierCatalog,
+  ): void {
+    if (this.pendingModelSupplierCatalog !== undefined) {
+      throw new Error(
+        'registry_model_supplier_catalog_already_attached: supplier catalog is already set',
+      );
+    }
+    this.pendingModelSupplierCatalog = catalog;
+    if (this.registry) {
+      this.registry.attachModelSupplierCatalog(catalog);
+    }
   }
 
   /**

@@ -57,9 +57,35 @@ const OFFERINGS_OK = [
   },
 ];
 
+/** L1 模型配置视图（models.providers）：目录面板下拉来源 */
+const CONFIG_MODELS_OK = {
+  providers: [
+    {
+      name: 'openai-main',
+      baseUrl: 'https://api.openai.test',
+      api: 'openai-completions',
+      models: [{ id: 'gpt-test', name: 'GPT Test' }],
+    },
+    {
+      name: 'anthropic-main',
+      baseUrl: 'https://api.anthropic.test',
+      api: 'anthropic-messages',
+      models: [{ id: 'claude-x', name: 'Claude X' }],
+    },
+  ],
+  level: {},
+  embedding: null,
+  rerank: null,
+  decision: null,
+  hash: 'h-1',
+};
+
 function offeringsResponder(url: string, method: string): RouteResult {
   if (url.endsWith('/registry/offerings') && method === 'GET') {
     return { ok: true, status: 200, body: { ok: true, data: OFFERINGS_OK } };
+  }
+  if (url.endsWith('/config/models') && method === 'GET') {
+    return { ok: true, status: 200, body: { ok: true, data: CONFIG_MODELS_OK } };
   }
   return { ok: true, status: 200, body: { ok: true, data: {} } };
 }
@@ -89,15 +115,32 @@ describe('ModelCatalogPanel', () => {
     expect(screen.getByText('启用')).toBeTruthy();
   });
 
-  it('创建：POST /registry/offerings 携带 displayName/providerRef/modelId', async () => {
+  it('创建：provider/model 下拉来自 L1 配置，POST 携带 displayName/providerRef/modelId', async () => {
     stubFetch(offeringsResponder);
     render(<ModelCatalogPanel />);
     await waitFor(() => expect(screen.getByText('GPT-Test')).toBeTruthy());
 
-    const inputs = document.querySelectorAll('input');
-    fireEvent.change(inputs[0]!, { target: { value: 'Claude-X' } });
-    fireEvent.change(inputs[1]!, { target: { value: 'anthropic-main' } });
-    fireEvent.change(inputs[2]!, { target: { value: 'claude-x' } });
+    // provider 下拉列出 L1 两个 provider；model 下拉初始禁用（未选 provider）
+    const providerSel = screen.getByLabelText('provider（models.providers 键）') as HTMLSelectElement;
+    const modelSel = screen.getByLabelText('model id') as HTMLSelectElement;
+    expect(providerSel.querySelectorAll('option')).toHaveLength(3); // placeholder + 2 provider
+    expect(providerSel.textContent).toContain('openai-main');
+    expect(providerSel.textContent).toContain('anthropic-main');
+    expect(modelSel.disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('展示名'), { target: { value: 'Claude-X' } });
+    fireEvent.change(providerSel, { target: { value: 'anthropic-main' } });
+
+    // 两级过滤：选 anthropic-main 后 model 下拉只列 claude-x（不含 openai-main 的 gpt-test）
+    await waitFor(() => expect(modelSel.disabled).toBe(false));
+    expect(modelSel.querySelectorAll('option')).toHaveLength(2); // placeholder + claude-x
+    expect(modelSel.textContent).toContain('Claude X (claude-x)');
+    expect(modelSel.textContent).not.toContain('gpt-test');
+    // 未选 model 前「添加」禁用（不可误提交）
+    expect((screen.getByText('添加') as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(modelSel, { target: { value: 'claude-x' } });
+    expect((screen.getByText('添加') as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByText('添加'));
 
     await waitFor(() => {
@@ -110,6 +153,36 @@ describe('ModelCatalogPanel', () => {
         modelId: 'claude-x',
       });
     });
+  });
+
+  it('L1 配置拉取失败：显式降级回执 + 下拉无选项 + 提交不可用', async () => {
+    stubFetch((url, method) => {
+      if (url.endsWith('/config/models') && method === 'GET') {
+        return { ok: false, status: 500, body: { ok: false, error: 'config_admin_failed' } };
+      }
+      return offeringsResponder(url, method);
+    });
+    render(<ModelCatalogPanel />);
+    await waitFor(() => expect(screen.getByText('GPT-Test')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText(/加载 L1 模型配置失败/)).toBeTruthy(),
+    );
+    const providerSel = screen.getByLabelText('provider（models.providers 键）') as HTMLSelectElement;
+    expect(providerSel.querySelectorAll('option')).toHaveLength(1); // 只有 placeholder
+    expect(screen.queryByText('openai-main')).toBeNull();
+    expect((screen.getByText('添加') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('L1 为空（非失败）：给出解释文案（不是只见空下拉）', async () => {
+    stubFetch((url, method) => {
+      if (url.endsWith('/config/models') && method === 'GET') {
+        return { ok: true, status: 200, body: { ok: true, data: { ...CONFIG_MODELS_OK, providers: [] } } };
+      }
+      return offeringsResponder(url, method);
+    });
+    render(<ModelCatalogPanel />);
+    await waitFor(() => expect(screen.getByText('GPT-Test')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/L1 models\.providers 为空/)).toBeTruthy());
   });
 
   it('停用切换：PATCH /registry/offerings/:id body {enabled:false}', async () => {

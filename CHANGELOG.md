@@ -6,6 +6,40 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.8 (2027-01-01)
+
+### feat(registry): model offerings must resolve to a configured L1 provider/model
+
+- `RegistryService`: new `ModelSupplierCatalog` injection (`createModelSupplierCatalog` shared
+  factory → `flattenModels` single source). `createModelOffering` and `updateModelOffering`
+  (when rewiring `providerRef`/`modelId`) reject refs that miss `models.providers` with
+  `registry_invalid_model_ref` (HTTP 400, same family as the definition write soft-check).
+  No catalog attached / no `models` context = unchecked (legacy boundary, same as fork 5a).
+  Orphan handling: only rewiring is checked — an offering whose L1 entry changed can still be
+  disabled/renamed; runtime `resolveModelEntitlement` semantics unchanged.
+- `ModelCatalogPanel` (WebUI): provider / model inputs are now two-level `<select>` dropdowns
+  fed by `/config/models` (`getConfigModels`, the same `models.providers` list); L1 load
+  failure surfaces an explicit degraded notice (`modelCatalog.suppliersLoadFailed`).
+  Bilingual i18n added (`selectProvider` / `selectModel` / `suppliersLoadFailed`).
+- **Wiring fix (E1 leftover)**: `gateway.attachRegistryModelRefResolver` was called by daemon
+  *before* `gateway.start()`, when `this.registry` did not exist yet — `this.registry?.attach…`
+  was a silent no-op, so the E1 definition write soft-check never ran on the production path.
+  Now both the ref resolver and the supplier catalog are staged (`pendingModelRefResolver` /
+  `pendingModelSupplierCatalog`) and attached right after `RegistryService.create` in `start()`.
+  Daemon wires `createModelSupplierCatalog` alongside `createModelRefResolver`.
+- Tests: `tests/e1-model-catalog.test.ts` (supplier check on create/update, orphan disable/rename,
+  read-modify-write patch keeps original wiring, no-catalog boundary, shared factory shape guards),
+  `tests/gateway-registry-api.test.ts` (HTTP 400 mapping incl. user input containing `_not_found`),
+  `tests/gateway/registry-attach-wiring.test.ts` (attach-before-start wiring, stop→start re-attach,
+  set-once double-attach), `ModelCatalogPanel.test.tsx` (two-level dropdown filtering, L1
+  load-failure / empty-L1 notices, disabled submit).
+- Tester review (1 MAJOR + 8 MINOR + 5 NIT) all fixed: orphan boundary test now truly constructs
+  an orphan; dropdown tests assert real filtering; gateway staging made set-once; rewire check
+  compares values (not field presence); supplier catalog guards malformed raw config (null instead
+  of 500); error-code family mapping anchored on the code prefix; startup warns when resolver /
+  supplier catalog are not attached; empty-L1 UI notice + stale-selection cleanup + dedupe.
+- Full suite green (732 files / 8003 tests); lint + typecheck clean.
+
 ## v0.163.7 (2026-12-31)
 
 ### test(registry): E4 route + migration regression coverage (closes MINOR-4 / NIT-3)

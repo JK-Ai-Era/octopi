@@ -1906,7 +1906,9 @@ async function startGatewayBlocking(
     );
     // E1 评审 MAJOR-2/3：model 引用软校验 resolver 由装配面注入——共享工厂
     // createModelRefResolver（resolveModelConfig 单源，raw 现取热更可见）
-    const { createModelRefResolver } = await import('@octopi-agent/engine/config.js');
+    const { createModelRefResolver, createModelSupplierCatalog } = await import(
+      '@octopi-agent/engine/config.js'
+    );
     gateway.attachRegistryModelRefResolver(
       createModelRefResolver(() => {
         const raw = rawSource.read().raw as {
@@ -1914,6 +1916,16 @@ async function startGatewayBlocking(
           defaults?: import('@octopi-agent/engine/config.js').Defaults;
         };
         return { models: raw.models, defaults: raw.defaults };
+      }),
+    );
+    // E3 收尾补丁：offering 的 providerRef/modelId 必须落在 L1 models.providers 上
+    // （flattenModels 单源；目录面板下拉的可选值也来自同一清单）
+    gateway.attachRegistryModelSupplierCatalog(
+      createModelSupplierCatalog(() => {
+        const raw = rawSource.read().raw as {
+          models?: import('@octopi-agent/engine/config.js').ModelsConfig;
+        };
+        return { models: raw.models };
       }),
     );
   }

@@ -1516,6 +1516,35 @@ export function createModelRefResolver(
   };
 }
 
+/**
+ * L1 供给清单工厂（E1 目录 offering 写入校验，E3 收尾补丁）：把 `models.providers`
+ * 的全部 `(provider, model)` 对摊平给 RegistryService 做 offering 接线校验——与
+ * `createModelRefResolver` 同一 `flattenModels` 单源，不做第二套切分。
+ *
+ * @param getRawConfig - 现取 raw 配置（热更可见）的回调
+ * @returns ModelSupplierCatalog（null = 无 models 配置上下文——不校验）
+ */
+export function createModelSupplierCatalog(
+  getRawConfig: () => { models?: ModelsConfig },
+): () => { provider: string; model: string }[] | null {
+  return (): { provider: string; model: string }[] | null => {
+    const raw = getRawConfig();
+    const models = raw?.models;
+    if (!models || typeof models !== 'object') return null; // 无模型配置上下文：不校验
+    // 形状守卫（raw 来自 FileConfigService 仅 JSON.parse，无 Zod）：providers 缺失或
+    // 某 provider 缺 models[] 时 flattenModels 会抛 TypeError（→ 路由 500）——按
+    // 「供给上下文不可用」降级为 null（不校验），不把坏配置升级成未分类崩溃。
+    const providers = (models as { providers?: unknown }).providers;
+    if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return null;
+    for (const pc of Object.values(providers as Record<string, unknown>)) {
+      if (!pc || typeof pc !== 'object' || !Array.isArray((pc as { models?: unknown }).models)) {
+        return null;
+      }
+    }
+    return flattenModels(models).map((m) => ({ provider: m.provider, model: m.model }));
+  };
+}
+
 
 
 /**

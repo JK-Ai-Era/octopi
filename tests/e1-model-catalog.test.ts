@@ -285,6 +285,114 @@ describe('E1 定义写入软校验（modelRefResolver 注入）', () => {
   });
 });
 
+describe('E1 offering 供给校验（L1 models.providers 单源；E3 收尾补丁）', () => {
+  const catalog = () => [
+    { provider: 'openai-main', model: 'gpt-x' },
+    { provider: 'anthropic-main', model: 'claude-x' },
+  ];
+
+  it('createModelOffering：命中 L1 供给放行；provider 不存在 / model 不在该 provider 下均拒', async () => {
+    const reg = await makeService({ modelSupplierCatalog: catalog });
+    try {
+      expect(() =>
+        reg.createModelOffering({ displayName: 'ok', providerRef: 'openai-main', modelId: 'gpt-x' }),
+      ).not.toThrow();
+
+      // provider 拼错
+      expect(() =>
+        reg.createModelOffering({ displayName: 'bad-p', providerRef: 'nope', modelId: 'gpt-x' }),
+      ).toThrow(/registry_invalid_model_ref.*must match a configured model/);
+      // provider 对但 model 不在该 provider 的 models[] 里（跨 provider 串用也拒）
+      expect(() =>
+        reg.createModelOffering({ displayName: 'bad-m', providerRef: 'openai-main', modelId: 'claude-x' }),
+      ).toThrow(/registry_invalid_model_ref/);
+    } finally {
+      reg.close();
+    }
+  });
+
+  it('updateModelOffering：换接线校验；只改 enabled/displayName 的孤儿条目仍可停用改名', async () => {
+    // 可变供给清单：用于真构造「孤儿」（L1 配置之后改了）
+    let entries = [
+      { provider: 'openai-main', model: 'gpt-x' },
+      { provider: 'anthropic-main', model: 'claude-x' },
+    ];
+    const reg = await makeService({ modelSupplierCatalog: () => entries });
+    try {
+      const o = reg.createModelOffering({
+        displayName: 'ok',
+        providerRef: 'openai-main',
+        modelId: 'gpt-x',
+      });
+      // 换到坏接线 → 拒
+      expect(() =>
+        reg.updateModelOffering({ offeringId: o.offeringId, patch: { modelId: 'no-such-model' } }),
+      ).toThrow(/registry_invalid_model_ref/);
+      // 合法换接线 → 过
+      expect(
+        reg.updateModelOffering({ offeringId: o.offeringId, patch: { providerRef: 'anthropic-main', modelId: 'claude-x' } })
+          .providerRef,
+      ).toBe('anthropic-main');
+
+      // ── 孤儿：L1 之后改了（anthropic-main/claude-x 被删）──
+      entries = [{ provider: 'openai-main', model: 'gpt-x' }];
+      // 只停用不触发校验（若删掉条件分支改无条件校验，此处会红）
+      expect(
+        reg.updateModelOffering({ offeringId: o.offeringId, patch: { enabled: false } }).enabled,
+      ).toBe(false);
+      // 只改名不触发校验
+      expect(
+        reg.updateModelOffering({ offeringId: o.offeringId, patch: { displayName: 'renamed' } }).displayName,
+      ).toBe('renamed');
+      // 读-改-写 PATCH 传回原 wiring 值（值未变）不触发校验（F5）
+      expect(
+        reg.updateModelOffering({
+          offeringId: o.offeringId,
+          patch: { displayName: 'renamed-2', providerRef: 'anthropic-main', modelId: 'claude-x' },
+        }).displayName,
+      ).toBe('renamed-2');
+      // 换到中坏接线仍拒（孤儿可停可改，不可再换到不存在的供给）
+      expect(() =>
+        reg.updateModelOffering({ offeringId: o.offeringId, patch: { providerRef: 'nope', modelId: 'x' } }),
+      ).toThrow(/registry_invalid_model_ref/);
+    } finally {
+      reg.close();
+    }
+  });
+
+  it('未装配供给清单 = 不校验（登记边界，fork 5a 同语义）', async () => {
+    const reg = await makeService();
+    try {
+      expect(() =>
+        reg.createModelOffering({ displayName: 'a', providerRef: 'any', modelId: 'any' }),
+      ).not.toThrow();
+    } finally {
+      reg.close();
+    }
+  });
+
+  it('createModelSupplierCatalog 共享工厂：flattenModels 单源摊平 provider/models；无 models 配置 → null', async () => {
+    const { createModelSupplierCatalog } = await import('../packages/engine/src/config.js');
+    const models = {
+      providers: {
+        'openai-main': { baseUrl: 'http://y', api: 'openai-completions', models: [{ id: 'gpt-x' }, { id: 'gpt-y' }] },
+      },
+    };
+    expect(createModelSupplierCatalog(() => ({ models: models as never }))()).toEqual([
+      { provider: 'openai-main', model: 'gpt-x' },
+      { provider: 'openai-main', model: 'gpt-y' },
+    ]);
+    expect(createModelSupplierCatalog(() => ({}))()).toBeNull();
+    // F6：坏形状（手改坏配置）降级为 null 而非 TypeError 升级 500
+    expect(createModelSupplierCatalog(() => ({ models: {} as never }))()).toBeNull();
+    expect(
+      createModelSupplierCatalog(() => ({
+        models: { providers: { p: {} } } as never,
+      }))(),
+    ).toBeNull();
+  });
+});
+
 describe('E1 createModelRefResolver 共享工厂（评审 MAJOR-2 回归锚）', () => {
   it('level 档位名经 levelMap 解析；复合 id 精确匹配优先（provider 含 / 不误杀）', async () => {
     const { createModelRefResolver } = await import('../packages/engine/src/config.js');

@@ -15,6 +15,16 @@ interface CatalogState {
   error: string;
   forbidden: boolean;
   offerings: RegistryOfferingDto[];
+  /** L1 供给清单（models.providers）：offering 的 providerRef/modelId 必须命中它 */
+  suppliers: SupplierOption[];
+  /** L1 配置读取失败（降级显式回执，不静默） */
+  suppliersError: string;
+}
+
+/** 下拉用的 L1 provider/model 项 */
+interface SupplierOption {
+  name: string;
+  models: Array<{ id: string; label: string }>;
 }
 
 export function ModelCatalogPanel(): JSX.Element {
@@ -34,6 +44,8 @@ function ModelCatalogPanelBody(): JSX.Element {
     error: '',
     forbidden: false,
     offerings: [],
+    suppliers: [],
+    suppliersError: '',
   });
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -49,12 +61,39 @@ function ModelCatalogPanelBody(): JSX.Element {
     setState((s) => ({ ...s, loading: true, error: '', forbidden: false }));
     try {
       const offerings = await client.registryListOfferings();
-      setState({ loading: false, error: '', forbidden: false, offerings });
+      // L1 供给清单（models.providers）：下拉来源与写入端校验同一单源（flattenModels）
+      let suppliers: SupplierOption[] = [];
+      let suppliersError = '';
+      try {
+        const modelsView = await client.getConfigModels();
+        suppliers = modelsView.providers.map((p) => {
+          const seen = new Set<string>();
+          const models: Array<{ id: string; label: string }> = [];
+          for (const m of p.models as Array<Record<string, unknown>>) {
+            const id = String(m.id ?? '');
+            if (!id || seen.has(id)) continue; // 同一 provider 重复 id 去重（schema 未强制唯一）
+            seen.add(id);
+            models.push({ id, label: String(m.name ?? id) });
+          }
+          return { name: p.name, models };
+        });
+      } catch (err) {
+        suppliersError = t('modelCatalog.suppliersLoadFailed', { error: errorMessage(err) });
+      }
+      setState({ loading: false, error: '', forbidden: false, offerings, suppliers, suppliersError });
+      // F14：L1 刷新后旧选择可能失效（provider/model 被删改）——清空失效选择
+      setNewProviderRef((prev) => (prev === '' || suppliers.some((p) => p.name === prev) ? prev : ''));
+      setNewModelId((prev) =>
+        prev === '' || suppliers.some((p) => p.models.some((m) => m.id === prev)) ? prev : '',
+      );
     } catch (err) {
+      // offerings 拉取失败：清空 suppliers（不留陈旧下拉），显式错误文案
       setState((s) => ({
         ...s,
         loading: false,
         forbidden: isForbiddenError(err),
+        suppliers: [],
+        suppliersError: '',
         error: isForbiddenError(err) ? '' : t('modelCatalog.loadFailed', { error: errorMessage(err) }),
       }));
     }
@@ -104,21 +143,43 @@ function ModelCatalogPanelBody(): JSX.Element {
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
             />
-            <input
+            <select
               aria-label={t('modelCatalog.newProviderRef')}
-              placeholder={t('modelCatalog.newProviderRef')}
               value={newProviderRef}
-              onChange={(e) => setNewProviderRef(e.target.value)}
-            />
-            <input
+              onChange={(e) => {
+                setNewProviderRef(e.target.value);
+                setNewModelId('');
+              }}
+            >
+              <option value="">{t('modelCatalog.selectProvider')}</option>
+              {state.suppliers.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <select
               aria-label={t('modelCatalog.newModelId')}
-              placeholder={t('modelCatalog.newModelId')}
               value={newModelId}
+              disabled={!newProviderRef}
               onChange={(e) => setNewModelId(e.target.value)}
-            />
+            >
+              <option value="">{t('modelCatalog.selectModel')}</option>
+              {(state.suppliers.find((p) => p.name === newProviderRef)?.models ?? []).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label === m.id ? m.id : `${m.label} (${m.id})`}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
-              disabled={busy || !newName || !newProviderRef || !newModelId}
+              disabled={
+                busy ||
+                !newName ||
+                !newProviderRef ||
+                !newModelId ||
+                !state.suppliers.some((p) => p.name === newProviderRef && p.models.some((m) => m.id === newModelId))
+              }
               onClick={() =>
                 void runAction(async () => {
                   await client.registryCreateOffering({
@@ -135,6 +196,14 @@ function ModelCatalogPanelBody(): JSX.Element {
               {t('modelCatalog.newSubmit')}
             </button>
           </div>
+          {state.suppliersError && (
+            <div className="small" style={{ color: 'var(--danger, #c0392b)' }}>
+              {state.suppliersError}
+            </div>
+          )}
+          {!state.suppliersError && state.suppliers.length === 0 && (
+            <div className="small muted">{t('modelCatalog.suppliersEmpty')}</div>
+          )}
         </div>
       )}
 

@@ -472,6 +472,52 @@ describe('WebApiRouter /registry/offerings — E1 模型目录（平台 admin �
     expect(bad.status).toBe(400);
     expect(JSON.stringify(bad.body)).toContain('registry_invalid_model_ref');
   });
+
+  it('L1 供给校验（E3 收尾）：POST offering 未命中 models.providers → 400 registry_invalid_model_ref；命中 201', async () => {
+    registry.close();
+    registry = await RegistryService.create({
+      dbPath: ':memory:',
+      modelSupplierCatalog: () => [{ provider: 'p1', model: 'm1' }],
+    });
+    router = routerWith(registry);
+
+    const token = await registerUser('root');
+    const ok = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token,
+      body: { displayName: 'ok', providerRef: 'p1', modelId: 'm1' },
+    });
+    expect(ok.status).toBe(201);
+
+    const badProvider = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token,
+      body: { displayName: 'bad', providerRef: 'nope', modelId: 'm1' },
+    });
+    expect(badProvider.status).toBe(400);
+    expect(JSON.stringify(badProvider.body)).toContain('registry_invalid_model_ref');
+
+    const badModel = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token,
+      body: { displayName: 'bad', providerRef: 'p1', modelId: 'm9' },
+    });
+    expect(badModel.status).toBe(400);
+    expect(JSON.stringify(badModel.body)).toContain('registry_invalid_model_ref');
+
+    // F7：用户输入拼进详情串（含 `_not_found`）不得误判族（404）——错误码前缀才是锚
+    const tricky = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/offerings',
+      token,
+      body: { displayName: 'tricky', providerRef: 'p_not_found', modelId: 'm1' },
+    });
+    expect(tricky.status).toBe(400);
+    expect(JSON.stringify(tricky.body)).toContain('registry_invalid_model_ref');
+  });
 });
 
 describe('WebApiRouter /registry/entitlements — E2 权益（两级闸 + fail-closed 映射 + 不变量 6）', () => {
