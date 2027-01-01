@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.22 (2027-01-02)
+
+### fix(settings): menu visibility narrowed by role (no permission → not shown); search-box autofill defense
+
+Third field report on v0.163.20 (two issues):
+
+- **Member accounts could see model catalog / entitlements / tenant & members menus** — the settings face rendered `registry`-class panels for any login and left the permission error to the panel internals. Ruled otherwise on the machine: **items without configuration rights are not shown at all**. The viewer is now four-tier (`host-face | platform-admin | tenant-admin | member`, from `registryMe`: isPlatformAdmin > role=admin > member, fail-closed member) and the access-class matrix is re-anchored cell-by-cell in `settings-access.test.ts` (new classes `account` / `tenant-admin` / `platform-ops`). Registry management panels align with the E-series authorization semantics (catalog = platform face; entitlements/members/agents/usage/mounts = tenant face; account & channel bindings = signed-in/owner face); host-face no longer sees registry panels (personal deployments lose the dead "needs tenant identity" menus).
+- **Settings search box showed a prefilled `admin`** (re-appeared after switching sub-pages): browser password manager autofill (the account sub-page carries password fields; the manager fills the username into the nearest text-like input on every remount). Defense: the search box declares `autoComplete="off"` and a non-form field name; the change-password inputs already declare `current-password`/`new-password` semantics. Browser-side behaviour itself cannot be unit-anchored — stated as such.
+
 ## v0.163.21 (2027-01-02)
 
 ### fix(init): wizard completion reloads for a fresh runtime-config; key copy corrected + `octopi serve key` recovery

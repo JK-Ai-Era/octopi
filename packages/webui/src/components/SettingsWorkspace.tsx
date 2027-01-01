@@ -324,11 +324,14 @@ export function SettingsWorkspace({ openSubgroupRequest, onNavigate }: SettingsW
     let alive = true;
     void client.registryMe().then(
       (me) => {
-        if (alive) setViewer(me.isPlatformAdmin ? 'platform-admin' : 'registry-user');
+        // 角色分档（真机拍板：无权限设置项不显示）：platform-admin > tenant-admin > member
+        if (alive) {
+          setViewer(me.isPlatformAdmin ? 'platform-admin' : me.role === 'admin' ? 'tenant-admin' : 'member');
+        }
       },
       () => {
-        // 身份不可判 → 少可见（fail-closed）
-        if (alive) setViewer('registry-user');
+        // 身份不可判 → 少可见（fail-closed 按 member）
+        if (alive) setViewer('member');
       },
     );
     void client.listConfigSections().then(
@@ -344,7 +347,7 @@ export function SettingsWorkspace({ openSubgroupRequest, onNavigate }: SettingsW
     };
   }, []);
 
-  const viewerNow: SettingsViewer = viewer ?? 'registry-user'; // 未判明前少可见
+  const viewerNow: SettingsViewer = viewer ?? 'member'; // 未判明前少可见（fail-closed）
   const accessible = filterSubgroups(SUBGROUPS, viewerNow, sectionAuth);
   const sub = accessible.find((s) => s.id === subId) ?? accessible[0] ?? SUBGROUPS[0]!;
   const group = GROUPS.find((g) => g.id === sub.group) ?? GROUPS[0]!;
@@ -362,6 +365,10 @@ export function SettingsWorkspace({ openSubgroupRequest, onNavigate }: SettingsW
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('settingsFace.searchPlaceholder')}
             aria-label={t('settingsFace.searchPlaceholder')}
+            // 浏览器密码管理器会把登录用户名灌进页面里它误认的文本框（真机：搜索框被
+            // 自动填充 admin）——搜索框非表单字段，显式关自动填充
+            autoComplete="off"
+            name="settings-search"
           />
           {query && (
             <button
