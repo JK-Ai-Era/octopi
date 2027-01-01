@@ -6,6 +6,29 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.10 (2027-01-01)
+
+### fix(config): remove definition whitelist dead keys (name/description)
+
+- Whitelist narrowed to `model`/`persona`/`tools`/`skills` (`src/registry-bridge.ts`
+  `ALLOWED_DEFINITION_KEYS`). New input carrying `name`/`description` is now rejected with
+  `registry_invalid_definition` and a tailored hint (display metadata lives on the agent
+  record's `name` column) instead of the misleading "host-governed" message. Both keys were
+  provably dead: `normalizeConfigRaw` strips them, `resolveAgentDefinition` never reads them,
+  `AgentRecord` has no `description` column — same shape as the 2026-12-05 `contextEngine`
+  removal (config-governance.md §9.1 closed).
+- Legacy data migration: `registry/db.ts` strips the removed keys from stored definition JSON
+  on every open (idempotent, behavior-neutral — the values never took effect). Single source
+  `REMOVED_DEFINITION_KEYS` shared by the migration and the bridge's error hint.
+- `octopi agent new` wizard no longer writes `name`/`description` into the definition JSON
+  (record.name is the display source); its preset description was never consumed there.
+- `DEFINITION_FACE_KEYS` removed from `config-schema/gov.ts` (no consumers left); the whitelist
+  cross-check now requires every whitelist key to map to a `gov.scope='tenant'` config key with
+  no definition-face exceptions.
+- Tests: dead-key rejection anchor (`registry-bridge.test.ts`), legacy-strip migration anchor
+  (`registry-admin-face.test.ts`), fixture sync (`tenancy-session-gate`, `e1-model-catalog`,
+  webui `RegistryAdminPanels`).
+
 ## v0.163.9 (2027-01-01)
 
 ### feat(config): key-level governance metadata (gov tags) + three-guard tests

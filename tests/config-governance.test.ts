@@ -19,7 +19,6 @@ import { describe, expect, it } from 'vitest';
 
 import { OctopiConfigSchema } from '../src/config-schema/index.js';
 import {
-  DEFINITION_FACE_KEYS,
   findIncompleteGov,
   resolveGovAtPath,
   resolveGovLeaves,
@@ -65,27 +64,15 @@ describe('config governance（arch/config-governance.md）', () => {
   });
 
   it('白名单交叉（MAJ-5 机器化）：definition 白名单键 ⊆ 租户资产键', () => {
+    // 白名单已无「定义面专用键」（2027-01-01 name/description 死键移除）：每个键都必须
+    // 在 AgentConfigSchema 有对应属性且标 tenant——死键/治理键混入白名单 = 测试红。
     for (const key of ALLOWED_DEFINITION_KEYS) {
-      if (DEFINITION_FACE_KEYS.includes(key)) {
-        // 定义面专用键（normalizeConfigRaw 会剥除，不在 config 键面）
-        expect(
-          resolveGovAtPath(jsonSchema, `agents[].${key}`),
-          `${key} 是定义面专用键，不应出现在 AgentConfigSchema`,
-        ).toBeNull();
-        continue;
-      }
       const gov = resolveGovAtPath(jsonSchema, `agents[].${key}`);
       expect(gov, `白名单键 "${key}" 在 AgentConfigSchema 无对应属性（白名单与 schema 脱节）`).not.toBeNull();
       expect(
         gov!.scope,
         `白名单键 "${key}" 的 gov.scope 必须是 tenant（租户可写）——治理键进白名单 = 自提权面（评审 MAJ-5）`,
       ).toBe('tenant');
-    }
-    for (const key of DEFINITION_FACE_KEYS) {
-      expect(
-        ALLOWED_DEFINITION_KEYS.has(key),
-        `DEFINITION_FACE_KEYS 的 "${key}" 不在白名单内（两处清单脱节）`,
-      ).toBe(true);
     }
   });
 

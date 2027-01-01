@@ -148,6 +148,15 @@ describe('registry-bridge', () => {
     await expect(bridge().materialize(rec)).rejects.toThrow(/"contextEngine" is host-governed and not allowed/);
   });
 
+  it('name/description 不是 definition 键（2027-01-01 死键移除：展示走 record.name，description 无消费者）', async () => {
+    for (const key of ['name', 'description']) {
+      const rec = record({ definition: JSON.stringify({ ...JSON.parse(VALID_ENTRY), [key]: 'x' }) });
+      await expect(bridge().materialize(rec)).rejects.toThrow(
+        new RegExp(`"${key}" is not an agent definition key`),
+      );
+    }
+  });
+
   it('非法 JSON / 非对象 definition fail-loud', async () => {
     await expect(bridge().materialize(record({ definition: '{oops' }))).rejects.toThrow(/valid JSON/);
     await expect(bridge().materialize(record({ definition: '[]' }))).rejects.toThrow(/JSON object/);

@@ -147,6 +147,36 @@ describe('RegistryService — 角色两级（fork 1b）', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('definition 死键剥除（2027-01-01 白名单收缩的存量迁移；行为中性、开库幂等）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'registry-mig-'));
+    const dbPath = join(dir, 'registry.db');
+    let db: RegistryDatabase | undefined;
+    try {
+      db = await RegistryDatabase.create({ dbPath });
+      db.raw
+        .prepare(
+          "INSERT INTO agents (agent_id, tenant_id, owner_user_id, visibility, name, definition, created_at, updated_at) VALUES ('a-dead', 't-1', 'u-1', 'private', 'n', ?, 1, 1)",
+        )
+        .run(JSON.stringify({ name: 'x', description: 'y', model: 'p/m', persona: { name: 'n', description: '', systemPrompt: 's' } }));
+      db.close();
+      db = undefined;
+
+      // 重开即剥除：name/description 自始无消费者（展示走 agents.name 列），
+      // 其余键原样保留
+      db = await RegistryDatabase.create({ dbPath });
+      const row = db.raw.prepare('SELECT definition FROM agents WHERE agent_id = ?').get('a-dead') as {
+        definition: string;
+      };
+      expect(JSON.parse(row.definition)).toEqual({
+        model: 'p/m',
+        persona: { name: 'n', description: '', systemPrompt: 's' },
+      });
+    } finally {
+      db?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('RegistryService — 成员管理（M1）', () => {

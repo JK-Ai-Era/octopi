@@ -242,7 +242,7 @@ describe('E1 定义写入软校验（modelRefResolver 注入）', () => {
       ).toThrow(/registry_invalid_model_ref.*catalogued but disabled/);
       // 无 model 引用：不校验
       expect(() =>
-        reg.createAgent({ ...base, name: 'no-model', definition: JSON.stringify({ name: 'x' }) }),
+        reg.createAgent({ ...base, name: 'no-model', definition: JSON.stringify({}) }),
       ).not.toThrow();
       expect(offering.enabled).toBe(false);
     } finally {

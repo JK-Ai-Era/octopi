@@ -52,7 +52,7 @@ const AGENTS_OK = [
     ownerUserId: 'u-1',
     visibility: 'private',
     name: 'helper',
-    definition: '{"name":"helper"}',
+    definition: '{"model":"m"}',
     homeRef: null,
     createdAt: 1,
     updatedAt: 1,
@@ -116,14 +116,15 @@ describe('RegistryAgentsPanel', () => {
     const inputs = document.querySelectorAll('input:not([type="checkbox"])');
     fireEvent.change(inputs[0]!, { target: { value: 'second' } });
     const textarea = document.querySelector('textarea');
-    fireEvent.change(textarea!, { target: { value: '{"name":"second"}' } });
+    // definition 内容用合法白名单键（name/description 为死键，2027-01-01 起服务端拒绝）
+    fireEvent.change(textarea!, { target: { value: '{"model":"m"}' } });
     fireEvent.click(screen.getByText('创建'));
 
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/registry/agents'))).toBe(true);
     });
     const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/registry/agents'))!;
-    expect(post.body).toEqual({ name: 'second', definition: '{"name":"second"}', visibility: 'private' });
+    expect(post.body).toEqual({ name: 'second', definition: '{"model":"m"}', visibility: 'private' });
   });
 
   it('删除：勾选 purge 后 DELETE URL 带 ?purge=true', async () => {

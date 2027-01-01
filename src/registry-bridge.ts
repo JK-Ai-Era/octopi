@@ -19,6 +19,7 @@
  */
 
 import type { AgentRecord } from '@octopi-agent/engine/harness/governance/registry/types.js';
+import { REMOVED_DEFINITION_KEYS } from '@octopi-agent/engine/harness/governance/registry/db.js';
 import type { AgentDefinition } from '@octopi-agent/engine/harness/shared/types/agent-definition.js';
 import { agentHomeDir, agentWorkspaceDir } from '@octopi-agent/engine/paths.js';
 import { rm } from 'node:fs/promises';
@@ -29,8 +30,11 @@ import { ensureAgentDirs, getOctopiHome } from './init.js';
  * 2026-12-05 删除 `contextEngine`：该键自 v0.7.1 起就没有任何消费方（AgentDefinition
  * 死字段，配置映射从不读取），白名单曾照类型面误放行——per-agent contextEngine 不受
  * 支持，唯一生效面是全局 `config.contextEngine`。
+ * 2027-01-01 删除 `name`/`description`（配置治理面①，arch/config-governance.md §9.1）：
+ * 同型死键——`normalizeConfigRaw` 剥除、`resolveAgentDefinition` 不读，展示走 registry
+ * 记录的 `name` 列（AgentRecord 无 description 列）；存量残留由 registry/db.ts 开库剥除。
  * 导出供 tests/config-governance.test.ts 白名单交叉校验（唯一真相源，勿复制清单）。 */
-export const ALLOWED_DEFINITION_KEYS = new Set(['name', 'description', 'model', 'persona', 'tools', 'skills']);
+export const ALLOWED_DEFINITION_KEYS = new Set(['model', 'persona', 'tools', 'skills']);
 
 export interface RegistryAgentBridgeOptions {
   /** 当前平台 raw 配置（provider / 模型档解析上下文）；每次物化现取（热更可见） */
@@ -93,6 +97,12 @@ export function createRegistryAgentBridge(options: RegistryAgentBridgeOptions): 
       // 白名单（MAJ-5）：治理/身份/机器坐标宿主派生；未知键 fail-loud
       for (const key of Object.keys(entry)) {
         if (!ALLOWED_DEFINITION_KEYS.has(key)) {
+          if (REMOVED_DEFINITION_KEYS.includes(key)) {
+            // 死键（2027-01-01 移除）：提示归宿而非「host-governed」，免误导
+            throw new Error(
+              `registry_invalid_definition: "${key}" is not an agent definition key — display metadata lives on the agent record (registry name); allowed: ${[...ALLOWED_DEFINITION_KEYS].join(', ')}`,
+            );
+          }
           throw new Error(
             `registry_invalid_definition: "${key}" is host-governed and not allowed in agent definition (allowed: ${[...ALLOWED_DEFINITION_KEYS].join(', ')})`,
           );

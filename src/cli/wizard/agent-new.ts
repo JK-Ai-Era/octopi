@@ -129,8 +129,8 @@ export async function runCreateAgentWizard(opts: CreateAgentOptions): Promise<Cr
         ownerUserId: owner.userId,
         name: agentName,
         definition: JSON.stringify({
-          name: agentName,
-          description: preset.descriptions?.[lang] ?? preset.description,
+          // name/description 不进 definition（2027-01-01 白名单收缩）：死键无消费者，
+          // 展示名走 record.name（createAgent name 参数）
           // model = 档位名字符串（schema: string | ModelConfig）；档位解析吃 raw 配置 models.level
           model: rendered.recommendedModelLevel ?? 'standard',
           // skills 允许清单缺省不写：目录内技能全部启用（要收窄再显式配置）

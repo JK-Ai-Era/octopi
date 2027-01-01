@@ -19,6 +19,12 @@ export interface RegistryPaths {
   dbPath: string;
 }
 
+/** definition JSON 已移除的死键（2027-01-01 白名单收缩，arch/config-governance.md §9.1）：
+ * 自始无消费者（`normalizeConfigRaw` 剥除、展示走 `agents.name` 列）。存量 JSON 残留由
+ * createTables 开库幂等剥除（行为中性），新输入由 registry-bridge 白名单拒绝（fail-loud）——
+ * 两处共用本清单，勿复制。 */
+export const REMOVED_DEFINITION_KEYS: readonly string[] = ['name', 'description'];
+
 /**
  * 解析 registry 数据面路径
  *
@@ -227,6 +233,29 @@ export class RegistryDatabase {
     const bindingCols = this.db.prepare('PRAGMA table_info(bindings)').all() as Array<{ name: string }>;
     if (!bindingCols.some((c) => c.name === 'owner_user_id')) {
       this.db.exec('ALTER TABLE bindings ADD COLUMN owner_user_id TEXT');
+    }
+
+    // definition 死键剥除（arch/config-governance.md §9.1）：存量 JSON 里 REMOVED_DEFINITION_KEYS
+    // 残留剥掉——键值从未生效（normalizeConfigRaw 剥除），剥除行为中性；每次开库幂等扫（表小），
+    // 新写入已被 registry-bridge 白名单拒（fail-loud），这里只兜升级前的存量。
+    const stripStmt = this.db.prepare('UPDATE agents SET definition = ? WHERE agent_id = ?');
+    for (const row of this.db.prepare('SELECT agent_id, definition FROM agents').all() as Array<{
+      agent_id: string;
+      definition: string;
+    }>) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(row.definition);
+      } catch {
+        // 非法 JSON 不在开库期修：fail-loud 归 materialize（registry_invalid_definition），
+        // 这里只做行为中性的键剥除，不吞解析错误、不改写坏行
+        continue;
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue;
+      const entry = parsed as Record<string, unknown>;
+      if (!REMOVED_DEFINITION_KEYS.some((k) => k in entry)) continue;
+      for (const k of REMOVED_DEFINITION_KEYS) delete entry[k];
+      stripStmt.run(JSON.stringify(entry), row.agent_id);
     }
   }
 

@@ -307,8 +307,6 @@ describe('T4b 单会话端点租户闸（真实 Gateway 链路）', () => {
       ownerUserId: alice.userId as never,
       name: 'agent-a',
       definition: JSON.stringify({
-        name: 'agent-a',
-        description: '',
         model: 'mock/m',
         persona: { name: 'agent-a', description: '', systemPrompt: 'A_SYS' },
         tools: { allow: [] },

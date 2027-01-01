@@ -113,15 +113,6 @@ export const GOV = {
   },
 } as const satisfies Record<string, GovMeta>;
 
-/**
- * definition 白名单中的「定义面专用键」：存在于 registry definition JSON
- * （`src/registry-bridge.ts` ALLOWED_DEFINITION_KEYS）但**不在** AgentConfigSchema
- * 里——`name`/`description` 经 `normalizeConfigRaw` 会被 schema 剥除（展示走
- * registry 记录的 name 字段）。白名单保留它们是定义面语义（人读描述），
- * 归属校验对这两个键放行（不参与 config 键面比对）。
- */
-export const DEFINITION_FACE_KEYS: readonly string[] = ['name', 'description'];
-
 /** 解析后的叶子归属（全键归属表的一行） */
 export interface GovLeaf {
   /** 叶路径（数组元素归一化为 `[]`，record 值归一化为 `<name>`） */
