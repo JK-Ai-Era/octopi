@@ -16,7 +16,7 @@ import { resolveDefaultBase } from './gateway-base';
 import { LoginPage } from './components/LoginPage';
 import { AccessKeyGate } from './components/AccessKeyGate';
 import { requiresLogin } from './runtime-config';
-import { getConsoleKey, getRegistryToken } from './console-key';
+import { getConsoleKey, getRegistryToken, setRegistryToken } from './console-key';
 import {
   type CredentialGate,
   getCredentialGate,
@@ -122,10 +122,13 @@ export default function App() {
             setWizardDue(false);
             // 清掉 URL 里的 setup token（一次性语义的前端收尾）
             window.history.replaceState({}, '', window.location.pathname);
-            // 重新初始化后旧登录态不可信（registry.db 已换）：重算登录闸而不是沿用初值
-            // （初值 lazy 只算一次、旧 registryToken 会让它判「已登录」——跳过登录页进主
-            // 界面后租户面全报「需要租户身份」）。旧 token 的清理由向导收尾凭据落库负责。
-            setLoggedIn(!requiresLogin() || Boolean(getRegistryToken()));
+            // 真机反馈修复（④二修）：向导完成 = 配置世界已换（deploymentMode 等已写盘），
+            // 但本页的 injectedConfig 是**页面加载时注入的旧快照**——requiresLogin() 恒旧
+            // 值，登录闸与账户菜单全部错位（真机：组织模式仍直进主界面报「需要租户身份」）。
+            // 清旧 registryToken 后整页重载：runtime-config 重新注入、登录闸按新模式判定
+            // （组织/多组织落登录页），账户菜单按新身份渲染。与 logout 的收尾同构。
+            setRegistryToken('');
+            window.location.reload();
           }}
         />
       </div>

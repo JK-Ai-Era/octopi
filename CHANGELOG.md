@@ -6,6 +6,16 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.21 (2027-01-02)
+
+### fix(init): wizard completion reloads for a fresh runtime-config; key copy corrected + `octopi serve key` recovery
+
+Second field report on v0.163.20 (two issues):
+
+- **Org-mode deployment still landed in the console with "需要租户身份" and no account menu** (the v0.163.18 login-gate fix held in tests but not on the machine). Root cause, two layers deep: `requiresLogin()` reads `injectedConfig()` — a **page-load-time snapshot** — so after the wizard's apply writes the new deployment mode, the login gate keeps judging the old mode; and the token clear ran in an effect (post-render) while the gate recomputation ran synchronously in `onDone` (ordering inversion). Fix: wizard completion now clears the stale registry token and **reloads the page** — runtime-config re-injects fresh, the login gate judges the new mode (org modes land on the login page), and the account menu renders by the real identity. Same shape as the logout finish.
+- **Access-key copy was stale**: it pointed at `channels[type=http].apiKey` in the config file — a retired key in a retired location. Since the B-1 secure-by-default change the key lives in `~/.octopi/.env` (`OCTOPI_HTTP_ACCESS_KEY`) and the channel config stores only a `${…}` reference. Wizard/login-page copy now states the real location and the recovery path.
+- **New `octopi serve key`**: shows the console access key again when forgotten (plaintext on stdout for piping, provenance notes on stderr; four states — key / env-ref / none / unreadable — via the same `readConsoleAccessKey` single source). New anchor `tests/cli-serve-key.test.ts` (4).
+
 ## v0.163.20 (2027-01-02)
 
 ### feat(account): top-bar account menu (username + popover)

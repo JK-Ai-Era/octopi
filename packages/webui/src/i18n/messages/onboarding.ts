@@ -29,7 +29,7 @@ export const zh = {
   'accessKeyGate.subtitle': '浏览器保存的访问密钥已被网关拒绝（部署可能重新初始化过）。填写新的访问密钥继续。',
   'accessKeyGate.label': '访问密钥',
   'accessKeyGate.placeholder': '粘贴访问密钥',
-  'accessKeyGate.hint': '在初始化输出或配置文件（channels[type=http].apiKey）里可以找到它。',
+  'accessKeyGate.hint': '在初始化输出，或服务器的 ~/.octopi/.env（OCTOPI_HTTP_ACCESS_KEY 变量）里可以找到它；也可在服务器上运行 octopi serve key 查看。',
   'accessKeyGate.rejected': '上次填写的访问密钥被网关拒绝，请确认后重新输入。',
   'accessKeyGate.submit': '保存并重连',
 
@@ -154,19 +154,19 @@ export const zh = {
   'onboardingWizard.finishedAborted': '向导中止，配置未改。',
   'onboardingWizard.accessKeyTitle': '🔑 访问密钥（请复制保存）',
   'onboardingWizard.accessKeyDetail':
-    '打开控制台登录页时，把它填进「访问密钥」栏（远程 / 局域网访问必填）。关掉本页后仍可在配置文件的 channels[type=http].apiKey 中找到。',
+    '打开控制台登录页时，把它填进「访问密钥」栏（远程 / 局域网访问必填）。关掉本页后可在服务器的 ~/.octopi/.env 文件（OCTOPI_HTTP_ACCESS_KEY 变量）中找到它——渠道配置里只保存引用、不含明文。若遗忘：在服务器上运行 octopi serve key 可重新显示。',
   'onboardingWizard.accessKeyCopy': '复制密钥',
   'onboardingWizard.accessKeyCopied': '已复制 ✓',
   'onboardingWizard.accessKeyResolvedFrom': '（已从环境变量解析：{ref}）',
   'onboardingWizard.accessKeyNoneTitle': '未设访问密钥（无鉴权模式）',
   'onboardingWizard.accessKeyNoneDetail':
-    '配置里没有 channels[type=http].apiKey，登录页无需填写。如需准入控制，请配置 apiKey 后重启服务。',
+    '渠道配置里没有设置 apiKey，登录页无需填写。如需准入控制，请在 ~/.octopi/channels/ 的渠道条目里配置 apiKeyRef 后重启服务。',
   'onboardingWizard.accessKeyEnvTitle': '访问密钥由环境变量提供',
   'onboardingWizard.accessKeyEnvDetail':
     ' 当前环境未解析出值——登录页请填该变量的实际值。',
   'onboardingWizard.accessKeyUnreadableTitle': '读不到访问密钥',
   'onboardingWizard.accessKeyUnreadableDetail':
-    '配置文件缺失或不可读，请检查 channels[type=http].apiKey。',
+    '渠道配置缺失或不可读，请检查 ~/.octopi/channels/ 下的渠道文件。',
   'onboardingWizard.enterChat': '进入对话',
   'onboardingWizard.hotAppliedTitle': '配置已保存并即时生效',
   'onboardingWizard.hotAppliedDetail': '新会话即用新配置，无需重启。现在就可以点「进入对话」开始使用。',
@@ -206,7 +206,7 @@ export const en: Record<keyof typeof zh, string> = {
     'The access key saved in this browser was rejected by the gateway (the deployment may have been re-initialized). Enter a valid access key to continue.',
   'accessKeyGate.label': 'Access key',
   'accessKeyGate.placeholder': 'Paste the access key',
-  'accessKeyGate.hint': 'Find it in the init output or the config file (channels[type=http].apiKey).',
+  'accessKeyGate.hint': 'Find it in the init output, or in ~/.octopi/.env on the server (OCTOPI_HTTP_ACCESS_KEY); you can also run octopi serve key on the server to show it.',
   'accessKeyGate.rejected': 'The access key you entered was rejected by the gateway — check it and try again.',
   'accessKeyGate.submit': 'Save & reconnect',
 
@@ -340,19 +340,19 @@ export const en: Record<keyof typeof zh, string> = {
   'onboardingWizard.finishedAborted': 'Wizard aborted; config unchanged.',
   'onboardingWizard.accessKeyTitle': '🔑 Access key (copy it now)',
   'onboardingWizard.accessKeyDetail':
-    'Paste it into the "Access key" field on the console login page (required for remote/LAN access). You can also find it later at channels[type=http].apiKey in the config file.',
+    'Paste it into the "Access key" field on the console login page (required for remote/LAN access). Later you can find it in ~/.octopi/.env on the server (the OCTOPI_HTTP_ACCESS_KEY variable) — the channel config stores only a reference, never the plaintext. Forgotten? Run octopi serve key on the server to show it again.',
   'onboardingWizard.accessKeyCopy': 'Copy key',
   'onboardingWizard.accessKeyCopied': 'Copied ✓',
   'onboardingWizard.accessKeyResolvedFrom': '(resolved from environment: {ref})',
   'onboardingWizard.accessKeyNoneTitle': 'No access key configured (unauthenticated mode)',
   'onboardingWizard.accessKeyNoneDetail':
-    'There is no channels[type=http].apiKey, so nothing to enter on the login page. To require a key, configure one and restart the service.',
+    'No apiKey is set in the channel config, so nothing to enter on the login page. To require a key, set apiKeyRef in the ~/.octopi/channels/ entry and restart the service.',
   'onboardingWizard.accessKeyEnvTitle': 'The access key comes from an environment variable',
   'onboardingWizard.accessKeyEnvDetail':
     " — unresolved in this environment; enter that variable's actual value on the login page.",
   'onboardingWizard.accessKeyUnreadableTitle': 'Cannot read the access key',
   'onboardingWizard.accessKeyUnreadableDetail':
-    'The config file is missing or unreadable — check channels[type=http].apiKey.',
+    'The channel config is missing or unreadable — check the channel file under ~/.octopi/channels/.',
   'onboardingWizard.enterChat': 'Go to conversation',
   'onboardingWizard.hotAppliedTitle': 'Config saved and applied immediately',
   'onboardingWizard.hotAppliedDetail':

@@ -17,6 +17,7 @@ import {
 import type { CliArgs } from './args.js';
 import { installCrashForensics } from './crash-forensics.js';
 import { getOctopiHome, isInitialized, initOctopi, formatInitReport, seedBuiltinSkills } from '../init.js';
+import { readConsoleAccessKey } from '@octopi-agent/engine/config-admin/console-access-key.js';
 import { sharedSkillsDir } from '@octopi-agent/engine/paths.js';
 import { setupWizardUrl, readSetupToken } from './helpers.js';
 import { loadConfig, toGatewayConfig, resolveConfigFilePath } from '../config.js';
@@ -1299,6 +1300,36 @@ export async function serveFgCommand(args: CliArgs): Promise<void> {
   await startGatewayBlocking(configPath, args);
 }
 
+/**
+ * 显示控制台准入密钥（`octopi serve key`）——找回途径（真机反馈）：向导收尾只亮一次，
+ * 忘记时凭服务器访问权限在此重看。明文只走 stdout（可管道），注解走 stderr；读取单源
+ * `readConsoleAccessKey`（与向导收尾同口径，绝不回读退役键）。
+ */
+export async function serveKeyCommand(): Promise<void> {
+  const home = getOctopiHome();
+  const key = readConsoleAccessKey(home);
+  switch (key.kind) {
+    case 'key':
+      console.log(key.value);
+      console.error(
+        `(source: ${key.source}; plaintext lives in ${join(home, '.env')} — the channel config stores only a reference)`,
+      );
+      break;
+    case 'env-ref':
+      console.error(`The access key is a reference that does not resolve in this environment: ${key.ref}`);
+      console.error('Inspect or set that variable / credential entry to recover the key.');
+      process.exitCode = 1;
+      break;
+    case 'none':
+      console.error('No console access key configured (unauthenticated mode) — nothing to show.');
+      break;
+    case 'unreadable':
+      console.error('Channel config is missing or unreadable — check the channel file under ~/.octopi/channels/.');
+      process.exitCode = 1;
+      break;
+  }
+}
+
 export async function serveCommand(args: CliArgs): Promise<void> {
   switch (args.subcommand) {
     case 'start':
@@ -1312,6 +1343,8 @@ export async function serveCommand(args: CliArgs): Promise<void> {
       return serveRespawnCommand(args);
     case 'status':
       return serveStatusCommand(args);
+    case 'key':
+      return serveKeyCommand();
     case 'fg':
       return serveFgCommand(args);
     case undefined:
@@ -1319,7 +1352,7 @@ export async function serveCommand(args: CliArgs): Promise<void> {
       return serveFgCommand(args);
     default:
       console.error(`Unknown serve subcommand: ${args.subcommand}`);
-      console.error('Valid subcommands: start, stop, restart, status, fg (respawn is internal)');
+      console.error('Valid subcommands: start, stop, restart, status, key, fg (respawn is internal)');
       process.exit(1);
   }
 }

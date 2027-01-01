@@ -29,6 +29,7 @@ Commands:
   serve stop        Stop the Gateway server + Web UI
   serve restart     Restart the Gateway server only (Web UI untouched)
   serve status      Show Gateway server status
+  serve key         Show the console access key (recovery; plaintext on stdout)
   serve fg          Start the Gateway server in foreground (for debugging)
   chat  (or tui)        Interactive TUI chat with an agent
   run                   Headless single-shot execution (no TUI, no gateway;
@@ -108,6 +109,7 @@ Examples:
   octopi serve stop
   octopi serve restart
   octopi serve status
+  octopi serve key
   octopi serve fg -c ./my-config.json   # foreground mode
   octopi chat -c ./my-config.json
   octopi health -c ./my-config.json
