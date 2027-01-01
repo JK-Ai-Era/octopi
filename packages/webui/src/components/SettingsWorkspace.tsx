@@ -33,6 +33,9 @@ import { RegistryMountsPanel } from './RegistryMountsPanel';
 import { SchemaSectionCard } from './SectionCards';
 import { UnknownKeysCard } from './UnknownKeysCard';
 import { NavIcon, type SettingsIconName } from './SettingsNavIcons';
+import { filterSubgroups, type SettingsViewer } from './settings-access';
+import { makeRegistryClient } from './registry-admin';
+import { getRegistryToken } from '../console-key';
 import { useT } from '../i18n/react';
 import type { MessageKey } from '../i18n/core';
 
@@ -306,9 +309,42 @@ export function SettingsWorkspace({ openSubgroupRequest, onNavigate }: SettingsW
     }
   };
 
-  const sub = SUBGROUPS.find((s) => s.id === subId) ?? SUBGROUPS[0]!;
+  // ── 角色过滤（M2 按角色渲染）：viewer 判定 + 段权清单（spec.auth） ──
+  const [viewer, setViewer] = useState<SettingsViewer | null>(() =>
+    getRegistryToken() ? null : 'host-face',
+  );
+  const [sectionAuth, setSectionAuth] = useState<ReadonlyMap<string, string>>(new Map());
+  useEffect(() => {
+    if (!getRegistryToken()) return; // 宿主面（§9.1）：无 registry 身份 = 全量可见
+    const client = makeRegistryClient();
+    let alive = true;
+    void client.registryMe().then(
+      (me) => {
+        if (alive) setViewer(me.isPlatformAdmin ? 'platform-admin' : 'registry-user');
+      },
+      () => {
+        // 身份不可判 → 少可见（fail-closed）
+        if (alive) setViewer('registry-user');
+      },
+    );
+    void client.listConfigSections().then(
+      (specs) => {
+        if (alive) setSectionAuth(new Map(specs.map((s) => [s.section, s.auth])));
+      },
+      () => {
+        // 段权取不到 → 空表：段卡按 fail-closed 全隐（少可见）
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const viewerNow: SettingsViewer = viewer ?? 'registry-user'; // 未判明前少可见
+  const accessible = filterSubgroups(SUBGROUPS, viewerNow, sectionAuth);
+  const sub = accessible.find((s) => s.id === subId) ?? accessible[0] ?? SUBGROUPS[0]!;
   const group = GROUPS.find((g) => g.id === sub.group) ?? GROUPS[0]!;
-  const visible = SUBGROUPS.filter((s) => subMatchesQuery(s, query, t));
+  const visible = accessible.filter((s) => subMatchesQuery(s, query, t));
 
   return (
     <div style={{ display: 'flex', gap: 16, padding: 16, height: 'calc(100vh - 48px)', overflow: 'hidden' }}>

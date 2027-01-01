@@ -123,6 +123,27 @@ export interface GovLeaf {
   declared: boolean;
 }
 
+/** auth 权序（owner 最低 → host-ops 最高）：段写权取段内最严叶、判权比较用 */
+export const GOV_AUTH_RANK: Record<GovAuth, number> = {
+  owner: 0,
+  'tenant-admin': 1,
+  'platform-admin': 2,
+  'host-ops': 3,
+};
+
+/**
+ * 取更严 auth（权序高者；缺标按 host-ops fail-closed）。
+ *
+ * @param a - 候选之一（缺失按 host-ops）
+ * @param b - 候选之二（缺失按 host-ops）
+ * @returns 更严的 auth
+ */
+export function strictestGovAuth(a: GovAuth | undefined, b: GovAuth | undefined): GovAuth {
+  const ra = GOV_AUTH_RANK[a ?? 'host-ops'];
+  const rb = GOV_AUTH_RANK[b ?? 'host-ops'];
+  return ra >= rb ? (a ?? 'host-ops') : (b ?? 'host-ops');
+}
+
 interface JsonSchemaNode {
   $ref?: string;
   type?: string | string[];

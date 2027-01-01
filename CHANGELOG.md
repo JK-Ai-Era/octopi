@@ -6,6 +6,36 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.11 (2027-01-01)
+
+### feat(config): role-tiered settings face — gateway authz gate + WebUI rendering by role
+
+Closes arch/config-governance.md §9.2 (tenant-management-plane M2「按角色渲染」):
+
+- **Gateway `configAuthGate`** (`web/api/router.ts`): every `/config/*` read/write is now
+  gated by identity × gov.auth. No `X-Registry-Token` = host-face (unchanged semantics per
+  multi-tenancy.md §9.1); a registry identity gets 403 `config_forbidden` on host-ops-class
+  targets ("host console only") and needs platform admin for everything else (tenant-admin /
+  member are refused outright); bad credentials 401. Section write authority = **strictest
+  leaf in the section** (`getConfigSectionAuth` — mixed sections like `knowledge` resolve to
+  host-ops), custom routes use per-path `getConfigPathAuth` (`models.level` = platform-admin,
+  `models.providers`/`embedding`/`rerank`/`decision`/`browser.engine` = host-ops).
+- **Section registry**: `ConfigSectionSpec.auth` derived at load from the Zod segment schema
+  gov tags (single source; `SECTION_AUTH_NO_SCHEMA` covers language/web/gateway/channels,
+  all host-ops per the matrix). `GET /config/sections` (new) serves the spec list incl. `auth`
+  so the frontend never copies the section list.
+- **WebUI role rendering** (`components/settings-access.ts` + `SettingsWorkspace`): viewer
+  (host-face / platform-admin / registry-user) × access class (always / registry /
+  platform-admin / host-face) filters subgroups and items; `PANEL_ACCESS` is an exhaustive
+  `Record<SettingsPanelId,…>` anchored by test. Fail-closed: unknown identity or missing
+  section auth hides (less visibility, never more). Server gate remains the real authorization.
+- Guards: 4th config-governance line — section-auth derivation cross-checked against the
+  composed suite schema (engine/suite drift = red); role-gate route matrix
+  (`tests/gateway/config-role-gate.test.ts`); pure filter matrix (`settings-access.test.ts`).
+- Residual tension registered (arch §9.4, awaiting ruling): §9.1 host-face trust assumes the
+  console key is host-ops-only, but M-12 shares it with every remote login — deliberately
+  omitting the registry header falls back to host-face. Not changed here (settled trust model).
+
 ## v0.163.10 (2027-01-01)
 
 ### fix(config): remove definition whitelist dead keys (name/description)

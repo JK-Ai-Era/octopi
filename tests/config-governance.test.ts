@@ -20,9 +20,12 @@ import { describe, expect, it } from 'vitest';
 import { OctopiConfigSchema } from '../src/config-schema/index.js';
 import {
   findIncompleteGov,
+  GOV_AUTH_RANK,
   resolveGovAtPath,
   resolveGovLeaves,
+  type GovAuth,
 } from '../packages/engine/src/config-schema/gov.js';
+import { CONFIG_SECTIONS } from '../packages/engine/src/config-admin/section-registry.js';
 import { ALLOWED_DEFINITION_KEYS } from '../src/registry-bridge.js';
 
 const jsonSchema = z.toJSONSchema(OctopiConfigSchema, {
@@ -73,6 +76,26 @@ describe('config governance（arch/config-governance.md）', () => {
         gov!.scope,
         `白名单键 "${key}" 的 gov.scope 必须是 tenant（租户可写）——治理键进白名单 = 自提权面（评审 MAJ-5）`,
       ).toBe('tenant');
+    }
+  });
+
+  it('段权派生与组合 schema 一致（engine 段注册表 × suite gov 标注对账）', () => {
+    // suite 侧组合 schema（带段级标注）按段聚合最严叶 → 与 engine 侧派生（段 schema 最严叶）
+    // 必须一致；无段 schema 的段（language/web/gateway/channels）由 NO_SCHEMA 显式表承担，
+    // 同样对账。段权是路由判权与 WebUI 角色渲染的单源，漂移 = 授权面错位。
+    const sectionLeafAuth = new Map<string, GovAuth>();
+    for (const leaf of leaves) {
+      const top = (leaf.path.split(/[.[]/)[0] ?? '') as string;
+      if (!top) continue;
+      const auth = (leaf.gov.auth ?? 'host-ops') as GovAuth;
+      const cur = sectionLeafAuth.get(top);
+      if (cur === undefined || GOV_AUTH_RANK[auth] > GOV_AUTH_RANK[cur]) {
+        sectionLeafAuth.set(top, auth);
+      }
+    }
+    for (const spec of CONFIG_SECTIONS) {
+      const expected = sectionLeafAuth.get(spec.section) ?? 'host-ops';
+      expect(spec.auth, `段 ${spec.section} 权派生漂移（engine 段注册表 × suite 标注）`).toBe(expected);
     }
   });
 

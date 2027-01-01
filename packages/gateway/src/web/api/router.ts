@@ -10,7 +10,8 @@ import type { Gateway } from '../../gateway/gateway.js';
 import type { ConfigApplyService } from '../../gateway/config-apply.js';
 import { ConfigConflictError } from '@octopi-agent/engine/config-admin/port.js';
 import { assertSafeConfigName } from '@octopi-agent/engine/config-admin/name-guard.js';
-import { getConfigSection } from '@octopi-agent/engine/config-admin/section-registry.js';
+import { getConfigPathAuth, getConfigSection, getConfigSectionAuth, listConfigSections } from '@octopi-agent/engine/config-admin/section-registry.js';
+import { GOV_AUTH_RANK, type GovAuth } from '@octopi-agent/engine/config-schema/gov.js';
 import { makeDiagnosticId } from '@octopi-agent/engine/config-admin/error-copy.js';
 import { listProviderAccessModes, listProviderPresets } from '@octopi-agent/engine/config-admin/model-presets.js';
 import { KNOWLEDGE_SOURCE_KINDS } from '@octopi-agent/engine/harness/knowledge/location.js';
@@ -3138,6 +3139,49 @@ export class WebApiRouter {
   }
 
   /**
+   * 配置管理面角色闸（arch/config-governance.md §2 两轴 × multi-tenancy.md §9.1 信任边界）：
+   * 无 X-Registry-Token = 宿主面（apiKey 闸已验的操作者/管理台），放行（存量语义不变）；
+   * 有 token = registry 身份，按目标 gov.auth 判权——host-ops 类无对应登录角色、只走
+   * 宿主面；其余须平台 admin（tenant-admin/member 不触达平台配置面）。fail-closed。
+   *
+   * @param req - 请求（读 x-registry-token）
+   * @param res - 响应（拒时写 401/403）
+   * @param required - 目标写权（gov.auth）
+   * @param subject - 报错主语（段名/路径）
+   * @returns true=放行；false=已写拒绝响应（调用方直接 return true 表示已处理）
+   */
+  private async configAuthGate(
+    req: IncomingMessage,
+    res: ServerResponse,
+    required: GovAuth,
+    subject: string,
+  ): Promise<boolean> {
+    const header = req.headers['x-registry-token'];
+    const token = typeof header === 'string' ? header.trim() : '';
+    if (!token) return true; // 宿主面（§9.1：无头 = apiKey 闸已验）
+    const user = this.gateway.getRegistry()?.resolveToken(token);
+    if (!user) {
+      await this.json(res, 401, { ok: false, error: 'unauthorized: invalid X-Registry-Token' });
+      return false;
+    }
+    if (GOV_AUTH_RANK[required] > GOV_AUTH_RANK['platform-admin']) {
+      await this.json(res, 403, {
+        ok: false,
+        error: `config_forbidden: ${subject} is host-ops class — host console only (no registry identity)`,
+      });
+      return false;
+    }
+    if (user.isPlatformAdmin !== true) {
+      await this.json(res, 403, {
+        ok: false,
+        error: `config_forbidden: ${subject} requires platform admin`,
+      });
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * 配置管理面路由（arch/config-hot-reload.md §4）：
    * GET/PUT/DELETE /config/models… + POST …/test + GET /config/presets/models
    */
@@ -3153,6 +3197,12 @@ export class WebApiRouter {
       return this.json(res, 503, { ok: false, error: 'config admin not wired' });
     }
     try {
+      // 读闸（§2 两轴）：registry 身份读平台配置面须平台 admin（E3 面板下拉先例）；
+      // tenant-admin/member 不触达平台配置面（治理段不下发）
+      if (method === 'GET' && !(await this.configAuthGate(req, res, 'platform-admin', 'config read'))) {
+        return true;
+      }
+
       if (relativePath === '/config/models' && method === 'GET') {
         return this.json(res, 200, { ok: true, data: apply.getModelsView() });
       }
@@ -3168,6 +3218,9 @@ export class WebApiRouter {
       }
 
       if (relativePath === '/config/models/levels' && method === 'PUT') {
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'level'), 'models.level'))) {
+          return true;
+        }
         const body = await this.readBody(req);
         const result = await apply.updateLevels(
           body?.level ?? {},
@@ -3179,6 +3232,9 @@ export class WebApiRouter {
       // 向量模型（models.embedding）：目标是「独立填写」，不引用 provider——
       // 引用会把 embedding 绑到 provider 的接入方式上，切到 plan 端点时静默失效。
       if (relativePath === '/config/models/embedding' && method === 'PUT') {
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'embedding'), 'models.embedding'))) {
+          return true;
+        }
         const body = await this.readBody(req);
         if (!body?.embedding || typeof body.embedding !== 'object') {
           return this.json(res, 400, { ok: false, error: 'embedding object is required' });
@@ -3191,6 +3247,9 @@ export class WebApiRouter {
       }
 
       if (relativePath === '/config/models/embedding' && method === 'DELETE') {
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'embedding'), 'models.embedding'))) {
+          return true;
+        }
         const hash = url.searchParams.get('hash') ?? '';
         const result = await apply.clearEmbedding(hash);
         return this.json(res, 200, { ok: true, data: result });
@@ -3198,6 +3257,9 @@ export class WebApiRouter {
 
       // 重排模型（models.rerank）：与向量模型同边界——知识子进程启动时装配，restart-required
       if (relativePath === '/config/models/rerank' && method === 'PUT') {
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'rerank'), 'models.rerank'))) {
+          return true;
+        }
         const body = await this.readBody(req);
         if (!body?.rerank || typeof body.rerank !== 'object') {
           return this.json(res, 400, { ok: false, error: 'rerank object is required' });
@@ -3210,6 +3272,9 @@ export class WebApiRouter {
       }
 
       if (relativePath === '/config/models/rerank' && method === 'DELETE') {
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'rerank'), 'models.rerank'))) {
+          return true;
+        }
         const hash = url.searchParams.get('hash') ?? '';
         const result = await apply.clearRerank(hash);
         return this.json(res, 200, { ok: true, data: result });
@@ -3217,6 +3282,9 @@ export class WebApiRouter {
 
       // 决策模型（models.decision）：与向量/重排同边界——消费点启动时装配，restart-required
       if (relativePath === '/config/models/decision' && method === 'PUT') {
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'decision'), 'models.decision'))) {
+          return true;
+        }
         const body = await this.readBody(req);
         if (!body?.decision || typeof body.decision !== 'object') {
           return this.json(res, 400, { ok: false, error: 'decision object is required' });
@@ -3229,6 +3297,9 @@ export class WebApiRouter {
       }
 
       if (relativePath === '/config/models/decision' && method === 'DELETE') {
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'decision'), 'models.decision'))) {
+          return true;
+        }
         const hash = url.searchParams.get('hash') ?? '';
         const result = await apply.clearDecision(hash);
         return this.json(res, 200, { ok: true, data: result });
@@ -3241,6 +3312,9 @@ export class WebApiRouter {
       );
       if (capabilityTestMatch && method === 'POST') {
         const kind = capabilityTestMatch[1] as 'embedding' | 'rerank' | 'decision';
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', kind), `models.${kind}`))) {
+          return true;
+        }
         const body = await this.readBody(req);
         const payload = body?.[kind];
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -3256,6 +3330,9 @@ export class WebApiRouter {
       }
 
       if (relativePath === '/config/browser/engine' && method === 'PUT') {
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('browser', 'engine'), 'browser.engine'))) {
+          return true;
+        }
         const body = await this.readBody(req);
         const result = await apply.updateBrowserEngine(
           typeof body?.engine === 'string' ? body.engine : '',
@@ -3268,6 +3345,9 @@ export class WebApiRouter {
       if (providerMatch && method === 'PUT') {
         const name = providerMatch[1]!;
         assertSafeConfigName(name);
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'providers'), 'models.providers'))) {
+          return true;
+        }
         const body = await this.readBody(req);
         if (!body?.provider || typeof body.provider !== 'object') {
           return this.json(res, 400, { ok: false, error: 'provider object is required' });
@@ -3283,6 +3363,9 @@ export class WebApiRouter {
       if (providerMatch && method === 'DELETE') {
         const name = providerMatch[1]!;
         assertSafeConfigName(name);
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'providers'), 'models.providers'))) {
+          return true;
+        }
         const hash = url.searchParams.get('hash') ?? '';
         const result = await apply.deleteProvider(name, hash);
         return this.json(res, 200, { ok: true, data: result });
@@ -3292,12 +3375,18 @@ export class WebApiRouter {
       if (testMatch && method === 'POST') {
         const name = testMatch[1]!;
         assertSafeConfigName(name);
+        if (!(await this.configAuthGate(req, res, getConfigPathAuth('models', 'providers'), 'models.providers'))) {
+          return true;
+        }
         const body = await this.readBody(req);
         const result = await apply.testProvider(name, (body?.provider ?? {}) as Record<string, unknown>);
         return this.json(res, 200, { ok: true, data: result });
       }
 
       if (relativePath === '/config/presets/agent-roles/render' && method === 'POST') {
+        if (!(await this.configAuthGate(req, res, 'platform-admin', 'agent role presets'))) {
+          return true;
+        }
         const body = await this.readBody(req);
         const rendered = apply.renderRole(
           String(body?.presetId ?? ''),
@@ -3308,6 +3397,11 @@ export class WebApiRouter {
           body?.lang === 'en' || body?.lang === 'zh' ? body.lang : undefined,
         );
         return this.json(res, 200, { ok: true, data: rendered });
+      }
+
+      // ── 段清单（WebUI 角色渲染的判权依据：spec.auth 随清单下发，前端不手抄段清单） ──
+      if (relativePath === '/config/sections' && method === 'GET') {
+        return this.json(res, 200, { ok: true, data: listConfigSections() });
       }
 
       // ── 通用配置段（arch/settings-face.md §4：段注册表白名单） ──
@@ -3322,6 +3416,10 @@ export class WebApiRouter {
 
       if (sectionMatch && method === 'PUT') {
         const section = sectionMatch[1]!;
+        // 角色闸（§2 两轴）：段写权取段内最严叶（混合段如 knowledge 从 host-ops）
+        if (!(await this.configAuthGate(req, res, getConfigSectionAuth(section), `config section "${section}"`))) {
+          return true;
+        }
         // 危险段（security/effectPolicy/…）无认证拒写：对齐 skills/review 先例——
         // console API 无法区分人与 agent，匿名可写安全段 = 劫持面
         const spec = getConfigSection(section);
@@ -3351,6 +3449,9 @@ export class WebApiRouter {
       }
 
       if (relativePath === '/config/cleanup-unknown-keys' && method === 'POST') {
+        if (!(await this.configAuthGate(req, res, 'host-ops', 'unknown-keys cleanup'))) {
+          return true;
+        }
         const body = await this.readBody(req);
         const result = await apply.cleanupUnknownKeys(typeof body?.hash === 'string' ? body.hash : '');
         return this.json(res, 200, { ok: true, data: result });
@@ -3362,7 +3463,11 @@ export class WebApiRouter {
       }
 
       if (relativePath === '/config/rollback' && method === 'POST') {
-        // 回滚可恢复含放宽安全段的旧备份 = 危险写（评审 M2 存量缺口）：无认证拒
+        // 回滚可恢复含放宽安全段的旧备份 = host-ops 写（角色闸先于身份闸）
+        if (!(await this.configAuthGate(req, res, 'host-ops', 'config rollback'))) {
+          return true;
+        }
+        // 无认证拒（评审 M2 存量缺口）：匿名不可借回滚恢复安全段
         if (!this.approverIdentity) {
           return this.json(res, 503, {
             ok: false,

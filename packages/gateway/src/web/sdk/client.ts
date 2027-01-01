@@ -3876,6 +3876,12 @@ export class OctopiClient {
     return res.data;
   }
 
+  /** 配置段清单（含 spec.auth 段权——WebUI 角色渲染判权依据，前端不手抄段清单） */
+  async listConfigSections(): Promise<ConfigSectionSpecDto[]> {
+    const res = await this.getJson<{ ok: boolean; data: ConfigSectionSpecDto[] }>('/config/sections');
+    return res.data;
+  }
+
   /** 读单个配置段视图（脱敏现值 + 段级 JSON Schema） */
   async getConfigSection(section: string): Promise<ConfigSectionViewDto | null> {
     const res = await this.getJson<{ ok: boolean; data: ConfigSectionViewDto | null }>(

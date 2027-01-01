@@ -22,6 +22,7 @@
 import { z } from 'zod';
 
 import { engineConfigSchema } from '../config-schema/engine.js';
+import { GOV_AUTH_RANK, resolveGovAtPath, resolveGovLeaves, type GovAuth } from '../config-schema/gov.js';
 import { SECTION_REDACTED } from './secret-keys.js';
 
 /** 热应用生效级（与 gateway ConfigApplyResult.applied 同一值域） */
@@ -56,6 +57,12 @@ export interface ConfigSectionSpec {
   risk: 'normal' | 'danger';
   /** 是否允许通用写（custom/readonly 不可经通用 API 写） */
   writable: boolean;
+  /**
+   * 段写权（arch/config-governance.md §2 两轴之 auth）：现场派生自 Zod 段 schema 的
+   * gov 标注——**段内最严叶**（混合段如 knowledge：host-ops 叶决定整段只走宿主面），
+   * 缺标 fail-closed host-ops。路由判权与 WebUI 角色渲染共同消费（勿手填、勿复制）。
+   */
+  auth: GovAuth;
 }
 
 /** P1 保守口径：无热刷新机制，generic 一律 restart-required（P2 逐段降级） */
@@ -65,7 +72,12 @@ const RESTART_BASIS_GENERIC =
 const RESTART_BASIS_STARTUP = 'gateway 启动期装配（构造快照），重启才生效';
 const RESTART_BASIS_GENERIC_REFUSED = '定制面板独占写路径；生效级由该路径的热应用决定';
 
-export const CONFIG_SECTIONS: readonly ConfigSectionSpec[] = [
+/** 产品语言枚举（compose `language` 字段与通用段表单的单一真相源，评审 L1）。
+ * 提前于段权派生定义：getSectionJsonSchema('language') 引用它，而 CONFIG_SECTIONS
+ * 的 auth 派生在模块求值期执行——const 不提升，后置会 TDZ。 */
+export const PRODUCT_LANGUAGES = ['zh', 'en'] as const;
+
+const BASE_CONFIG_SECTIONS: readonly Omit<ConfigSectionSpec, 'auth'>[] = [
   // ── 组1 模型与推理 ──
   { section: 'models', group: 'models', ui: 'custom', apply: 'next-run', applyBasis: 'provider/level 定制路径有真实热应用（updateProvider 清缓存 / setModelLevels + invalidateAllAgentBuilds）', risk: 'normal', writable: false },
   { section: 'modelCall', group: 'models', ui: 'generic', apply: RESTART, applyBasis: RESTART_BASIS_GENERIC, risk: 'normal', writable: true },
@@ -126,15 +138,61 @@ export const CONFIG_SECTIONS: readonly ConfigSectionSpec[] = [
   { section: 'channels', group: 'system', ui: 'readonly', apply: RESTART, applyBasis: RESTART_BASIS_GENERIC_REFUSED, risk: 'normal', writable: false },
 ];
 
+/** 无段 schema 的段（compose 枚举 / readonly 进程面）显式 auth（gov 表：均 host-ops）；
+ * 与 suite 侧 gov 标注的一致性由 tests/config-governance.test.ts 对账锚定 */
+const SECTION_AUTH_NO_SCHEMA: Record<string, GovAuth> = {
+  language: 'host-ops',
+  web: 'host-ops',
+  gateway: 'host-ops',
+  channels: 'host-ops',
+};
+
+/**
+ * 段写权派生（arch/config-governance.md §2）：段内**最严叶** auth——混合段
+ * （如 knowledge：多数叶 platform-admin、service.* 为 host-ops）整段从最严者，
+ * 否则平台级身份可借整段写越权改 host-ops 叶。缺标 fail-closed host-ops。
+ *
+ * @param section - octopi.json 顶层键
+ * @returns 段写权（gov.auth）
+ */
+export function getConfigSectionAuth(section: string): GovAuth {
+  const schema = getSectionJsonSchema(section);
+  if (!schema) return SECTION_AUTH_NO_SCHEMA[section] ?? 'host-ops';
+  let acc: GovAuth | undefined;
+  for (const leaf of resolveGovLeaves(schema)) {
+    const auth = leaf.gov.auth ?? 'host-ops';
+    if (acc === undefined || GOV_AUTH_RANK[auth] > GOV_AUTH_RANK[acc]) acc = auth;
+  }
+  return acc ?? 'host-ops';
+}
+
+/**
+ * 配置路径写权（定制路由判权用）：节点自身 gov.auth（继承合并）；缺标/未命中
+ * fail-closed host-ops。`path` 为段内点号路径（非空，如 `level`、`providers`）；
+ * 整段写权用 {@link getConfigSectionAuth}（最严叶语义不同，勿混用）。
+ *
+ * @param section - octopi.json 顶层键
+ * @param path - 段内点号路径
+ * @returns 该节点写权（gov.auth）
+ */
+export function getConfigPathAuth(section: string, path: string): GovAuth {
+  const schema = getSectionJsonSchema(section);
+  if (!schema) return SECTION_AUTH_NO_SCHEMA[section] ?? 'host-ops';
+  return resolveGovAtPath(schema, path)?.auth ?? 'host-ops';
+}
+
+/** 段登记（auth 现场派生自 Zod 段 schema gov 标注——判权单源，勿手填） */
+export const CONFIG_SECTIONS: readonly ConfigSectionSpec[] = BASE_CONFIG_SECTIONS.map((s) => ({
+  ...s,
+  auth: getConfigSectionAuth(s.section),
+}));
+
 /** 生效级对应的回执文案键（webui 用；此处不引 UI 文案） */
 export const APPLY_LEVEL_LABEL_KEYS = {
   hot: 'settingsFace.applyHot',
   'next-run': 'settingsFace.applyNextRun',
   'restart-required': 'settingsFace.applyRestart',
 } as const;
-
-/** 产品语言枚举（compose `language` 字段与通用段表单的单一真相源，评审 L1） */
-export const PRODUCT_LANGUAGES = ['zh', 'en'] as const;
 
 /**
  * 保护叶子（评审 M2）：这些叶子的变更**一律拒绝通用写**——它们是「需重启 + 宿主
