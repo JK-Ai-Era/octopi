@@ -59,10 +59,10 @@ describe('nextStep 状态机', () => {
     expect(t4.state.stack).toEqual([]);
   });
 
-  it('goto 精确落点并入栈（M1：rekey→api-key / reprovider→provider）', () => {
+  it('goto 精确落点并入栈（M1：rekey / reprovider → provider，key 已并入 provider 页）', () => {
     const state = walkTo('probe');
-    const t = nextStep(state, { kind: 'goto', step: 'api-key' });
-    expect(t.state.current).toBe('api-key');
+    const t = nextStep(state, { kind: 'goto', step: 'provider' });
+    expect(t.state.current).toBe('provider');
     expect(t.state.stack[t.state.stack.length - 1]).toBe('probe');
     // 从 goto 点 back 能回到 probe
     const back = nextStep(t.state, { kind: 'back' });

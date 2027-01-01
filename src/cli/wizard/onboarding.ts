@@ -366,23 +366,21 @@ export async function runStep(
             return { event: { kind: 'goto', step: 'provider' } };
           }
         }
+        // key 并入 provider 页（原 api-key 步）：服务 + 接入方式 + key 同一概念（接入这条模型服务）。
+        // 免 key 预设（ollama）不问；key 提示按所选接入方式解析（resolvePresetMode 单源）。
+        const envVar = apiKeyEnvVar(picked, modeId);
+        if (envVar) {
+          const hint = resolvePresetMode(preset!, modeId).keyHints?.[choices.lang];
+          if (hint) console.log(`💡 ${hint}`);
+          const key = await askText(zh ? '粘贴 API Key' : 'Paste your API key', { hidden: true });
+          if (!key.trim()) {
+            console.log(zh ? 'key 不能为空（或换无需 key 的本地模型）。' : 'Key cannot be empty (or pick a keyless local model).');
+            return { event: { kind: 'goto', step: 'provider' } };
+          }
+          choices.apiKey = key.trim();
+        }
         return { event: { kind: 'next' } };
       }
-    }
-    case 'api-key': {
-      const envVar = apiKeyEnvVar(choices.providerId, choices.accessModeId);
-      if (!envVar) return { event: { kind: 'next' } };
-      // 「去哪拿 key」提示按接入方式解析（订阅网关与标准 API 的 key 不通用；未给字段回落标准 API）
-      const forHint = providerChoices().find((p) => p.id === choices.providerId);
-      const zhHint = forHint ? resolvePresetMode(forHint, choices.accessModeId).keyHints?.[choices.lang] : undefined;
-      if (zhHint) console.log(`💡 ${zhHint}`);
-      const key = await askText(zh ? '粘贴 API Key' : 'Paste your API key', { hidden: true });
-      if (!key.trim()) {
-        console.log(zh ? 'key 不能为空（或回上一步换无需 key 的本地模型）。' : 'Key cannot be empty (or go back and pick a keyless local model).');
-        return { event: { kind: 'goto', step: 'api-key' } };
-      }
-      choices.apiKey = key.trim();
-      return { event: { kind: 'next' } };
     }
     case 'model': {
       const preset = providerChoices().find((p) => p.id === choices.providerId);
@@ -437,7 +435,7 @@ export async function runStep(
         if (action === 'retry') return { event: { kind: 'goto', step: 'probe' } };
         if (action === 'rekey') {
           choices.apiKey = '';
-          return { event: { kind: 'goto', step: 'api-key' } }; // M1：精确落点
+          return { event: { kind: 'goto', step: 'provider' } }; // M1：精确落点（key 已并入 provider 页）
         }
         if (action === 'reprovider') {
           choices.providerId = 'ollama';

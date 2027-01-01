@@ -6,7 +6,7 @@
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { join, normalize, extname, resolve, sep } from 'node:path';
-import { gatewayConfigScript, webConfigScript } from './helpers.js';
+import { gatewayConfigScript, liveWebSettings, webConfigScript } from './helpers.js';
 import { isValidGitStatusPollSeconds } from '../config-schema/webui.js';
 import { getSuiteVersion } from './version.js';
 
@@ -27,6 +27,7 @@ let consoleApiKey: string | undefined = process.env.OCTOPI_CONSOLE_API_KEY || un
 let deploymentMode: string | undefined;
 let language: string | undefined;
 let gitStatusPollSeconds: number | undefined;
+let configPath: string | undefined;
 for (let i = 3; i < process.argv.length; i++) {
   if (process.argv[i] === '--host' && process.argv[i + 1]) host = process.argv[++i];
   if (process.argv[i] === '--port' && process.argv[i + 1]) port = Number(process.argv[++i]);
@@ -46,6 +47,9 @@ for (let i = 3; i < process.argv.length; i++) {
   }
   if (process.argv[i] === '--language' && process.argv[i + 1]) {
     language = process.argv[++i];
+  }
+  if (process.argv[i] === '--config-path' && process.argv[i + 1]) {
+    configPath = process.argv[++i];
   }
 }
 
@@ -93,14 +97,19 @@ const server = createServer(async (req, res) => {
             ? consoleApiKey
             : undefined,
         }) +
-          webConfigScript(
-            {
-              ...(gitStatusPollSeconds !== undefined ? { gitStatusPollSeconds } : {}),
-              ...(deploymentMode !== undefined ? { deploymentMode } : {}),
-              ...(language !== undefined ? { language } : {}),
-            },
-            getSuiteVersion(),
-          ),
+          (() => {
+            // deploymentMode / language 每请求从配置文件重读（向导写盘后免重启生效；
+            // 启动期 argv 是首启快照——首启时配置里还没有 deploymentMode）
+            const live = liveWebSettings({ deploymentMode, language }, configPath);
+            return webConfigScript(
+              {
+                ...(gitStatusPollSeconds !== undefined ? { gitStatusPollSeconds } : {}),
+                ...(live.deploymentMode !== undefined ? { deploymentMode: live.deploymentMode } : {}),
+                ...(live.language !== undefined ? { language: live.language } : {}),
+              },
+              getSuiteVersion(),
+            );
+          })(),
       );
       return;
     }

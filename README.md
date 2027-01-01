@@ -67,11 +67,11 @@ octopi init
 
 On a fresh machine `octopi init` **is** the first-run experience: it scaffolds
 `OCTOPI_HOME` and then walks you through the setup wizard in your terminal. The
-state machine has nine steps; terminal mode auto-selects CLI, so you answer
-eight:
+state machine has eight steps; terminal mode auto-selects CLI, so you answer
+seven:
 
 ```text
-language → deployment mode → model provider → API key → model
+language → deployment mode → model provider (access mode + API key) → model
          → connectivity probe → start services → first message
 ```
 

@@ -17,7 +17,7 @@ import {
   getWebUiPidPath,
 } from '../src/cli/helpers.js';
 import { resolveWebUiPort, findPidOnVitePorts, findUntrackedWebUiInstance, probeWebUiIdentity, probeWebUiState, readGatewayPort, readGitStatusPollSeconds } from '../src/cli/webui.js';
-import { gatewayConfigScript, webConfigScript, webUiServeArgs, resolveGatewayApiKey } from '../src/cli/helpers.js';
+import { gatewayConfigScript, liveWebSettings, webConfigScript, webUiServeArgs, resolveGatewayApiKey } from '../src/cli/helpers.js';
 import { WebConfigSchema } from '../src/config-schema/webui.js';
 import { spawnDetached, killProcess, findPidOnPort, delay } from '../src/cli/process-utils.js';
 
@@ -437,6 +437,44 @@ describe('webUiServeArgs（serve-webui argv 拼装）', () => {
       '--git-status-poll-seconds',
       '10',
     ]);
+  });
+
+  test('configPath 透传 --config-path（serve-webui 按请求重读 deploymentMode）', () => {
+    expect(webUiServeArgs('/dist', { configPath: '/tmp/octopi/octopi.json' })).toEqual([
+      '/dist',
+      '--config-path',
+      '/tmp/octopi/octopi.json',
+    ]);
+  });
+});
+
+describe('liveWebSettings（serve-webui 每请求重读部署模式）', () => {
+  test('读盘覆盖启动期快照（向导写盘后免重启生效）', () => {
+    const p = join(tempDir, 'live-web-settings.json');
+    writeFileSync(p, JSON.stringify({ deploymentMode: 'personal' }));
+    expect(liveWebSettings({ deploymentMode: 'personal' }, p)).toEqual({ deploymentMode: 'personal' });
+    // 向导随后写盘：同进程再问必须看到新值（真机 bug：整页 reload 后仍按启动期 personal 判定）
+    writeFileSync(p, JSON.stringify({ deploymentMode: 'organization', language: 'en' }));
+    expect(liveWebSettings({ deploymentMode: 'personal' }, p)).toEqual({
+      deploymentMode: 'organization',
+      language: 'en',
+    });
+  });
+
+  test('文件里没有 deploymentMode → 该字段缺失（不回落启动期旧值）', () => {
+    const p = join(tempDir, 'live-web-settings-empty.json');
+    writeFileSync(p, JSON.stringify({ language: 'zh' }));
+    expect(liveWebSettings({ deploymentMode: 'personal' }, p)).toEqual({ language: 'zh' });
+  });
+
+  test('无 configPath / 文件不可读 → 回落启动期快照；未给快照则空', () => {
+    expect(liveWebSettings({ deploymentMode: 'organization' }, undefined)).toEqual({
+      deploymentMode: 'organization',
+    });
+    expect(liveWebSettings({ deploymentMode: 'organization' }, join(tempDir, 'nope.json'))).toEqual({
+      deploymentMode: 'organization',
+    });
+    expect(liveWebSettings({}, undefined)).toEqual({});
   });
 });
 

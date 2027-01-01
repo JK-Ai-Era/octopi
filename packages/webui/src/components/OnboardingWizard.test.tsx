@@ -284,6 +284,92 @@ describe('界面语言（真机现象：选了 English，后面还是中文）',
   });
 });
 
+describe('provider 步（接入方式 + API Key 同页）', () => {
+  function providerStep(over: Render = {}): Render {
+    return makeRender({
+      step: 'provider',
+      stepIndex: 4,
+      choices: { lang: 'zh', initMode: 'cli', deploymentMode: 'personal' },
+      options: {
+        ...(makeRender().options as Record<string, unknown>),
+        providers: [
+          {
+            id: 'mimo',
+            label: 'MiMo',
+            keyHint: '去 platform.xiaomimimo.com 拿 key',
+            requiresApiKey: true,
+            api: 'openai-completions',
+            defaultBaseUrl: 'https://api.xiaomimimo.com/v1',
+            accessModes: [
+              {
+                id: 'standard',
+                label: '标准 API（按量计费）',
+                api: 'openai-completions',
+                baseUrl: 'https://api.xiaomimimo.com/v1',
+                requiresApiKey: true,
+                keyHint: '标准 API 的 key 提示',
+              },
+              {
+                id: 'token-plan',
+                label: 'Token 套餐',
+                api: 'openai-completions',
+                baseUrl: 'https://token-plan.example/v1',
+                requiresApiKey: true,
+                keyHint: '套餐 key 提示',
+                notes: '订阅制',
+              },
+            ],
+          },
+          { id: 'ollama', label: 'Ollama（本地）', keyHint: '', requiresApiKey: false, api: 'openai-completions', defaultBaseUrl: 'http://localhost:11434/v1' },
+        ],
+      },
+      ...over,
+    });
+  }
+
+  it('选服务后同页显示接入方式与 API Key 输入框（不再有单独的 key 页）', async () => {
+    initial = providerStep();
+    stubFetch();
+    const { container } = render(<OnboardingWizard onDone={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /^MiMo$/ }));
+    await waitFor(() => expect(container.querySelectorAll('input[type="password"]').length).toBe(1));
+    // 接入方式以可点选项呈现（radiogroup，不是原生 select）
+    const radios = screen.getAllByRole('radio');
+    expect(radios.length).toBe(2);
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('true');
+    // 选第二种接入方式 → 选中态切换，key 提示跟着换
+    fireEvent.click(radios[1]!);
+    await waitFor(() => expect(radios[1]!.getAttribute('aria-checked')).toBe('true'));
+    expect(screen.getByText(/套餐 key 提示/)).toBeTruthy();
+  });
+
+  it('提交把 providerId + accessModeId + apiKey 一起上送', async () => {
+    initial = providerStep();
+    after = makeRender({ step: 'model', stepIndex: 5 });
+    stubFetch();
+    const { container } = render(<OnboardingWizard onDone={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /^MiMo$/ }));
+    const radios = await screen.findAllByRole('radio');
+    fireEvent.click(radios[1]!);
+    const pw = container.querySelector('input[type="password"]')!;
+    fireEvent.change(pw, { target: { value: 'sk-mimo-test' } });
+    fireEvent.click(screen.getByRole('button', { name: /下一步/ }));
+    await waitFor(() => expect(submitted.length).toBeGreaterThan(0));
+    expect(submitted[0]!.stepData.providerId).toBe('mimo');
+    expect(submitted[0]!.stepData.accessModeId).toBe('token-plan');
+    expect(submitted[0]!.stepData.apiKey).toBe('sk-mimo-test');
+  });
+
+  it('免 key 预设（ollama）不显示 API Key 输入框', async () => {
+    initial = providerStep();
+    after = makeRender({ step: 'model', stepIndex: 5 });
+    stubFetch();
+    const { container } = render(<OnboardingWizard onDone={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Ollama/ }));
+    await waitFor(() => expect(container.querySelector('input[type="password"]')).toBeNull());
+  });
+});
+
 describe('收尾步的访问密钥', () => {
   /**
    * 构造 first-chat 步的 render（可选带密钥四态之一）。

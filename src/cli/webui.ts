@@ -52,6 +52,8 @@ function readConfigWebSettings(configPath?: string): {
   gatewayApiKey?: string;
   deploymentMode?: string;
   language?: string;
+  /** 实际找到的配置文件路径（传给 serve-webui 每请求重读 deploymentMode/language） */
+  resolvedPath?: string;
 } {
   try {
     let filePath: string;
@@ -62,7 +64,7 @@ function readConfigWebSettings(configPath?: string): {
     } else {
       filePath = resolve(getOctopiHome(), 'octopi.json');
     }
-    if (!existsSync(filePath)) return {};
+    if (!existsSync(filePath)) return { resolvedPath: filePath };
     const raw = JSON.parse(readFileSync(filePath, 'utf-8')) as {
       web?: { dir?: unknown; host?: unknown; port?: unknown; gitStatusPollSeconds?: unknown; gatewayUrl?: unknown };
       deploymentMode?: unknown;
@@ -113,6 +115,7 @@ function readConfigWebSettings(configPath?: string): {
       gatewayApiKey,
       deploymentMode: typeof raw.deploymentMode === 'string' && raw.deploymentMode ? raw.deploymentMode : undefined,
       language: typeof raw.language === 'string' && raw.language ? raw.language : undefined,
+      resolvedPath: filePath,
     };
   } catch {
     return {};
@@ -368,6 +371,7 @@ export async function webuiStartCommand(
     consoleApiKey: webSettings.gatewayApiKey, // §7b：仅本机部署（readConfigWebSettings 已判 localhost）
     deploymentMode: webSettings.deploymentMode,
     language: webSettings.language,
+    configPath: webSettings.resolvedPath,
   });
   if (!pid) {
     if (soft) {

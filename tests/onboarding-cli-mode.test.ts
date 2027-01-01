@@ -69,16 +69,18 @@ afterEach(() => {
 });
 
 describe('provider 步：接入方式子问', () => {
-  test('多接入方式厂商追问方式，答案写入 choices.accessModeId', async () => {
+  test('多接入方式厂商追问方式，答案写入 choices.accessModeId；key 同页录入', async () => {
     const io = installIo();
     const choices = baseChoices();
     const p = runStep('provider', choices, opts);
     io.stdin.write(`${providerNo('mimo')}\n`); // 选厂商
     io.stdin.write(`${modeNo('mimo', 'token-plan')}\n`); // 选接入方式
+    io.stdin.write('sk-mimo-key\n'); // 同页录入 key（api-key 步已并入）
     const out = await p;
     expect(out.event.kind).toBe('next');
     expect(choices.providerId).toBe('mimo');
     expect(choices.accessModeId).toBe('token-plan');
+    expect(choices.apiKey).toBe('sk-mimo-key');
   });
 
   test('b 在接入方式问 = 回到厂商问重选（本步内上一问）', async () => {
@@ -89,6 +91,7 @@ describe('provider 步：接入方式子问', () => {
     io.stdin.write('b\n'); // 回到厂商问
     io.stdin.write(`${providerNo('mimo')}\n`); // 重选
     io.stdin.write('1\n'); // 标准 API
+    io.stdin.write('sk-mimo-key\n');
     const out = await p;
     expect(out.event.kind).toBe('next');
     expect(choices.providerId).toBe('mimo');
@@ -100,10 +103,22 @@ describe('provider 步：接入方式子问', () => {
     const choices = baseChoices();
     const p = runStep('provider', choices, opts);
     io.stdin.write(`${providerNo('openai')}\n`);
+    io.stdin.write('sk-openai-key\n');
     const out = await p;
     expect(out.event.kind).toBe('next');
     expect(choices.providerId).toBe('openai');
     expect(choices.accessModeId).toBeUndefined();
+  });
+
+  test('免 key 预设不追问 key（ollama）', async () => {
+    const io = installIo();
+    const choices = baseChoices();
+    const p = runStep('provider', choices, opts);
+    io.stdin.write(`${providerNo('ollama')}\n`);
+    const out = await p;
+    expect(out.event.kind).toBe('next');
+    expect(choices.providerId).toBe('ollama');
+    expect(choices.apiKey).toBe('');
   });
 
   test('换厂商清理陈旧 providerOverrides 与 accessModeId（custom baseUrl 不得覆盖新厂商端点）', async () => {
@@ -115,6 +130,7 @@ describe('provider 步：接入方式子问', () => {
     });
     const p = runStep('provider', choices, opts);
     io.stdin.write(`${providerNo('openai')}\n`);
+    io.stdin.write('sk-openai-key\n');
     await p;
     expect(choices.providerId).toBe('openai');
     expect(choices.providerOverrides).toBeUndefined();
@@ -135,17 +151,21 @@ describe('下游步骤按接入方式解析（同一实现点 resolvePresetMode�
     expect(io.writes()).toContain('Grok 4.6');
   });
 
-  test('api-key 步取 key 提示按接入方式解析（glm anthropic：「标准与套餐共用」）', async () => {
+  test('provider 步并入 key 录入：key 提示按接入方式解析（glm anthropic：「标准与套餐共用」）', async () => {
     const io = installIo();
     const logs: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
       logs.push(args.join(' '));
     });
-    const choices = baseChoices({ providerId: 'glm', accessModeId: 'anthropic' });
-    const p = runStep('api-key', choices, opts);
-    io.stdin.write('sk-test-key\n');
+    const choices = baseChoices();
+    const p = runStep('provider', choices, opts);
+    io.stdin.write(`${providerNo('glm')}\n`); // 选厂商
+    io.stdin.write(`${modeNo('glm', 'anthropic')}\n`); // 选接入方式
+    io.stdin.write('sk-test-key\n'); // 同一页录入 key
     const out = await p;
     expect(out.event.kind).toBe('next');
+    expect(choices.providerId).toBe('glm');
+    expect(choices.accessModeId).toBe('anthropic');
     expect(choices.apiKey).toBe('sk-test-key');
     expect(logs.join('\n')).toContain('标准与套餐共用'); // 该 mode 自带 keyHints，不回落标准提示
   });

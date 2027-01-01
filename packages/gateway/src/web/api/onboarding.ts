@@ -91,10 +91,21 @@ export interface OnboardingRender {
       id: string;
       label: string;
       keyHint: string;
+      /** 该服务是否需要 API key（免 key 预设如 ollama 为 false） */
+      requiresApiKey: boolean;
       api?: string;
       plugin?: string;
       defaultBaseUrl: string;
-      accessModes?: Array<{ id: string; label: string; api?: string; plugin?: string; baseUrl: string; notes?: string }>;
+      accessModes?: Array<{
+        id: string;
+        label: string;
+        api?: string;
+        plugin?: string;
+        baseUrl: string;
+        requiresApiKey: boolean;
+        keyHint: string;
+        notes?: string;
+      }>;
     }>;
     /** 当前所选 provider 的模型预设（选择器用；允许手填 —— 预设只是候选，不是白名单） */
     models: Array<{ id: string; label: string; contextWindow?: number }>;
@@ -352,16 +363,23 @@ export class OnboardingService {
         id: pr.id,
         label: pickLocalized(pr.labels, pr.label, lang),
         keyHint: pickLocalized(pr.keyHints, pr.apiKeyEnvHint, lang),
+        requiresApiKey: Boolean(pr.apiKeyEnvHint),
         ...(pr.plugin !== undefined ? { plugin: pr.plugin } : { api: pr.api }),
         defaultBaseUrl: pr.baseUrl,
-        // 接入方式（含标准 API）：渲染器据此渲染下拉；缺省/单条时不必展示
-        accessModes: listProviderAccessModes(pr).map((mode) => ({
-          id: mode.id,
-          label: pickLocalized(mode.labels, mode.label, lang),
-          ...(mode.plugin !== undefined ? { plugin: mode.plugin } : { api: mode.api }),
-          baseUrl: mode.baseUrl,
-          ...(mode.notes ? { notes: pickLocalized(mode.notes, '', lang) } : {}),
-        })),
+        // 接入方式（含标准 API）：渲染器据此渲染选择器；缺省/单条时不必展示
+        // requiresKey / keyHint 按方式解析（订阅网关与标准 API 的 key 不通用）
+        accessModes: listProviderAccessModes(pr).map((mode) => {
+          const requiresApiKey = Boolean(mode.apiKeyEnvHint ?? pr.apiKeyEnvHint);
+          return {
+            id: mode.id,
+            label: pickLocalized(mode.labels, mode.label, lang),
+            ...(mode.plugin !== undefined ? { plugin: mode.plugin } : { api: mode.api }),
+            baseUrl: mode.baseUrl,
+            requiresApiKey,
+            keyHint: pickLocalized(mode.keyHints ?? pr.keyHints, pr.apiKeyEnvHint, lang),
+            ...(mode.notes ? { notes: pickLocalized(mode.notes, '', lang) } : {}),
+          };
+        }),
       })),
       // 模型预设跟随「当前所选 provider」（会话已选 → 草稿尚未落盘的 provider 也覆盖不到，
       // 故用已保存值；provider 一旦提交就会刷新）。手填仍允许：预设只是候选。

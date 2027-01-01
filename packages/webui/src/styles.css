@@ -770,13 +770,50 @@ pre { font-family: var(--font-mono); font-size: 13px; }
 .wizard-step { display: grid; gap: 14px; }
 .wizard-step h2 { font-size: 1.15rem; line-height: 1.4; }
 .wizard-cards { display: grid; gap: 10px; }
-/* 选中卡片正下方的展开区（接入方式选择 / custom Base URL）——跟随选中卡片，不悬到页面底部 */
+/* 选中卡片正下方的展开区（接入方式 / Base URL / API Key）——跟随所选服务，不悬到页面底部 */
 .wizard-provider-detail {
   display: grid;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.35));
-  border-radius: 10px;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+}
+/* 向导字段：标签在上、控件满行、说明在下（与 .wizard-form 同形，嵌在展开区内） */
+.wizard-field { display: grid; gap: 6px; }
+.wizard-field-label { display: block; color: var(--color-muted); font-size: var(--text-sm); }
+.wizard-provider-detail input[type='text'],
+.wizard-provider-detail input[type='password'] {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+.wizard-provider-detail input:focus {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+/* 接入方式选项：可点的胶囊（附一行 notes），选中态描边+左侧色条 */
+.wizard-mode-options { display: grid; gap: 8px; }
+.wizard-mode-option {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+}
+.wizard-mode-option:hover { border-color: var(--color-border-strong); }
+.wizard-mode-option-active {
+  border-color: var(--color-primary);
+  background: var(--color-ok-bg);
+  box-shadow: inset 3px 0 0 var(--color-primary);
 }
 /* 卡片 + 其展开区为一组（单列网格内保持卡片满宽） */
 .wizard-card-group { display: grid; gap: 10px; }

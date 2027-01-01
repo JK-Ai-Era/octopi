@@ -37,13 +37,12 @@ function baseChoices(overrides: Partial<OnboardingChoices> = {}): OnboardingChoi
 }
 
 describe('onboarding 核心状态机', () => {
-  it('九步步骤序固定（welcome→…→first-chat）', () => {
+  it('八步步骤序固定（welcome→…→first-chat；api-key 已并入 provider 页）', () => {
     expect(ONBOARDING_STEPS).toEqual([
       'welcome',
       'init-mode',
       'deployment-mode',
       'provider',
-      'api-key',
       'model',
       'probe',
       'services',
@@ -58,9 +57,9 @@ describe('onboarding 核心状态机', () => {
     expect(pickLang(org.labels, '', 'en')).toBe('Organization');
   });
 
-  it('校验链：api-key 对免 key 预设放行、对需 key 预设缺 key 报错', () => {
-    expect(validateStep('api-key', baseChoices({ providerId: 'ollama', apiKey: '' }))).toBe('');
-    const err = validateStep('api-key', baseChoices({ apiKey: '' }));
+  it('校验链：provider 步对免 key 预设放行、对需 key 预设缺 key 报错（key 已并入本步）', () => {
+    expect(validateStep('provider', baseChoices({ providerId: 'ollama', apiKey: '' }))).toBe('');
+    const err = validateStep('provider', baseChoices({ apiKey: '' }));
     expect(err).toContain('API Key');
   });
 

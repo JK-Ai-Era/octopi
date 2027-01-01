@@ -82,9 +82,9 @@ describe('setup token 闸（§7）', () => {
     const svc = makeService();
     svc.issueSetupToken();
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'api-key', 'model', 'probe', 'services', 'first-chat'] as const;
+    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
     for (const [i, step] of steps.entries()) {
-      const r = await svc.submit({ kind: 'next' }, step === 'provider' ? baseChoices : step === 'api-key' ? baseChoices : step === 'model' ? baseChoices : undefined);
+      const r = await svc.submit({ kind: 'next' }, step === 'provider' ? baseChoices : step === 'model' ? baseChoices : undefined);
       // 推进断言（替代此前的恒真摆设）：每步应走到 steps 里的下一步，走完为 null
       expect(r.step).toBe(i === steps.length - 1 ? null : steps[i + 1]);
     }
@@ -111,8 +111,8 @@ describe('状态机推进（M2 单源）', () => {
     probeMock.mockRejectedValueOnce(new Error('401 Unauthorized: bad key'));
     const svc = makeService();
     svc.start();
-    for (const step of ['welcome', 'init-mode', 'deployment-mode', 'provider', 'api-key', 'model'] as const) {
-      await svc.submit({ kind: 'next' }, step === 'provider' || step === 'api-key' || step === 'model' ? baseChoices : undefined);
+    for (const step of ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model'] as const) {
+      await svc.submit({ kind: 'next' }, step === 'provider' || step === 'model' ? baseChoices : undefined);
     }
     const r = await svc.submit({ kind: 'next' });
     expect(r.step).toBe('probe');
@@ -133,10 +133,10 @@ describe('commit 时机与脱敏', () => {
     probeMock.mockResolvedValueOnce({ ok: true });
     const svc = makeService();
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'api-key', 'model', 'probe', 'services', 'first-chat'] as const;
+    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
     let last;
     for (const [i, step] of steps.entries()) {
-      last = await svc.submit({ kind: 'next' }, ['provider', 'api-key', 'model'].includes(step) ? baseChoices : undefined);
+      last = await svc.submit({ kind: 'next' }, ['provider', 'model'].includes(step) ? baseChoices : undefined);
     }
     expect(last?.completed).toBe(true);
     expect(existsSync(svc.__config)).toBe(true);
@@ -166,10 +166,10 @@ describe('M-6 热应用（向导产物接 ApplyEngine）', () => {
   type OnboardingRender = ReturnType<OnboardingServiceInstance['render']>;
   async function walk(svc: OnboardingServiceInstance): Promise<OnboardingRender> {
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'api-key', 'model', 'probe', 'services', 'first-chat'] as const;
+    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
     let last: OnboardingRender | undefined;
     for (const step of steps) {
-      last = await svc.submit({ kind: 'next' }, ['provider', 'api-key', 'model'].includes(step) ? baseChoices : undefined);
+      last = await svc.submit({ kind: 'next' }, ['provider', 'model'].includes(step) ? baseChoices : undefined);
     }
     return last!;
   }
@@ -242,10 +242,10 @@ describe('控制台准入密钥的暴露窗口', () => {
     probeMock.mockResolvedValueOnce({ ok: true });
     const svc = makeService();
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'api-key', 'model', 'probe', 'services', 'first-chat'] as const;
+    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
     const exposedAt: string[] = [];
     for (const step of steps) {
-      const r = await svc.submit({ kind: 'next' }, ['provider', 'api-key', 'model'].includes(step) ? baseChoices : undefined);
+      const r = await svc.submit({ kind: 'next' }, ['provider', 'model'].includes(step) ? baseChoices : undefined);
       // 提交后的 render 描述的是**新**步骤：检查它是否带密钥
       if (r.consoleAccessKey !== undefined) exposedAt.push(r.step ?? '(done)');
     }
@@ -265,9 +265,9 @@ describe('控制台准入密钥的暴露窗口', () => {
     );
     writeFileSync(join(svc.__home, '.env'), 'OCTOPI_HTTP_ACCESS_KEY=scaffold-console-key\n', 'utf8');
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'api-key', 'model', 'probe', 'services'] as const;
+    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services'] as const;
     for (const step of steps) {
-      await svc.submit({ kind: 'next' }, ['provider', 'api-key', 'model'].includes(step) ? baseChoices : undefined);
+      await svc.submit({ kind: 'next' }, ['provider', 'model'].includes(step) ? baseChoices : undefined);
     }
     const r = svc.render();
     expect(r.step).toBe('first-chat');

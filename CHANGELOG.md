@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.23 (2027-01-02)
+
+### fix(init): wizard completion no longer lands in personal mode; provider page absorbs the API-key step
+
+Two field reports on `octopi init --web`:
+
+- **After finishing the wizard in an org mode the console still came up as personal** (the v0.163.21 reload fix did not hold on a real machine). Root cause: `serve-webui` captured `--deployment-mode` from argv **once at startup**, and on first boot the config has no `deploymentMode` at all — the wizard writes it later, so `/octopi-config.js` kept serving the startup snapshot and `requiresLogin()` stayed false after the reload. Fix: `webuiStartCommand` passes `--config-path` and serve-webui re-reads `deploymentMode` / `language` from `octopi.json` **per request** (`liveWebSettings`; unreadable → startup snapshot fallback). Verified end to end against a live serve-webui process: same process flips from no `deploymentMode` to `multi-organization` as soon as the file changes.
+- **Provider step polish + API key merged into the same page** (nine-step state machine → eight, CLI and Web share it): the access-mode picker is now a set of selectable option cards (radiogroup with notes) instead of a raw `<select>`, the selected provider's detail panel holds access mode / custom Base URL / API key together, and the standalone `api-key` step is gone (`provider` validates the key too; key hints and `requiresApiKey` are per access mode, so keyless presets like Ollama show no key field). Switching provider clears the previous provider's draft key / overrides / access mode — both client-side and in `mergeOnboardingChoices` (a stale key must not leak into the new provider's `.env` line). Probe failure's "re-enter key" now lands on `provider`.
+
 ## v0.163.22 (2027-01-02)
 
 ### fix(settings): menu visibility narrowed by role (no permission → not shown); search-box autofill defense

@@ -17,13 +17,12 @@ import { MIN_ADMIN_PASSWORD_LENGTH, checkAdminPassword } from './password-policy
 import type { ProductLang, LocalizedText } from './i18n.js';
 import { pickLocalized } from './i18n.js';
 
-/** 向导步骤 id（product-onboarding.md §3 九步） */
+/** 向导步骤 id（product-onboarding.md §3 八步；api-key 并入 provider 页——同一概念：接入这条模型服务） */
 export type OnboardingStepId =
   | 'welcome'
   | 'init-mode'
   | 'deployment-mode'
   | 'provider'
-  | 'api-key'
   | 'model'
   | 'probe'
   | 'services'
@@ -35,7 +34,6 @@ export const ONBOARDING_STEPS: readonly OnboardingStepId[] = [
   'init-mode',
   'deployment-mode',
   'provider',
-  'api-key',
   'model',
   'probe',
   'services',
@@ -198,16 +196,14 @@ export function validateStep(step: OnboardingStepId, choices: OnboardingChoices)
       if (choices.providerId === 'custom' && !String(choices.providerOverrides?.baseUrl ?? '').trim()) {
         return zh ? '请填写服务的 Base URL（OpenAI 兼容接口地址）' : 'Enter the service base URL (OpenAI-compatible endpoint)';
       }
-      return '';
-    }
-    case 'api-key': {
+      // key 与接入方式同一页（原 api-key 步并入本步）：需要 key 的预设缺 key 在本步拦住
       const envVar = apiKeyEnvVar(choices.providerId, choices.accessModeId);
       if (!envVar) return ''; // 无需 key 的预设跳过
       return choices.apiKey?.trim()
         ? ''
         : zh
-          ? '请粘贴 API Key（或返回上一步换无需 key 的本地模型）'
-          : 'Paste your API key (or go back and pick a keyless local model)';
+          ? '请粘贴 API Key（或换无需 key 的本地模型）'
+          : 'Paste your API key (or pick a keyless local model)';
     }
     case 'model':
       return choices.modelId?.trim() ? '' : zh ? '请选择或填写模型名' : 'Pick or type a model id';
@@ -321,11 +317,16 @@ export function mergeOnboardingChoices(
     const v = patch[key];
     if (v !== undefined) (out as Record<string, unknown>)[key] = v;
   }
-  // provider 变更 → 清掉旧 provider 的 modelId：它是「provider 下的模型」，换了 provider 就不再
-  // 成立。不清会把手填脏值带进新 provider（真机复现：openai 的模型名被写进 deepseek 配置，
-  // 到第 7 步测通才失败）。调用方若同时显式给了 modelId（如回退后原 provider 重选），以显式值为准。
-  if (patch.providerId !== undefined && patch.providerId !== base.providerId && patch.modelId === undefined) {
-    out.modelId = ''; // 非可选字段：空串即「未选模型」，由 model 步校验拦住
+  // provider 变更 → 清掉旧 provider 的 modelId / accessModeId / providerOverrides / apiKey：
+  // 它们都是「provider（+接入方式）下的值」，换了 provider 就不再成立。不清会把手填脏值带进
+  // 新 provider（真机复现：openai 的模型名被写进 deepseek 配置，到测通才失败）；key 并入
+  // provider 页后，旧厂商 key 还会被写进新 provider 的 .env 行。调用方若同时显式给了同名字段
+  // （如回退后原 provider 重选），以显式值为准。
+  if (patch.providerId !== undefined && patch.providerId !== base.providerId) {
+    if (patch.modelId === undefined) out.modelId = ''; // 非可选字段：空串即「未选模型」，由 model 步校验拦住
+    if (patch.accessModeId === undefined) out.accessModeId = undefined;
+    if (patch.providerOverrides === undefined) out.providerOverrides = undefined;
+    if (patch.apiKey === undefined) out.apiKey = undefined;
   }
   // 不需要密码的形态不接受 adminPassword/orgName：卡片文案承诺「无需账号密码」，
   // 残留值会在落盘时给 default 用户设密码（静默与承诺相反）。
@@ -418,7 +419,7 @@ export function nextStep(state: OnboardingMachineState, event: OnboardingEvent):
       return { state: { ...state, current: prev, stack: state.stack.slice(0, -1) }, commit: 'none' };
     }
     case 'goto': {
-      // M1：探针失败动作面的精确落点（rekey→api-key / reprovider→provider）；非法目标忽略（fail-safe 不坏状态）
+      // M1：探针失败动作面的精确落点（rekey / reprovider → provider——key 已并入 provider 页）；非法目标忽略（fail-safe 不坏状态）
       if (!ONBOARDING_STEPS.includes(event.step)) {
         return { state, commit: 'none' };
       }

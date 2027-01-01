@@ -117,6 +117,37 @@ export interface StartWebUiOptions {
   deploymentMode?: string;
   /** 配置语言（UI 文案语言对齐——评审 m9） */
   language?: string;
+  /** 配置文件路径：serve-webui 按请求重读 deploymentMode/language（向导写盘后免重启生效） */
+  configPath?: string;
+}
+
+/**
+ * 按请求从配置文件读取「会变」的 WebUI 设置（deploymentMode / language）。
+ *
+ * 为什么每次请求读盘：这两个值由 Web 向导在 serve-webui 已启动之后写入 octopi.json，
+ * 启动期 argv 快照永远落后一份（真机复现：向导选出组织模式后整页 reload，登录闸仍按
+ * 启动期的 personal 判定，直接进了个人模式）。读盘失败/无路径时回落启动期快照。
+ *
+ * @param startup - 启动期 argv 快照（兜底）
+ * @param configPath - 配置文件路径（undefined = 只认启动期快照）
+ * @returns 生效的 deploymentMode / language（读到的空字段 = 该字段缺失，不回落旧值）
+ */
+export function liveWebSettings(
+  startup: { deploymentMode?: string; language?: string },
+  configPath: string | undefined,
+): { deploymentMode?: string; language?: string } {
+  if (!configPath) return { ...startup };
+  let raw: { deploymentMode?: unknown; language?: unknown };
+  try {
+    raw = JSON.parse(readFileSync(configPath, 'utf-8')) as typeof raw;
+  } catch {
+    // 文件缺失/损坏：回落启动期快照（不把「读不到」当成「已清空」）
+    return { ...startup };
+  }
+  return {
+    ...(typeof raw.deploymentMode === 'string' && raw.deploymentMode ? { deploymentMode: raw.deploymentMode } : {}),
+    ...(typeof raw.language === 'string' && raw.language ? { language: raw.language } : {}),
+  };
 }
 
 /**
@@ -139,6 +170,8 @@ export function webUiServeArgs(distDir: string, options?: StartWebUiOptions): st
   // M-7：apiKey 不进 argv（ps 可见）——走 env，spawnDetached 注入
   if (options?.deploymentMode) args.push('--deployment-mode', options.deploymentMode);
   if (options?.language) args.push('--language', options.language);
+  // 配置文件路径：serve-webui 每请求重读 deploymentMode/language（向导写盘后免重启生效）
+  if (options?.configPath) args.push('--config-path', options.configPath);
   return args;
 }
 
