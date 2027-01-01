@@ -297,6 +297,7 @@ export interface RegistryAuditRecord {
     | 'user_status_changed'
     | 'user_removed'
     | 'user_password_reset'
+    | 'user_password_changed'
     | 'agent_created'
     | 'agent_updated'
     | 'agent_owner_transferred'
@@ -1949,6 +1950,50 @@ export class RegistryService {
   }
 
   /**
+   * 用户自改密码（账户自助面）：验旧密码 → 强度校验（与 onboarding/管理面同源
+   * checkAdminPassword）→ 设新 → 撤销**其他**会话 token（keepToken 保留——改完不
+   * 掉自己的线；他处会话按泄漏嫌疑全踢）。旧密码错与「用户不存在」同形状
+   * registry_invalid_credentials（防枚举，与登录 401 语义一致）。
+   *
+   * @param input - userId + 当前密码 + 新密码 + keepToken（保留的当前会话 token）
+   * @returns 撤销的其他会话 token 数
+   * @throws registry_invalid_credentials / registry_invalid_password / registry_password_required
+   */
+  async changeOwnPassword(input: {
+    userId: UserId;
+    currentPassword: string;
+    newPassword: string;
+    /** 保留的当前会话 token 票面值（string 同 revokeToken 接口；缺省撤全部） */
+    keepToken?: string;
+  }): Promise<{ tokensRevoked: number }> {
+    const user = this.getUser(input.userId);
+    const ok = await this.verifyUserPassword(user ? input.userId : undefined, input.currentPassword);
+    if (!user || !ok) throw new Error('registry_invalid_credentials');
+    if (user.status === 'disabled') throw new Error('registry_invalid_credentials');
+    const bad = checkAdminPassword(input.newPassword);
+    if (bad === 'too_short') throw new Error('registry_invalid_password: too short');
+    if (bad) throw new Error('registry_password_required');
+    await this.setUserPassword(input.userId, input.newPassword);
+    // 撤其他保留当前：疑似泄漏的他处会话一律踢除，本次会话不受影响
+    const tokensRevoked = Number(
+      this.db.raw
+        .prepare('DELETE FROM auth_tokens WHERE user_id = ? AND token != ?')
+        .run(input.userId, input.keepToken ?? '')
+        .changes ?? 0,
+    );
+    this.recordAudit({
+      action: 'user_password_changed',
+      actorUserId: input.userId,
+      tenantId: user.tenantId,
+      targetType: 'user',
+      targetId: input.userId,
+      // n4 同款：如实记撤销数量（无他处会话时恒真会误导取证）
+      detail: { tokensRevoked },
+    });
+    return { tokensRevoked };
+  }
+
+  /**
    * 用户是否已设密码（路由层据此决定是否强制验密）。
    *
    * @param userId - 用户 id
@@ -1982,23 +2027,36 @@ export class RegistryService {
       : (this.db.raw.prepare('SELECT user_id FROM users WHERE name = ?').get(input.name) as
           | { user_id: string }
           | undefined);
-    const cred = row
-      ? (this.db.raw
-          .prepare('SELECT password_hash, password_salt FROM users WHERE user_id = ?')
-          .get(row.user_id) as { password_hash: string | null; password_salt: string | null } | undefined)
-      : undefined;
-    if (!cred?.password_hash || !cred.password_salt) {
-      // 等耗时路径：对固定 dummy 盐跑同参 KDF（几十 ms），未知用户不再微秒返回
-      await scryptAsync(input.password, DUMMY_SALT, 32);
-      return null;
-    }
-    const hash = await scryptAsync(input.password, cred.password_salt, 32);
-    const expected = Buffer.from(cred.password_hash, 'hex');
-    if (hash.length !== expected.length || !timingSafeEqual(hash, expected)) return null;
+    const ok = await this.verifyUserPassword(row?.user_id as UserId | undefined, input.password);
+    if (!ok) return null;
     // E4 三闸①（登录拒）：disabled 账号不签发会话。返回 null 与口令错同形状——
     // 路由统一 401 invalid_credentials，防枚举不区分「disabled」与「口令错」。
     const user = this.getUser(row!.user_id as UserId);
     return user && user.status !== 'disabled' ? user : null;
+  }
+
+  /**
+   * 验密单源（authenticate 与 changeOwnPassword 共用，勿再写第二份比对）：
+   * scrypt + timingSafeEqual；用户不存在/无密码走等耗时 dummy KDF（防微秒差异枚举）。
+   *
+   * @param userId - 用户 id（undefined = 用户不存在路径，仍跑等耗时比对）
+   * @param password - 明文密码
+   * @returns 是否匹配
+   */
+  private async verifyUserPassword(userId: UserId | undefined, password: string): Promise<boolean> {
+    const cred = userId
+      ? (this.db.raw
+          .prepare('SELECT password_hash, password_salt FROM users WHERE user_id = ?')
+          .get(userId) as { password_hash: string | null; password_salt: string | null } | undefined)
+      : undefined;
+    if (!cred?.password_hash || !cred.password_salt) {
+      // 等耗时路径：对固定 dummy 盐跑同参 KDF（几十 ms），未知用户不再微秒返回
+      await scryptAsync(password, DUMMY_SALT, 32);
+      return false;
+    }
+    const hash = await scryptAsync(password, cred.password_salt, 32);
+    const expected = Buffer.from(cred.password_hash, 'hex');
+    return hash.length === expected.length && timingSafeEqual(hash, expected);
   }
 
   /**

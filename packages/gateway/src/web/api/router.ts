@@ -4146,9 +4146,12 @@ export class WebApiRouter {
       // 只认「错误码前缀」形态（`<code>: detail` / 无 detail）：用户输入拼进详情串
       // 时（如 providerRef="p_not_found"）不得误判族（曾把 registry_invalid_model_ref 映成 404）
       const code = msg.split(':', 1)[0]!.trim();
-      const status = code.endsWith('_not_found')
-        ? 404
-        : code.startsWith('registry_forbidden')
+      const status =
+        code === 'registry_invalid_credentials'
+          ? 401 // 自改密码旧密码错（与登录 invalid_credentials 同语义；精确码先于泛匹配）
+          : code.endsWith('_not_found')
+            ? 404
+            : code.startsWith('registry_forbidden')
           ? 403
           : code.startsWith('registry_cross_tenant') ||
               code.startsWith('registry_invalid') ||
@@ -4279,6 +4282,29 @@ export class WebApiRouter {
     if (relativePath === '/registry/logout' && method === 'POST') {
       registry.revokeToken(token);
       return this.json(res, 200, { ok: true, data: { revoked: true } });
+    }
+    // 账户自助：自改密码（⑤ WebUI 账户管理）。旧密码错 registry_invalid_credentials
+    // → 401（与登录同语义）；强度不足 400。token 票面值仅作 keepToken 数据用途——
+    // 撤其他会话保留当前（改完不掉线），非凭证判定（§9.5 同 logout 先例）。
+    if (relativePath === '/registry/me/password' && method === 'POST') {
+      const body = await this.readBody(req);
+      if (typeof body?.currentPassword !== 'string' || typeof body?.newPassword !== 'string') {
+        return this.json(res, 400, {
+          ok: false,
+          error: 'currentPassword and newPassword are required strings',
+        });
+      }
+      try {
+        const result = await registry.changeOwnPassword({
+          userId: user.userId,
+          currentPassword: body.currentPassword,
+          newPassword: body.newPassword,
+          keepToken: token || undefined,
+        });
+        return this.json(res, 200, { ok: true, data: result });
+      } catch (err) {
+        return sendError(err);
+      }
     }
 
     // ── E3 用量看板 + 自助用量（arch/enterprise-platform.md §6-E3 判据 2）──

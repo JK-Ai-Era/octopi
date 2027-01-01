@@ -6,6 +6,15 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.19 (2027-01-02)
+
+### feat(account): WebUI personal account management (⑤) + wizard password-field copy
+
+- **Account panel** (Settings → system → Account): signed-in account name, role (with platform-admin badge), organization; **change own password** (current-password verification, ≥8 chars, other sessions revoked while the current one stays online); **sign out** (server-side token revocation best-effort, local credentials always cleared, back to the login page). Falls back to tenantId display when the org detail is not readable (plain members).
+- **New self-service endpoints**: `POST /registry/me/password` (`RegistryService.changeOwnPassword` — old-password check via the shared `verifyUserPassword` single source extracted from `authenticate`; audit action `user_password_changed` records revoked-session count) and SDK `registryChangeOwnPassword` / `registryLogout`. `registry_invalid_credentials` maps to 401 in `sendError` (same semantics as login; precise code wins over the `registry_invalid` family).
+- **Wizard copy** (deployment-test feedback): the password field now reads "设置 admin 管理员密码 / Set the admin password" — the admin username is `admin` (env `OCTOPI_ADMIN_NAME` override), stated explicitly instead of implied.
+- Panels register through the exhaustive `PANEL_IDS` / `PANEL_ACCESS` (`account: 'registry'`) with the fail-closed settings-access reconciliation test. New regression anchors: `tests/gateway/account-self-service.test.ts` (5), `AccountPanel.test.tsx` (5).
+
 ## v0.163.18 (2027-01-02)
 
 ### fix(init): deployment-test feedback batch — wizard UX, stale credentials, login gate (4 of 5)

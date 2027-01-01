@@ -24,6 +24,7 @@ import { SkillReviewPanel } from './SkillReviewPanel';
 import { PluginsPanel } from './PluginsPanel';
 import { IntegrationsWorkspace } from './IntegrationsWorkspace';
 import { TenantMembersPanel } from './TenantMembersPanel';
+import { AccountPanel } from './AccountPanel';
 import { RegistryAgentsPanel } from './RegistryAgentsPanel';
 import { ModelCatalogPanel } from './ModelCatalogPanel';
 import { EntitlementsPanel } from './EntitlementsPanel';
@@ -76,6 +77,7 @@ export const PANEL_IDS = [
   'usageDashboard',
   'channelBindings',
   'registryMounts',
+  'account',
 ] as const;
 export type SettingsPanelId = (typeof PANEL_IDS)[number];
 
@@ -145,6 +147,7 @@ export const SUBGROUPS: readonly SettingsSubgroup[] = [
   // ── 组7 系统与治理 ──
   { id: 'system.observability', group: 'system', label: 'settingsFace.subObservability', desc: 'settingsFace.subObservabilityDesc', icon: 'observability', items: [{ kind: 'section', name: 'observer' }, { kind: 'section', name: 'observability' }] },
   { id: 'system.access', group: 'system', label: 'settingsFace.subAccess', desc: 'settingsFace.subAccessDesc', icon: 'access', items: [{ kind: 'section', name: 'security' }, { kind: 'section', name: 'credentials' }] },
+  { id: 'system.account', group: 'system', label: 'settingsFace.subAccount', desc: 'settingsFace.subAccountDesc', icon: 'members', items: [{ kind: 'panel', id: 'account' }] },
   { id: 'system.tenancy', group: 'system', label: 'settingsFace.subTenancy', desc: 'settingsFace.subTenancyDesc', icon: 'members', items: [{ kind: 'panel', id: 'tenantMembers' }, { kind: 'section', name: 'tenancy' }] },
   { id: 'system.toolsafety', group: 'system', label: 'settingsFace.subToolSafety', desc: 'settingsFace.subToolSafetyDesc', icon: 'toolsafety', items: [{ kind: 'section', name: 'toolIsolation' }, { kind: 'section', name: 'effectPolicy' }] },
   { id: 'system.appearance', group: 'system', label: 'settingsFace.subAppearance', desc: 'settingsFace.subAppearanceDesc', icon: 'appearance', items: [{ kind: 'panel', id: 'appearance' }] },
@@ -266,6 +269,7 @@ function renderPanel(id: SettingsPanelId, onNavigate: SettingsWorkspaceProps['on
     usageDashboard: () => <UsageDashboardPanel />,
     channelBindings: () => <ChannelBindingsPanel />,
     registryMounts: () => <RegistryMountsPanel />,
+    account: () => <AccountPanel />,
   };
   return renderers[id]();
 }

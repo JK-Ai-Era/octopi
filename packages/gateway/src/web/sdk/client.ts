@@ -4207,6 +4207,23 @@ export class OctopiClient {
     return res.data;
   }
 
+  /** 自改密码（账户自助面；旧密码错 401 invalid_credentials；撤销其他会话保留当前） */
+  async registryChangeOwnPassword(payload: {
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<{ tokensRevoked: number }> {
+    const res = await this.postJson<{ ok: boolean; data: { tokensRevoked: number } }>(
+      '/registry/me/password',
+      payload,
+    );
+    return res.data;
+  }
+
+  /** 退出登录（撤销当前会话 token 票面值；前端随后清本地凭据并回登录页） */
+  async registryLogout(): Promise<void> {
+    await this.postJson<{ ok: boolean }>('/registry/logout', {});
+  }
+
   /** 可见 registry agents（租户内按可见性收窄） */
   async registryListAgents(): Promise<RegistryAgentDto[]> {
     const res = await this.getJson<{ ok: boolean; data: RegistryAgentDto[] }>('/registry/agents');

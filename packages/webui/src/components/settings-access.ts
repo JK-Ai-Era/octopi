@@ -41,6 +41,7 @@ export const PANEL_ACCESS: Record<SettingsPanelId, SettingsAccessClass> = {
   usageDashboard: 'registry',
   channelBindings: 'registry',
   registryMounts: 'registry',
+  account: 'registry',
 };
 
 /**
