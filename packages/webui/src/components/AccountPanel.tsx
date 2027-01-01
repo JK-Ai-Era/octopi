@@ -4,6 +4,9 @@
  * 授权语义在 RegistryService 单源——UI 只如实呈现错误：自改密码旧密码错 401
  * invalid_credentials 与登录同语义（防枚举），前端不复制判定；退出登录先尽力撤销
  * 服务端 token，失败也清本地凭据（不把用户锁在门外）。
+ *
+ * {@link ChangePasswordForm} 与 {@link signOut} 同时供顶栏账户菜单（AccountMenu）
+ * 复用——一处实现，两处消费。
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -15,6 +18,92 @@ import { setRegistryToken } from '../console-key';
 
 /** 与服务端 MIN_ADMIN_PASSWORD_LENGTH 同步的展示层预检（服务端 checkAdminPassword 才是闸） */
 const MIN_PASSWORD_LENGTH = 8;
+
+/**
+ * 退出登录（账户面板与顶栏账户菜单共用）：尽力撤销服务端 token（失败也继续），
+ * 清本地凭据并刷新回登录页——不把用户锁在门外。
+ *
+ * @param client - registry SDK 客户端
+ */
+export async function signOut(client: ReturnType<typeof makeRegistryClient>): Promise<void> {
+  try {
+    await client.registryLogout();
+  } catch {
+    // 撤销失败也继续本地登出：token 可能已过期/失效，本地凭据必清
+  }
+  setRegistryToken('');
+  // 回登录页：App 重新判定登录态（旧 token 已清，requiresLogin 模式落 LoginPage）
+  window.location.reload();
+}
+
+/**
+ * 自改密码表单（账户面板与顶栏账户菜单共用）：预检 → POST /registry/me/password →
+ * 回执「退出了几个其他会话」。
+ */
+export function ChangePasswordForm(): JSX.Element {
+  const t = useT();
+  const client = useMemo(makeRegistryClient, []);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [newPw2, setNewPw2] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
+
+  const submit = async (): Promise<void> => {
+    setError('');
+    setDone('');
+    // 展示层预检与 TenantMembersPanel 同款（服务端 checkAdminPassword 才是闸）
+    if (newPw !== newPw2) {
+      setError(t('account.passwordMismatch'));
+      return;
+    }
+    if (newPw.length < MIN_PASSWORD_LENGTH) {
+      setError(t('account.passwordTooShort'));
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await client.registryChangeOwnPassword({ currentPassword: currentPw, newPassword: newPw });
+      setDone(t('account.passwordChanged', { count: r.tokensRevoked }));
+      setCurrentPw('');
+      setNewPw('');
+      setNewPw2('');
+    } catch (err) {
+      setError(t('account.changeFailed', { error: errorMessage(err) }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="account-change-password">
+      <div className="panel-desc">{t('account.passwordPolicyHint')}</div>
+      <label className="small">
+        {t('account.currentPassword')}
+        <input type="password" value={currentPw} onChange={(e) => setCurrentPw(e.target.value)} autoComplete="current-password" />
+      </label>
+      <label className="small">
+        {t('account.newPassword')}
+        <input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" />
+      </label>
+      <label className="small">
+        {t('account.confirmPassword')}
+        <input type="password" value={newPw2} onChange={(e) => setNewPw2(e.target.value)} autoComplete="new-password" />
+      </label>
+      {error ? <div className="error-text">{error}</div> : null}
+      {done ? <div className="small muted">{done}</div> : null}
+      <button
+        type="button"
+        className="btn-primary"
+        disabled={busy || !currentPw || !newPw || !newPw2}
+        onClick={() => void submit()}
+      >
+        {t('account.changeSubmit')}
+      </button>
+    </div>
+  );
+}
 
 export function AccountPanel(): JSX.Element {
   const t = useT();
@@ -32,12 +121,7 @@ function AccountPanelBody(): JSX.Element {
   const [loadError, setLoadError] = useState('');
   const [user, setUser] = useState<RegistryUserDto | null>(null);
   const [tenant, setTenant] = useState<RegistryTenantDto | null>(null);
-  const [currentPw, setCurrentPw] = useState('');
-  const [newPw, setNewPw] = useState('');
-  const [newPw2, setNewPw2] = useState('');
   const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState('');
-  const [actionDone, setActionDone] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -61,45 +145,6 @@ function AccountPanelBody(): JSX.Element {
   useEffect(() => {
     void load();
   }, [load]);
-
-  const changePassword = async (): Promise<void> => {
-    setActionError('');
-    setActionDone('');
-    // 展示层预检与 TenantMembersPanel 同款（服务端 checkAdminPassword 才是闸）
-    if (newPw !== newPw2) {
-      setActionError(t('account.passwordMismatch'));
-      return;
-    }
-    if (newPw.length < MIN_PASSWORD_LENGTH) {
-      setActionError(t('account.passwordTooShort'));
-      return;
-    }
-    setBusy(true);
-    try {
-      const r = await client.registryChangeOwnPassword({ currentPassword: currentPw, newPassword: newPw });
-      setActionDone(t('account.passwordChanged', { count: r.tokensRevoked }));
-      setCurrentPw('');
-      setNewPw('');
-      setNewPw2('');
-    } catch (err) {
-      setActionError(t('account.changeFailed', { error: errorMessage(err) }));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const logout = async (): Promise<void> => {
-    setBusy(true);
-    try {
-      await client.registryLogout();
-    } catch {
-      // 撤销失败也继续本地登出：token 可能已过期/失效，本地凭据必清（不把用户锁在门外）
-    } finally {
-      setRegistryToken('');
-      // 回登录页：App 重新判定登录态（旧 token 已清，requiresLogin 模式落 LoginPage）
-      window.location.reload();
-    }
-  };
 
   return (
     <div className="panel">
@@ -127,28 +172,19 @@ function AccountPanelBody(): JSX.Element {
       ) : null}
 
       <div className="panel-title">{t('account.changePasswordTitle')}</div>
-      <div className="panel-desc">{t('account.passwordPolicyHint')}</div>
-      <label className="small">
-        {t('account.currentPassword')}
-        <input type="password" value={currentPw} onChange={(e) => setCurrentPw(e.target.value)} autoComplete="current-password" />
-      </label>
-      <label className="small">
-        {t('account.newPassword')}
-        <input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" />
-      </label>
-      <label className="small">
-        {t('account.confirmPassword')}
-        <input type="password" value={newPw2} onChange={(e) => setNewPw2(e.target.value)} autoComplete="new-password" />
-      </label>
-      {actionError ? <div className="error-text">{actionError}</div> : null}
-      {actionDone ? <div className="small muted">{actionDone}</div> : null}
-      <button className="btn-primary" disabled={busy || !currentPw || !newPw || !newPw2} onClick={() => void changePassword()}>
-        {t('account.changeSubmit')}
-      </button>
+      <ChangePasswordForm />
 
       <div className="panel-title">{t('account.logout')}</div>
       <div className="panel-desc">{t('account.logoutHint')}</div>
-      <button className="btn-secondary" disabled={busy} onClick={() => void logout()}>
+      <button
+        type="button"
+        className="btn-secondary"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          void signOut(client);
+        }}
+      >
         {t('account.logoutSubmit')}
       </button>
     </div>

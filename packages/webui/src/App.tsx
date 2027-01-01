@@ -5,6 +5,7 @@ import { KnowledgeAdminPanel } from './components/KnowledgeAdminPanel';
 import { ArchivesWorkspace } from './components/ArchivesWorkspace';
 import { JobsWorkspace } from './components/JobsWorkspace';
 import { NotificationsBell } from './components/NotificationsBell';
+import { AccountMenu } from './components/AccountMenu';
 import { PrivilegedBadge } from './components/PrivilegedBadge';
 import { KnowledgeServiceStatus } from './components/KnowledgeServiceStatus';
 import { SettingsWorkspace } from './components/SettingsWorkspace';
@@ -200,6 +201,8 @@ export default function App() {
           <KnowledgeServiceStatus />
           <LanguageToggle />
           <ThemeToggle />
+          {/* ⑤ 延伸：顶栏最右账户标识（用户名）→ 弹层（账户信息/改密/退出）；无 registry 身份零占位 */}
+          <AccountMenu />
           {surface === 'playground' && (
             <button
               type="button"

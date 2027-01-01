@@ -209,6 +209,8 @@ export const zh = {
   'account.logout': '退出登录',
   'account.logoutHint': '退出当前账户，回到登录页。',
   'account.logoutSubmit': '退出登录',
+  'account.menuLabel': '账户菜单',
+  'account.cancel': '取消',
 } as const;
 
 export const en: Record<keyof typeof zh, string> = {
@@ -425,4 +427,6 @@ export const en: Record<keyof typeof zh, string> = {
   'account.logout': 'Sign out',
   'account.logoutHint': 'Sign out of the current account and return to the login page.',
   'account.logoutSubmit': 'Sign out',
+  'account.menuLabel': 'Account menu',
+  'account.cancel': 'Cancel',
 };

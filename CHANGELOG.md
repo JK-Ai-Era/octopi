@@ -6,6 +6,13 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.20 (2027-01-02)
+
+### feat(account): top-bar account menu (username + popover)
+
+- The app header's far right now carries a persistent account identity (username) — click opens a popover with the account card (name, role with platform-admin badge, organization) plus **change password** (inline form, shared `ChangePasswordForm`) and **sign out** (shared `signOut` helper). No registry identity (personal/host deployments) renders nothing — zero-placeholder, consistent with the bell/badge philosophy.
+- `ChangePasswordForm` / `signOut` extracted from `AccountPanel` as single-source shared pieces consumed by both the settings panel and the popover (no duplicated auth flows). New anchor `AccountMenu.test.tsx` (4: zero-placeholder, popover content, inline change-password POST, sign-out revocation).
+
 ## v0.163.19 (2027-01-02)
 
 ### feat(account): WebUI personal account management (⑤) + wizard password-field copy
