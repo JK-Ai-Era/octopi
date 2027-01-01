@@ -499,3 +499,106 @@ describe('可重锚定守卫（console 受控写署名确认，§8.4「WebUI 署
     }
   });
 });
+
+describe('T0 防篡改接线（ops §9：hash 链校验告警 + 越权写审计目录拒写）', () => {
+  it('verifyAndAlert：中段断链 → ok:false + console.error + chain_broken 账目追加（尾条完好）', () => {
+    const path = join(tmp, 't0-broken.jsonl');
+    const j1 = new OpsAuditJournal({ path });
+    j1.append('ops.jail.state', { v: 1 });
+    j1.append('ops.jail.state', { v: 2 });
+    j1.append('ops.jail.state', { v: 3 });
+    // 中段篡改（改 #2 的 data，hash 不动）：verify 应抓 hash_mismatch
+    const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+    const e2 = JSON.parse(lines[1]!) as { data: Record<string, unknown> };
+    e2.data = { v: 999 };
+    lines[1] = JSON.stringify(e2);
+    writeFileSync(path, `${lines.join('\n')}\n`);
+
+    const errors: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => void errors.push(args.map(String).join(' '));
+    let result: ReturnType<OpsAuditJournal['verifyAndAlert']>;
+    try {
+      result = new OpsAuditJournal({ path }).verifyAndAlert();
+    } finally {
+      console.error = origError;
+    }
+    expect(result.ok).toBe(false);
+    expect(errors.some((e) => e.includes('chain verification FAILED'))).toBe(true);
+    // 告警落账（尾条完好可续链）：chain_broken 追加为新尾条
+    const entries = readOpsAuditEntries(path);
+    expect(entries.at(-1)?.event).toBe('ops.audit.chain_broken');
+    expect((entries.at(-1)?.data as { brokenAtSeq: number }).brokenAtSeq).toBe(2);
+  });
+
+  it('verifyAndAlert：尾条损坏 → 拒续链降级纯日志告警（不抛、不重链）', () => {
+    const path = join(tmp, 't0-tail-corrupt.jsonl');
+    const j1 = new OpsAuditJournal({ path });
+    j1.append('ops.jail.state', { v: 1 });
+    appendFileSync(path, '{half-line-not-json\n');
+
+    const errors: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => void errors.push(args.map(String).join(' '));
+    let result: ReturnType<OpsAuditJournal['verifyAndAlert']> | undefined;
+    try {
+      result = new OpsAuditJournal({ path }).verifyAndAlert();
+    } finally {
+      console.error = origError;
+    }
+    expect(result?.ok).toBe(false);
+    // 告警本体 + 追加失败（拒续链）双记录，如实降级
+    expect(errors.some((e) => e.includes('chain verification FAILED'))).toBe(true);
+    expect(errors.some((e) => e.includes('chain_broken') && e.includes('fail-loud'))).toBe(true);
+  });
+
+  it('越权写审计目录：writeFile 预防性拒写（inner 不触达）+ write_detected 落账', async () => {
+    const written: string[] = [];
+    const records: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const wrapped = new OpsAuditedFileEffects(fakeEffects(written), {
+      roots: ['/ws'],
+      auditPaths: ['/audit'],
+      record: (event, data) => records.push({ event, data }),
+    });
+    await expect(wrapped.writeFile('/audit/ops.x.jsonl', 'tampered')).rejects.toThrow(
+      'ops_audit_write_refused',
+    );
+    expect(written).toEqual([]); // 预防性拒绝：写不发生
+    expect(records).toHaveLength(1);
+    expect(records[0]!.event).toBe('ops.audit.write_detected');
+  });
+
+  it('record* 形态：先留 undo 记录再拒（如实分档）；rename 双端都判', async () => {
+    const written: string[] = [];
+    const records: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const wrapped = new OpsAuditedFileEffects(fakeEffects(written), {
+      roots: ['/ws'],
+      auditPaths: ['/audit'],
+      record: (event, data) => records.push({ event, data }),
+    });
+    await expect(wrapped.recordOverwrite('/audit/ops.x.jsonl', 'before')).rejects.toThrow(
+      'ops_audit_write_refused',
+    );
+    expect(written).toHaveLength(1); // undo 记录已留（工具本体写则可回滚）
+    await expect(wrapped.recordRename('/ws/f', '/audit/ops.x.jsonl')).rejects.toThrow(
+      'ops_audit_write_refused',
+    );
+    await expect(wrapped.recordRename('/audit/ops.x.jsonl', '/ws/f')).rejects.toThrow(
+      'ops_audit_write_refused',
+    );
+    expect(records.filter((r) => r.event === 'ops.audit.write_detected')).toHaveLength(3);
+  });
+
+  it('非审计路径行为不变（roots 内写入照常、无 write_detected）', async () => {
+    const written: string[] = [];
+    const records: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const wrapped = new OpsAuditedFileEffects(fakeEffects(written), {
+      roots: ['/ws'],
+      auditPaths: ['/audit'],
+      record: (event, data) => records.push({ event, data }),
+    });
+    await wrapped.writeFile('/ws/ok.txt', 'fine');
+    expect(written).toHaveLength(1);
+    expect(records).toHaveLength(0);
+  });
+});

@@ -25,11 +25,57 @@ function killPathFor(agentId: string, homeDir = getOctopiHome()): string {
 /**
  * `octopi ops` 命令入口。
  *
- * @param args - CLI 参数（subcommand: kill | revive | status；target: agentId）
+ * @param args - CLI 参数（subcommand: kill | revive | status | audit；target: agentId / audit 动作）
  */
 export async function opsCommand(args: CliArgs): Promise<void> {
   const home = getOctopiHome();
   switch (args.subcommand) {
+    case 'audit': {
+      // T0 防篡改（ops §9）：审计账本全链校验（只读——告警写入是装载期
+      // verifyAndAlert 的职责，验链工具不得自己改账本）
+      const action = args.target ?? 'verify';
+      if (action !== 'verify') {
+        console.error(`Unknown audit action "${action}". Usage: octopi ops audit verify`);
+        process.exitCode = 1;
+        return;
+      }
+      const auditDir = join(home, 'audit');
+      let files: string[] = [];
+      try {
+        files = readdirSync(auditDir)
+          .filter((n) => /^ops\..+\.jsonl$/.test(n))
+          .sort();
+      } catch {
+        files = [];
+      }
+      if (files.length === 0) {
+        console.log(`ℹ️  No ops audit ledgers under ${auditDir}`);
+        return;
+      }
+      const { readOpsAuditEntries, verifyOpsAuditChain } = await import(
+        '@octopi-agent/engine/harness/extension/execution-environment/ops-audit.js'
+      );
+      let broken = 0;
+      for (const name of files) {
+        const path = join(auditDir, name);
+        try {
+          const result = verifyOpsAuditChain(readOpsAuditEntries(path));
+          if (result.ok) {
+            console.log(`✅ ${name}: chain OK (${result.entries} entries)`);
+          } else {
+            broken += 1;
+            console.error(
+              `🛑 ${name}: chain BROKEN — ${result.reason} (entries=${result.entries}, brokenAtSeq=${result.brokenAtSeq})`,
+            );
+          }
+        } catch (err) {
+          broken += 1;
+          console.error(`🛑 ${name}: unreadable/corrupt — ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (broken > 0) process.exitCode = 1;
+      return;
+    }
     case 'kill': {
       const agentId = requireAgentId(args.target);
       const path = killPathFor(agentId, home);

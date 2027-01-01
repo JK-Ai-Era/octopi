@@ -1707,6 +1707,8 @@ export class Gateway {
       const registryJournal = new OpsAuditJournal({
         path: join(getOctopiHome(), 'audit', 'ops.registry.jsonl'),
       });
+      // 装载即全链校验 + 断链告警（ops §9「hash 链校验」接线，T0 档）
+      registryJournal.verifyAndAlert();
       this.registry = await RegistryService.create({
         dbPath: join(getOctopiHome(), 'registry.db'),
         auditSink: (record) => {

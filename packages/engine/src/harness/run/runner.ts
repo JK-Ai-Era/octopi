@@ -101,7 +101,7 @@ import {
   type ToolIsolationMode,
 } from '../extension/execution-environment/isolation.js';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { toSessionFileName } from '@octopi-agent/core/session-filename.js';
 import { readSessionCompact } from '../session/compact.js';
 import type { ContextCompactSnapshot, ContextSizeSnapshot } from '../context/types.js';
@@ -862,6 +862,8 @@ export class SessionAwareRunner {
         this.config.opsAuditPath ??
         join(getOctopiHome(), 'audit', `ops.${this.opsAuditAgentId ?? 'unknown'}.jsonl`);
       this.opsJournal = new OpsAuditJournal({ path });
+      // 装载即全链校验 + 断链告警（ops §9「hash 链校验」接线，T0 档）
+      this.opsJournal.verifyAndAlert();
     }
     try {
       // M3（缺口 #10）：账目统一补租户键（origin.tenantId）——优先序：调用方显式
@@ -2153,6 +2155,13 @@ export class SessionAwareRunner {
         roots: this.effectAllowRoots.length
           ? this.effectAllowRoots
           : [resolvedToolCwd.cwd ?? baseCwd ?? process.cwd()],
+        // T0 防篡改（ops §9）：审计目录写入拒写+告警（账本追加走裸 fs 不经此装饰器）
+        auditPaths: [
+          join(getOctopiHome(), 'audit'),
+          ...[this.config.effectPolicy?.opsAuditPath ?? this.config.opsAuditPath]
+            .filter((p): p is string => typeof p === 'string')
+            .map((p) => dirname(p)),
+        ],
         record: (event, data) => this.recordOpsAudit(event, data),
       });
       const memoryEffects = fileUndo?.memoryEffects ?? unconfMem();

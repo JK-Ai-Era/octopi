@@ -6,6 +6,16 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.14 (2027-01-01)
+
+### feat(engine): audit T0 tamper-proofing — chain verification wired, out-of-band audit-dir writes alerted and refused (ops-privileged-mode §9)
+
+- `OpsAuditJournal.verifyAndAlert()`: full-chain verification at ledger load (runner ledger + gateway `ops.registry.jsonl`), alerting on break — `ops.audit.chain_broken` entry appended (tail intact) plus `console.error`; tail-corrupt degrades to log-only because append refuses to rechain (designed fail-loud, never launders tampering).
+- `OpsAuditedFileEffects.auditPaths`: file-effect writes touching the audit dir are **越权写审计目录** — recorded as `ops.audit.write_detected` and refused with `ops_audit_write_refused`. `writeFile`/`appendFile` refused preventively (the write never happens); `record*` forms keep the undo record first, then refuse (honest tiering for tool-side writes). Ledger appends use raw fs and bypass the decorator — no self-interference.
+- `octopi ops audit verify`: read-only on-demand chain verification for the host (exit 1 on break). Event vocabulary += `ops.audit.chain_broken`, `ops.audit.write_detected`.
+- Honest tiering (principle 8): shell direct writes to the audit dir remain un-interceptable at write time — chain verification is the backstop; T0 is accident-grade tamper evidence, non-repudiation stays with the P5 export envelope.
+- Anchors: `tests/harness/ops-audit.test.ts`「T0 防篡改接线」(verifyAndAlert broken-chain + tail-corrupt, preventive refusal, record* undo-then-refuse, rename dual-end, non-audit paths unchanged).
+
 ## v0.163.13 (2027-01-01)
 
 ### feat(gateway): trust-model closure — host face ⇔ console key; tenants authenticate by registry token only (config-governance §9.4 方向 a)

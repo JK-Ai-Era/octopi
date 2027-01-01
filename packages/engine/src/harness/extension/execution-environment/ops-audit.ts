@@ -37,7 +37,10 @@ export type OpsAuditEvent =
   | 'ops.escalation.denied'
   | 'ops.privileged.exec'
   | 'ops.kill_switch.tripped'
-  | 'ops.registry.admin_action';
+  | 'ops.registry.admin_action'
+  // ── T0 防篡改告警（ops §9「越权写审计目录→告警；hash 链校验」接线） ──
+  | 'ops.audit.chain_broken'
+  | 'ops.audit.write_detected';
 
 /** 账本条目（hash 链节点） */
 export interface OpsAuditEntry {
@@ -271,6 +274,37 @@ export class OpsAuditJournal {
     }
     return verifyOpsAuditChain(entries);
   }
+
+  /**
+   * 全链校验 + 断链告警（ops §9「hash 链校验」接线，T0 档：防事故篡改）。
+   *
+   * 断链即告警：`console.error`（gateway.log 可见）+ 追加 `ops.audit.chain_broken`
+   * 告警账目（尾条可衔接时）。尾条损坏连告警都追加不了时如实降级为纯日志告警
+   * （append 拒续链是既定 fail-loud，绝不重链洗白）。返回校验结论供 CLI/测试消费。
+   *
+   * @returns 校验结论（与 `verify()` 同形）
+   */
+  verifyAndAlert(): ReturnType<typeof verifyOpsAuditChain> {
+    const result = this.verify();
+    if (result.ok) return result;
+    console.error(
+      `[ops-audit] chain verification FAILED (${this.path}): ${result.reason} (entries=${result.entries}, brokenAtSeq=${result.brokenAtSeq})`,
+    );
+    try {
+      this.append('ops.audit.chain_broken', {
+        path: this.path,
+        entries: result.entries,
+        brokenAtSeq: result.brokenAtSeq,
+        reason: result.reason,
+      });
+    } catch (err) {
+      // 尾条损坏时 append 拒续链（既定 fail-loud）——告警退化为纯日志，如实申报
+      console.error(
+        `[ops-audit] chain_broken 告警账目追加失败（拒续链是既定 fail-loud，不重链）: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return result;
+  }
 }
 
 /**
@@ -340,31 +374,58 @@ export class OpsAuditFileExportSink implements OpsAuditExportSink {
 }
 
 /**
- * `ToolFileEffects` 装饰器：效应 root 之外的写入统一入 `ops.system_path.write`。
+ * `ToolFileEffects` 装饰器：效应 root 之外的写入统一入 `ops.system_path.write`；
+ * 审计目录（`auditPaths`）写入 = 越权写审计账本（T0 防篡改，ops §9）——**先告警后拒写**
+ * （writeFile/appendFile 预防性拒绝；record* 形态先留 undo 记录再拒，如实分档）。
  *
  * 单点覆盖全部文件工具与 shell 账本（它们都经 `fileEffects` 写口），不逐工具打补丁。
  * 记账失败不影响业务写（与 §5.6 记账同策略），但会抛给调用方的降级通道。
+ * 账本自身的追加写走裸 fs（`OpsAuditJournal`）不经本装饰器，不自误伤。
  */
 export class OpsAuditedFileEffects implements ToolFileEffects {
   private readonly inner: ToolFileEffects;
   private readonly roots: readonly string[];
+  private readonly auditPaths: readonly string[];
   private readonly record: (event: OpsAuditEvent, data: Record<string, unknown>) => void;
 
   /**
    * @param inner - 被装饰的真实效应 journal
    * @param options.roots - 效应 root（root 内写入不记 system_path 账）
+   * @param options.auditPaths - 审计目录/账本路径（命中即越权写：告警 + 拒写）
    * @param options.record - 账目回传（通常进 OpsAuditJournal）
    */
   constructor(
     inner: ToolFileEffects,
     options: {
       roots: readonly string[];
+      auditPaths?: readonly string[];
       record: (event: OpsAuditEvent, data: Record<string, unknown>) => void;
     },
   ) {
     this.inner = inner;
     this.roots = options.roots;
+    this.auditPaths = options.auditPaths ?? [];
     this.record = options.record;
+  }
+
+  /**
+   * 越权写审计目录判定（T0 防篡改）：命中即记 `ops.audit.write_detected` 后抛错拒写。
+   * 告警先于拒写落账（尾条完好时告警必达）；记账失败也照样拒写（fail-loud 不放行）。
+   *
+   * @param op - 操作名
+   * @param paths - 本次涉及的路径（rename 双端都传）
+   * @throws `ops_audit_write_refused`
+   */
+  private assertNotAuditWrite(op: string, ...paths: Array<string | undefined>): void {
+    if (this.auditPaths.length === 0) return;
+    const hits = paths.filter((p): p is string => p !== undefined && isPathUnderRoots(p, this.auditPaths));
+    if (hits.length === 0) return;
+    try {
+      this.record('ops.audit.write_detected', { op, paths: hits, auditPaths: this.auditPaths });
+    } catch {
+      // 告警落账失败不降级为放行：拒写是本方法的硬语义（fail-loud）
+    }
+    throw new Error(`ops_audit_write_refused: ${op} touches the audit ledger (${hits.join(', ')})`);
   }
 
   private underRoots(path: string): boolean {
@@ -415,40 +476,46 @@ export class OpsAuditedFileEffects implements ToolFileEffects {
     });
   }
 
-  /** @inheritdoc */
+  /** @inheritdoc（审计目录写入预防性拒写——inner 之前判，写不发生） */
   async writeFile(path: string, data: string | Uint8Array, options?: { refuseFinalSymlink?: boolean }): Promise<void> {
+    this.assertNotAuditWrite('writeFile', path);
     await this.inner.writeFile(path, data, options);
     this.noteWrite('writeFile', path);
   }
 
-  /** @inheritdoc */
+  /** @inheritdoc（审计目录写入预防性拒写——inner 之前判，写不发生） */
   async appendFile(path: string, data: string | Uint8Array, options?: { refuseFinalSymlink?: boolean }): Promise<void> {
+    this.assertNotAuditWrite('appendFile', path);
     await this.inner.appendFile(path, data, options);
     this.noteWrite('appendFile', path);
   }
 
-  /** @inheritdoc */
+  /** @inheritdoc（record* 形态：工具本体可能已落盘——先留 undo 记录再拒，如实分档） */
   async recordDelete(path: string, before: string | Uint8Array): Promise<void> {
     await this.inner.recordDelete(path, before);
+    this.assertNotAuditWrite('recordDelete', path);
     this.noteWrite('recordDelete', path);
   }
 
-  /** @inheritdoc */
+  /** @inheritdoc（record* 形态：先留 undo 记录再拒） */
   async recordCreate(path: string, after?: string | Uint8Array): Promise<void> {
     await this.inner.recordCreate(path, after);
+    this.assertNotAuditWrite('recordCreate', path);
     this.noteWrite('recordCreate', path);
   }
 
-  /** @inheritdoc */
+  /** @inheritdoc（record* 形态：先留 undo 记录再拒；rename 双端都判） */
   async recordRename(from: string, to: string): Promise<void> {
     await this.inner.recordRename(from, to);
+    this.assertNotAuditWrite('recordRename', to, from);
     // mv 进 root = root 外文件消失：from 端也要入账
     this.noteWrite('recordRename', to, from);
   }
 
-  /** @inheritdoc */
+  /** @inheritdoc（record* 形态：先留 undo 记录再拒） */
   async recordOverwrite(path: string, before: string | Uint8Array, after?: string | Uint8Array): Promise<void> {
     await this.inner.recordOverwrite(path, before, after);
+    this.assertNotAuditWrite('recordOverwrite', path);
     this.noteWrite('recordOverwrite', path);
   }
 
