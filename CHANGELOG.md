@@ -6,6 +6,12 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.24 (2027-01-02)
+
+### fix(webui): wizard provider detail panel sits under the selected card
+
+The access-mode picker / Base URL / API key detail panel was rendered after the whole provider list (bottom of the page) instead of directly under the selected provider card — selecting a provider near the top of the list meant scrolling past every other provider to find the inputs. The panel now renders inside the selected card's `.wizard-card-group`, immediately below the card button. Regression anchor asserts the detail panel is the selected group's second child and that the selected group is the first (top) group.
+
 ## v0.163.23 (2027-01-02)
 
 ### fix(init): wizard completion no longer lands in personal mode; provider page absorbs the API-key step

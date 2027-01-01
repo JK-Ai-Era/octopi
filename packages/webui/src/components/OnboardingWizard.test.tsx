@@ -343,6 +343,22 @@ describe('provider 步（接入方式 + API Key 同页）', () => {
     expect(screen.getByText(/套餐 key 提示/)).toBeTruthy();
   });
 
+  it('详情区跟随选中卡片正下方渲染（不在卡片列表之后）', async () => {
+    initial = providerStep();
+    stubFetch();
+    const { container } = render(<OnboardingWizard onDone={() => {}} />);
+    // 选列表第一张卡片（MiMo）；若详情悬在列表底部，它就会落在 Ollama 卡片之后
+    fireEvent.click(await screen.findByRole('button', { name: /^MiMo$/ }));
+    await waitFor(() => expect(container.querySelector('.wizard-provider-detail')).toBeTruthy());
+    const groups = Array.from(container.querySelectorAll('.wizard-card-group'));
+    const selectedGroup = groups.find((g) => g.querySelector('.wizard-provider-detail'));
+    expect(selectedGroup).toBeTruthy();
+    // 选中组 = 第一组，且详情是该组的直接子元素（紧随卡片按钮）
+    expect(groups.indexOf(selectedGroup!)).toBe(0);
+    expect(selectedGroup!.children[0]!.tagName).toBe('BUTTON');
+    expect(selectedGroup!.children[1]!.className).toBe('wizard-provider-detail');
+  });
+
   it('提交把 providerId + accessModeId + apiKey 一起上送', async () => {
     initial = providerStep();
     after = makeRender({ step: 'model', stepIndex: 5 });

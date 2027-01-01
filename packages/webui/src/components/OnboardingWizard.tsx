@@ -398,6 +398,80 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }): JSX.Elemen
           ? selectedMode.requiresApiKey
           : (activeProvider?.requiresApiKey ?? false);
         const keyHint = selectedMode?.keyHint ?? activeProvider?.keyHint ?? t('onboardingWizard.apiKeyHintFallback');
+        // 选中服务的详情区（接入方式 / Base URL / API Key）紧贴该卡片正下方渲染，
+        // 不提到卡片列表之外——否则用户选中列表顶部的服务后，还要滚到页面最下面才看得到输入项
+        const detail = activeProvider ? (
+          <div className="wizard-provider-detail">
+            {modes.length > 1 && (
+              <div className="wizard-field">
+                <div className="small muted wizard-field-label">{t('onboardingWizard.accessModeLabel')}</div>
+                <div className="wizard-mode-options" role="radiogroup" aria-label={t('onboardingWizard.accessModeLabel')}>
+                  {modes.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selectedModeId === m.id}
+                      className={selectedModeId === m.id ? 'wizard-mode-option wizard-mode-option-active' : 'wizard-mode-option'}
+                      onClick={() => setDraft((d) => ({ ...d, accessModeId: m.id }))}
+                    >
+                      <span>{m.label}</span>
+                      {m.notes ? <span className="small muted">{m.notes}</span> : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {isCustom && (
+              <label className="small wizard-field">
+                <span className="wizard-field-label">{t('onboardingWizard.baseUrlLabel')}</span>
+                <input
+                  type="text"
+                  placeholder="http://localhost:11434/v1"
+                  value={String((draft.providerOverrides as { baseUrl?: string } | undefined)?.baseUrl ?? '')}
+                  onChange={(e) =>
+                    setDraft((d) => ({ ...d, providerOverrides: { ...(d.providerOverrides ?? {}), baseUrl: e.target.value } }))
+                  }
+                />
+              </label>
+            )}
+            {requiresKey && (
+              <label className="small wizard-field">
+                <span className="wizard-field-label">API Key</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={String(draft.apiKey ?? '')}
+                  onChange={(e) => setDraft((d) => ({ ...d, apiKey: e.target.value }))}
+                  placeholder={render.choices.hasApiKey ? t('onboardingWizard.apiKeyPlaceholderSet') : 'sk-…'}
+                />
+                <span className="small muted">
+                  {keyHint} {t('onboardingWizard.apiKeyHintSuffix')}
+                </span>
+              </label>
+            )}
+            <div className="wizard-nav">
+              <button
+                className="btn-primary"
+                disabled={busy}
+                onClick={() =>
+                  void submit(
+                    { kind: 'next' },
+                    {
+                      providerId: currentProvider,
+                      ...(modes.length > 1 ? { accessModeId: selectedModeId } : {}),
+                      // baseUrl 由服务端按接入方式解析；非 custom 不传 overrides 覆盖，避免压死端点
+                      providerOverrides: isCustom ? (draft.providerOverrides ?? {}) : {},
+                      ...(typeof draft.apiKey === 'string' ? { apiKey: draft.apiKey } : {}),
+                    },
+                  )
+                }
+              >
+                {t('onboardingWizard.next')}
+              </button>
+            </div>
+          </div>
+        ) : null;
         return (
           <div className="wizard-step">
             <h2>{t('onboardingWizard.providerTitle')}</h2>
@@ -426,82 +500,11 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }): JSX.Elemen
                     >
                       {o.label}
                     </button>
+                    {selected && detail}
                   </div>
                 );
               })}
             </div>
-            {activeProvider && (
-              <div className="wizard-provider-detail">
-                {modes.length > 1 && (
-                  <div className="wizard-field">
-                    <div className="small muted wizard-field-label">{t('onboardingWizard.accessModeLabel')}</div>
-                    <div className="wizard-mode-options" role="radiogroup" aria-label={t('onboardingWizard.accessModeLabel')}>
-                      {modes.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={selectedModeId === m.id}
-                          className={selectedModeId === m.id ? 'wizard-mode-option wizard-mode-option-active' : 'wizard-mode-option'}
-                          onClick={() => setDraft((d) => ({ ...d, accessModeId: m.id }))}
-                        >
-                          <span>{m.label}</span>
-                          {m.notes ? <span className="small muted">{m.notes}</span> : null}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {isCustom && (
-                  <label className="small wizard-field">
-                    <span className="wizard-field-label">{t('onboardingWizard.baseUrlLabel')}</span>
-                    <input
-                      type="text"
-                      placeholder="http://localhost:11434/v1"
-                      value={String((draft.providerOverrides as { baseUrl?: string } | undefined)?.baseUrl ?? '')}
-                      onChange={(e) =>
-                        setDraft((d) => ({ ...d, providerOverrides: { ...(d.providerOverrides ?? {}), baseUrl: e.target.value } }))
-                      }
-                    />
-                  </label>
-                )}
-                {requiresKey && (
-                  <label className="small wizard-field">
-                    <span className="wizard-field-label">API Key</span>
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={String(draft.apiKey ?? '')}
-                      onChange={(e) => setDraft((d) => ({ ...d, apiKey: e.target.value }))}
-                      placeholder={render.choices.hasApiKey ? t('onboardingWizard.apiKeyPlaceholderSet') : 'sk-…'}
-                    />
-                    <span className="small muted">
-                      {keyHint} {t('onboardingWizard.apiKeyHintSuffix')}
-                    </span>
-                  </label>
-                )}
-                <div className="wizard-nav">
-                  <button
-                    className="btn-primary"
-                    disabled={busy}
-                    onClick={() =>
-                      void submit(
-                        { kind: 'next' },
-                        {
-                          providerId: currentProvider,
-                          ...(modes.length > 1 ? { accessModeId: selectedModeId } : {}),
-                          // baseUrl 由服务端按接入方式解析；非 custom 不传 overrides 覆盖，避免压死端点
-                          providerOverrides: isCustom ? (draft.providerOverrides ?? {}) : {},
-                          ...(typeof draft.apiKey === 'string' ? { apiKey: draft.apiKey } : {}),
-                        },
-                      )
-                    }
-                  >
-                    {t('onboardingWizard.next')}
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         );
       }
