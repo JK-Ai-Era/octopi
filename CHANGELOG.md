@@ -6,6 +6,12 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.27 (2027-01-02)
+
+### fix(storage): frozen skill index temp file collides under same-millisecond concurrent saves
+
+CI failure: `tests/skill-freeze.test.ts` — `FileFrozenSkillIndexStore.save` raced on the same temp path. The temp name was `${target}.tmp-${process.pid}-${Date.now()}`: two concurrent saves in the same process within the same millisecond resolve to the **same** file, the winner's `finally` deletes it (`rm(tmp)`), and the loser's `link(tmp, target)` then fails with ENOENT. Temp name now includes `randomUUID()` (matching the existing pattern in `playwright.ts`), so every save owns its temp file. Regression anchor strengthened to 16-way concurrent `Promise.all` (the old name necessarily collides; verified stable over 8 consecutive runs).
+
 ## v0.163.26 (2027-01-02)
 
 ### fix(onboarding): drop the "initialization method" step

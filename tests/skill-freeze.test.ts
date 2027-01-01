@@ -92,13 +92,18 @@ describe('FileFrozenSkillIndexStore', () => {
   });
 
   test('并发 save：link 原子 no-clobber，后到者不得覆盖先到者', async () => {
-    const one: FrozenSkillIndex = { entries: [], text: 'ONE', frozenAt: 1 };
-    const two: FrozenSkillIndex = { entries: [], text: 'TWO', frozenAt: 2 };
-    await Promise.all([store.save('sess-race', one), store.save('sess-race', two)]);
+    // 十六路并发同一毫秒落下（旧 tmp 名 `${pid}-${Date.now()}` 必然撞名——先到者
+    // finally 的 rm 删掉共享 tmp，后到者 link 报 ENOENT；CI 实见）
+    const runs: Array<Promise<void>> = [];
+    for (let i = 0; i < 16; i++) {
+      runs.push(store.save('sess-race', { entries: [], text: `T${i}`, frozenAt: i }));
+    }
+    await Promise.all(runs);
     const loaded = await store.load('sess-race');
-    expect(['ONE', 'TWO']).toContain(loaded!.text); // 必有一个赢家
+    expect(loaded).not.toBeNull(); // 必有一个赢家
+    expect(loaded!.text).toMatch(/^T\d+$/);
     // 再次 save 不得改变赢家（write-once 稳定）
-    await store.save('sess-race', { entries: [], text: 'THREE', frozenAt: 3 });
+    await store.save('sess-race', { entries: [], text: 'THREE', frozenAt: 99 });
     expect((await store.load('sess-race'))!.text).toBe(loaded!.text);
   });
 

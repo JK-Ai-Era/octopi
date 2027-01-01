@@ -9,6 +9,7 @@
  */
 
 import { link, mkdir, readFile, rm, writeFile, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { toSessionFileName } from '@octopi-agent/core/session-filename.js';
 import type {
@@ -71,7 +72,10 @@ export class FileFrozenSkillIndexStore implements FrozenSkillIndexStore {
       // 不存在 → 走写入
     }
     await mkdir(dirname(target), { recursive: true });
-    const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+    // 每次 save 独占自己的临时文件：过去用 `${pid}-${Date.now()}`，同进程同一毫秒的
+    // 并发 save 会撞名——先到者 finally 的 rm 把共享 tmp 删掉，后到者 link 报 ENOENT
+    // （CI 实见，tests/skill-freeze.test.ts 并发 save 用 Promise.all 同毫秒触发）
+    const tmp = `${target}.tmp-${process.pid}-${randomUUID()}`;
     await writeFile(tmp, JSON.stringify(index), 'utf-8');
     try {
       // link 是原子 no-clobber（目标存在即 EEXIST）——rename 会覆盖目标，
