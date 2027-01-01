@@ -1427,3 +1427,49 @@ describe('ConfigApplyService — P3（护栏/回滚/审计/模板）', () => {
   });
 });
 
+describe('ConfigApplyService — G5 死键清理 scoped 署名重锚（修复批③；插件写不重锚是设计语义，由 plugin-config-write.test 锚定）', () => {
+  let dir: string;
+  let service: FileConfigService;
+  let gateway: GatewayStub;
+  let agentFiles: AgentFilesStub;
+  let apply: ConfigApplyService;
+  const unknown: string[] = [];
+
+  beforeEach(() => {
+    process.env.TEST_OPENAI_KEY = 'sk-test-env';
+    dir = mkdtempSync(join(tmpdir(), 'octopi-config-apply-attest-'));
+    const configPath = join(dir, 'octopi.json');
+    writeFileSync(configPath, `${JSON.stringify(minimalConfig(), null, 2)}\n`, 'utf-8');
+    service = new FileConfigService({ configPath });
+    gateway = makeGatewayStub();
+    agentFiles = makeAgentFilesStub();
+    unknown.length = 0;
+    apply = new ConfigApplyService({
+      gateway: gateway as unknown as Gateway,
+      configAdmin: service,
+      providerFactory: (async (name: string) => ({ name })) as never,
+      agentFiles: agentFiles as never,
+      agentDefFactory: (rawEntry) => ({ id: String(rawEntry.id) }) as never,
+      unknownKeys: { detect: () => [...unknown], parsePath: (p) => p.split('.') },
+      auditSink: () => undefined,
+    });
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('G5 cleanupUnknownKeys scoped 重锚（被删键所属段——防白洗：清理不得顺手洗白既存漂移）', async () => {
+    // 幽灵键真在盘上（deleteJsonPath 要求路径存在；detect stub 报它）
+    await service.write((raw) => {
+      (raw as Record<string, unknown>).web = { ghostKey: 1 };
+    }, service.read().hash);
+    unknown.push('web.ghostKey');
+    const before = service.read();
+    await apply.cleanupUnknownKeys(before.hash);
+    expect(gateway.reattestSecurityConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ allowedChanged: ['web'] }),
+    );
+  });
+});
+

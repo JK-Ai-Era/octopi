@@ -1377,6 +1377,7 @@ export class ConfigApplyService {
       hashAfter: written.hash,
       backupPath: written.backupPath,
     });
+    // 刻意不重锚（同 setPluginEnabled；plugin-config-write.test 锚定）
     return {
       hash: written.hash,
       applied: 'restart-required',
@@ -1664,6 +1665,8 @@ export class ConfigApplyService {
       hashAfter: written.hash,
       backupPath: written.backupPath,
     });
+    // 刻意不重锚（plugin-config-write.test 锚定）：插件=代码装载面，保留漂移态
+    // 逼重启 + 宿主确认（对齐 resetRuntimeConfig 对顶层安全段的既有语义）
     return {
       hash: written.hash,
       applied: 'restart-required',
@@ -2416,12 +2419,16 @@ export class ConfigApplyService {
       hashAfter: written.hash,
       backupPath: written.backupPath,
     });
+    // 死键清理也是宿主通道写（§4.3.3 署名链）：按被删键所属段 scoped 重锚——
+    // 范围外安全字段变化（既存漂移）仍被防白洗校验拒锚，清理不得顺手洗白漂移
+    const scopedSections = [...new Set(removed.map((k) => k.split(/[.[]/)[0] ?? ''))];
+    const warnings = this.reattestAfterSecurityWrite(written, scopedSections, 'config.cleanup');
     return {
       hash: written.hash,
       applied: 'hot',
       affectedAgents: [],
       backupPath: written.backupPath,
-      warnings: [],
+      warnings,
     };
   }
 
@@ -2510,12 +2517,14 @@ export class ConfigApplyService {
       hashAfter: written.hash,
       backupPath: written.backupPath,
     });
-    // danger 段 = 安全指纹覆盖域：署名重锚（与 agent.update 的 console 受控写同链；
-    // 失败则守卫保持漂移、新 run 拒至重启——比静默漂移诚实，评审 H1）
-    let warnings = written.warnings;
-    if (spec.risk === 'danger') {
-      warnings = this.reattestAfterSecurityWrite(written, [section], `section:${section}`);
-    }
+    // 署名重锚（§4.3.3 宿主署名通道）：任何通用段写都过重锚——安全指纹覆盖域已扩至
+    // deploy/hostDerived 段（config-governance §9.3），非 danger 段写漏锚同样会误触漂移闸；
+    // 防白洗校验仍在（allowedChanged=[section]，范围外安全字段变化拒锚）。失败则守卫
+    // 保持漂移、新 run 拒至重启——比静默漂移诚实，评审 H1
+    const warnings = [
+      ...(written.warnings ?? []),
+      ...this.reattestAfterSecurityWrite(written, [section], `section:${section}`),
+    ];
     return {
       hash: written.hash,
       applied: spec.apply,

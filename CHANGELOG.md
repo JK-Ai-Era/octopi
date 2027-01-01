@@ -6,6 +6,35 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.12 (2027-01-01)
+
+### fix(config): host self-privilege boundary — drift coverage widened, attest chain scoped, dead security keys refused at startup
+
+Closes arch/config-governance.md §9.3 (ops-privileged-mode §4.3 three items):
+
+- **Drift coverage widened to the deploy/hostDerived domain** (`SECURITY_BOUNDARY_SECTIONS`
+  single source in `config-integrity.ts`): subsystems, knowledge.service/projects, web,
+  gateway, documents, observability, observer, fleet, agentRuntime, language, deploymentMode
+  now enter the security fingerprint alongside effectPolicy/security/agents/plugins — an
+  agent-side write to any of them is drift (refuse new runs + `ops.config.security_changed`).
+- **Attest-chain coverage ledger**: generic section writes now re-attest **unconditionally**
+  (the widened fingerprint would otherwise false-trip console writes to observer etc.; the
+  anti-white-wash `allowedChanged` scope still refuses to attest changes outside the write's
+  own section), and `cleanupUnknownKeys` re-attests scoped to the removed keys' segments
+  (cleanup can never launder pre-existing drift). **Plugin writes and rollback deliberately
+  keep the no-reattest restart-confirm semantics** (`plugin-config-write.test.ts` /
+  `config.rollback.attest_skipped` anchors) — the scoped attest chain cannot wash those
+  drift states either.
+- **Dead config keys must never stand in for a live gate** (§9 checklist, v0.48
+  `security.preset` lesson): unknown keys inside the security boundary domain
+  (effectPolicy/security/agents/plugins/deploy surfaces) now fail startup with
+  `config_unknown_security_key` instead of a silent warn-and-strip; unknown keys elsewhere
+  keep the warn behavior (legacy compatible). `isSecurityBoundaryKey` is the single source.
+- Guards: §9.3 判据锁 (no boundary-domain section is `apply: 'hot'`), boundary-domain drift
+  anchors, dead-key startup anchors (`tests/config-dead-security-key.test.ts`), scoped
+  cleanup-attest anchor. `ops-privileged-mode.md` §9 checklist updated (audit-hash-chain
+  item remains open — P2 audit batch, honestly left unchecked).
+
 ## v0.163.11 (2027-01-01)
 
 ### feat(config): role-tiered settings face — gateway authz gate + WebUI rendering by role

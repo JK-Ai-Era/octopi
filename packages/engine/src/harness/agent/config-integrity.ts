@@ -62,6 +62,56 @@ const EFFECT_POLICY_SECURITY_KEYS = [
 const SECURITY_CONFIG_SECURITY_KEYS = ['enforce', 'injectionSensitivity', 'allowedPaths'] as const;
 
 /**
+ * 安全边界域（arch/config-governance.md §3 A 部署面 + C hostDerived 的段级清单，
+ * §9.3「deploy/hostDerived 收进宿主署名+重启生效边界」）：agent 侧写盘改动这些段
+ * 一律算漂移（拒新 run）；**未知键落在这些域 = 死键冒充安全闸（v0.48 security.preset
+ * 教训），启动即拒**（{@link isSecurityBoundaryKey} 供 config 加载同源判定）。
+ * `effectPolicy`/`security`/`agents`/`plugins` 由本模块既有键级提取覆盖，不在此列。
+ */
+export const SECURITY_BOUNDARY_SECTIONS = [
+  'gateway',
+  'web',
+  'deploymentMode',
+  'language',
+  'subsystems',
+  'documents',
+  'observability',
+  'observer',
+  'fleet',
+  'agentRuntime',
+] as const;
+
+/** knowledge 域中属部署面的子段（A 行 knowledge.service + projects 公开面） */
+const SECURITY_BOUNDARY_KNOWLEDGE_SUBTREES = ['service', 'projects'] as const;
+
+/**
+ * 死键判定域：安全边界段 + 既有键级提取的四个安全域（effectPolicy/security/plugins/agents）。
+ * 与指纹提取域不同——死键判定按**顶层域**收口（域内任何未知键都可能是冒充的闸门，
+ * v0.48 `security.preset` 即 `security` 域死键）。
+ */
+const SECURITY_DEAD_KEY_DOMAIN: readonly string[] = [
+  ...SECURITY_BOUNDARY_SECTIONS,
+  'effectPolicy',
+  'security',
+  'plugins',
+  'agents',
+];
+
+/**
+ * 判定配置键路径是否落在安全边界域（未知键启动 fail-loud 用；§9「死配置键不冒充安全」）。
+ *
+ * @param path - 未知键路径（点号形态，`effectPolicy.securityPreset` / `subsystems.allowlist.0`）
+ * @returns 是否安全边界域键
+ */
+export function isSecurityBoundaryKey(path: string): boolean {
+  const top = path.split(/[.[]/)[0] ?? '';
+  if (SECURITY_DEAD_KEY_DOMAIN.includes(top)) return true;
+  if (top !== 'knowledge') return false;
+  const sub = path.split('.')[1] ?? '';
+  return (SECURITY_BOUNDARY_KNOWLEDGE_SUBTREES as readonly string[]).includes(sub);
+}
+
+/**
  * effectPolicy 中**不进热应用**的子字段（§4.3.1：需重启 + 宿主确认）。
  *
  * 判据是 §4.3.1 **明列**的安全闸 + 注释明确「须重启 + 宿主署名」的字段，**不是**整个
@@ -116,10 +166,15 @@ export function computeSecurityConfigFingerprint(config: {
   security?: Record<string, unknown>;
   agents?: Array<Record<string, unknown>>;
   plugins?: Record<string, unknown>;
+  boundary?: Record<string, unknown>;
 }): SecurityConfigFingerprint {
   const fields: Record<string, unknown> = {
     ...pickFields(config.effectPolicy ?? {}, EFFECT_POLICY_SECURITY_KEYS, 'effectPolicy.'),
     ...pickFields(config.security ?? {}, SECURITY_CONFIG_SECURITY_KEYS, 'security.'),
+    // 安全边界域（deploy/hostDerived 段）：§9.3 收口——agent 写盘改动即漂移。
+    // 键名 = 顶层段名（knowledge 取 service/projects 子键，首段仍是 knowledge）：
+    // reattest 的 allowedChanged 按首段匹配，加前缀会把段名遮蔽（如 'boundary.'）
+    ...(config.boundary ?? {}),
   };
   // per-agent 覆盖与工具面/插件加载授权都是安全面。
   if (config.agents !== undefined) fields['agents'] = config.agents;
@@ -164,6 +219,7 @@ export function extractSecurityConfigSlice(jsonText: string): {
   security: Record<string, unknown>;
   agents: Array<Record<string, unknown>>;
   plugins: Record<string, unknown>;
+  boundary: Record<string, unknown>;
 } {
   const parsed = JSON.parse(jsonText) as Record<string, unknown>;
   const rawAgents = Array.isArray(parsed.agents) ? (parsed.agents as unknown[]) : [];
@@ -177,11 +233,22 @@ export function extractSecurityConfigSlice(jsonText: string): {
       ...pickFields((agent.effectPolicy ?? {}) as Record<string, unknown>, EFFECT_POLICY_SECURITY_KEYS, 'effectPolicy.'),
     };
   });
+  // 安全边界域（deploy/hostDerived 段）：整体拷贝——任何盘上改动（含未知键）都算漂移，
+  // 死键冒充面由启动期 isSecurityBoundaryKey fail-loud 兜底
+  const boundary: Record<string, unknown> = {};
+  for (const section of SECURITY_BOUNDARY_SECTIONS) {
+    if (parsed[section] !== undefined) boundary[section] = parsed[section];
+  }
+  const rawKnowledge = (parsed.knowledge ?? {}) as Record<string, unknown>;
+  for (const sub of SECURITY_BOUNDARY_KNOWLEDGE_SUBTREES) {
+    if (rawKnowledge[sub] !== undefined) boundary[`knowledge.${sub}`] = rawKnowledge[sub];
+  }
   return {
     effectPolicy: (parsed.effectPolicy ?? {}) as Record<string, unknown>,
     security: (parsed.security ?? {}) as Record<string, unknown>,
     agents,
     plugins: (parsed.plugins ?? {}) as Record<string, unknown>,
+    boundary,
   };
 }
 

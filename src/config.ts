@@ -13,6 +13,7 @@ import type {
   ModelsConfig,
 } from '@octopi-agent/engine/config.js';
 import { flattenModels, resolveModelConfig } from '@octopi-agent/engine/config.js';
+import { isSecurityBoundaryKey } from '@octopi-agent/engine/harness/agent/config-integrity.js';
 import { validateConfigOrThrow } from './config-schema.js';
 import { applyLegacyBudget, applyLegacyPluginConfigs, applyRemovedAttachmentKeys, applyRemovedKeys, detectConfigMigrations } from './config-migrations.js';
 import { detectUnknownConfigKeys } from './config-schema/unknown-keys.js';
@@ -118,6 +119,15 @@ export function loadConfig(configPath?: string): NormalizedHarnessConfig {
   if (unknownKeys.length > 0) {
     console.warn(
       `[config] 未知配置键（将被忽略）：${unknownKeys.join(', ')} —— 建议修正；WebUI 保存路径会拒绝这类 typo`,
+    );
+  }
+  // 死键不冒充安全（§9，v0.48 security.preset 教训）：安全边界域的未知键不是 typo——
+  // 它可能正被当成安全闸使用（闸门恒为假），启动即拒而非告警（fail-loud）；
+  // 其余未知键维持 warn（存量兼容）。修复 = 删键或改用 schema 在册键。
+  const deadSecurityKeys = unknownKeys.filter((k) => isSecurityBoundaryKey(k));
+  if (deadSecurityKeys.length > 0) {
+    throw new Error(
+      `config_unknown_security_key: ${deadSecurityKeys.join(', ')} — unknown key inside the security boundary (effectPolicy/security/agents/plugins/deploy surfaces); a dead key must never stand in for a live gate — remove it or use a schema-known key`,
     );
   }
   // 已声明但未接线键告警：合法但配置了不生效——不告警等于默许静默失效（见 docs/KNOWN-ISSUES.md）

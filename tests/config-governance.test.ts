@@ -26,6 +26,7 @@ import {
   type GovAuth,
 } from '../packages/engine/src/config-schema/gov.js';
 import { CONFIG_SECTIONS } from '../packages/engine/src/config-admin/section-registry.js';
+import { isSecurityBoundaryKey } from '../packages/engine/src/harness/agent/config-integrity.js';
 import { ALLOWED_DEFINITION_KEYS } from '../src/registry-bridge.js';
 
 const jsonSchema = z.toJSONSchema(OctopiConfigSchema, {
@@ -96,6 +97,19 @@ describe('config governance（arch/config-governance.md）', () => {
     for (const spec of CONFIG_SECTIONS) {
       const expected = sectionLeafAuth.get(spec.section) ?? 'host-ops';
       expect(spec.auth, `段 ${spec.section} 权派生漂移（engine 段注册表 × suite 标注）`).toBe(expected);
+    }
+  });
+
+  it('安全边界段不进热应用（§4.3.1 判据锁：deploy/hostDerived 域无 hot 段）', () => {
+    // 修复批③：安全边界域（死键域）的段——可写则必须 restart-required/next-run，
+    // 绝不许 apply:'hot'（安全字段 = 重启生效 + 宿主署名）；readonly 段天然无写路径
+    for (const spec of CONFIG_SECTIONS) {
+      if (!isSecurityBoundaryKey(spec.section)) continue;
+      if (!spec.writable) continue;
+      expect(
+        spec.apply,
+        `段 ${spec.section} 属安全边界域却 apply='${spec.apply}'——安全字段不进热应用（§4.3.1）`,
+      ).not.toBe('hot');
     }
   });
 

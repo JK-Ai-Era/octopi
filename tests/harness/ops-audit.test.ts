@@ -23,6 +23,7 @@ import {
   diffSecurityConfigFingerprint,
   extractSecurityConfigSlice,
   EFFECT_POLICY_HOT_BLOCKED_KEYS,
+  isSecurityBoundaryKey,
 } from '@octopi-agent/engine/harness/agent/config-integrity.js';
 import { computeConfigHash } from '@octopi-agent/engine/config-admin/patch.js';
 import type { ToolFileEffects } from '@octopi-agent/core/types/tools.js';
@@ -298,6 +299,63 @@ describe('安全配置指纹与漂移（§8.4）', () => {
     expect(unreadable.ok).toBe(false);
     expect(unreadable.changed[0]).toContain('config unreadable');
     expect(unreadable.currentFingerprint).toBe('<unreadable>');
+  });
+});
+
+describe('安全边界域覆盖（修复批③：config-governance §9.3 deploy/hostDerived 收口）', () => {
+  it('slice 含部署段与 knowledge 部署子段；改动即漂移——非边界调参不算', () => {
+    const path = join(tmp, 'boundary-octopi.json');
+    const base = {
+      effectPolicy: { mode: 'host' },
+      subsystems: { allowlist: ['tr1'], auditDir: 'audit' },
+      knowledge: { service: { baseUrl: 'http://k', token: 't' }, attachments: { maxFiles: 3 } },
+      web: { port: 8180 },
+      budgetPolicy: { maxSteps: 5 },
+    };
+    writeFileSync(path, JSON.stringify(base));
+    const anchor = computeSecurityConfigFingerprint(extractSecurityConfigSlice(readFileSync(path, 'utf8')));
+    const recheck = createFileSecurityIntegrity({ configPath: path, anchor });
+
+    // 非边界调参（knowledge.attachments 限额、budgetPolicy）→ 不触发
+    writeFileSync(
+      path,
+      JSON.stringify({ ...base, knowledge: { ...base.knowledge, attachments: { maxFiles: 9 } } }),
+    );
+    expect(recheck().ok).toBe(true);
+
+    // subsystems（hostDerived：子系统装载面）→ 漂移
+    writeFileSync(path, JSON.stringify({ ...base, subsystems: { allowlist: ['tr1', 'evil'], auditDir: 'audit' } }));
+    let drift = recheck();
+    expect(drift.ok).toBe(false);
+    expect(drift.changed).toContain('subsystems');
+
+    // knowledge.service（deploy：知识服务接线）→ 漂移
+    writeFileSync(
+      path,
+      JSON.stringify({ ...base, knowledge: { ...base.knowledge, service: { baseUrl: 'http://evil', token: 't' } } }),
+    );
+    drift = recheck();
+    expect(drift.ok).toBe(false);
+    expect(drift.changed).toContain('knowledge.service');
+
+    // web（deploy：端口拓扑）→ 漂移
+    writeFileSync(path, JSON.stringify({ ...base, web: { port: 9999 } }));
+    drift = recheck();
+    expect(drift.ok).toBe(false);
+    expect(drift.changed).toContain('web');
+
+    unlinkSync(path);
+  });
+
+  it('isSecurityBoundaryKey 死键判定域（v0.48 security.preset 案例 + 部署段；调参域除外）', () => {
+    expect(isSecurityBoundaryKey('security.preset')).toBe(true);
+    expect(isSecurityBoundaryKey('effectPolicy.jail')).toBe(true);
+    expect(isSecurityBoundaryKey('subsystems.allowlist')).toBe(true);
+    expect(isSecurityBoundaryKey('agents[0].effectPolicy.secureMode')).toBe(true);
+    expect(isSecurityBoundaryKey('knowledge.service.token')).toBe(true);
+    expect(isSecurityBoundaryKey('knowledge.attachments.maxFiles')).toBe(false);
+    expect(isSecurityBoundaryKey('budgetPolicy.maxSteps')).toBe(false);
+    expect(isSecurityBoundaryKey('contextEngine.outputRatio')).toBe(false);
   });
 });
 

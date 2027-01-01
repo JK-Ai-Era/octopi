@@ -331,16 +331,20 @@ describe('ConfigApplyService 通用段写回', () => {
     ).rejects.toThrow(/config_section_secret_smuggling/);
   });
 
-  it('updateSection：danger 段写后安全指纹重锚（评审 H1）', async () => {
+  it('updateSection：写后安全指纹重锚（§4.3.3 署名链；G2 无条件——非 danger 段同链）', async () => {
     const { hash } = service.read();
     await apply.updateSection('security', { enforce: 'audit' }, hash);
     expect(gatewayStub.reattestSecurityConfig).toHaveBeenCalledWith(
       expect.objectContaining({ allowedChanged: ['security'] }),
     );
-    // normal 段不走重锚
+    // 非 danger 段同走重锚（observer 在安全边界域，漏锚 = 控制台合法写误触漂移闸）；
+    // 防白洗仍由 allowedChanged 作用域护住——范围外安全字段变化拒锚
     const { hash: h2 } = service.read();
     await apply.updateSection('observer', { level: 'off' }, h2);
-    expect(gatewayStub.reattestSecurityConfig).toHaveBeenCalledTimes(1);
+    expect(gatewayStub.reattestSecurityConfig).toHaveBeenCalledTimes(2);
+    expect(gatewayStub.reattestSecurityConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ allowedChanged: ['observer'] }),
+    );
   });
 
   it('updateSection：语言段可写可清（值 = null = 清段）', async () => {
