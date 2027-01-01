@@ -16,6 +16,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import WebSocket from 'ws';
+import { mkUser } from '../helpers/gate-auth-info.js';
 
 import { HttpChannelAdapter } from '@octopi-agent/gateway/protocols/http.js';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
@@ -42,8 +43,7 @@ function makeAdapter(
     path: '/messages',
     enableWebSocket: true,
     ...(options.apiKey !== undefined ? { apiKey: options.apiKey } : {}),
-    resolveRegistryIdentity: (token) =>
-      token === 'tok-x' ? { tenantId: 't1', isPlatformAdmin: false, userId: 'u1' } : null,
+    resolveRegistryIdentity: (token) => (token === 'tok-x' ? mkUser('u1', { tenantId: 't1' }) : null),
     ...(options.isHostEffectTarget ? { isHostEffectTarget: options.isHostEffectTarget } : {}),
   });
 }

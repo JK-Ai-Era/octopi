@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import { RegistryService } from '@octopi-agent/engine/harness/governance/registry/service.js';
 
 interface CallResult {
@@ -65,7 +66,9 @@ function routerWith(
     gateway: stub as unknown as Gateway,
     // 身份显式声明（①信任模型 fail-closed）：本文件默认=宿主控制台调用；
     // 免密直登负例传 () => ({ kind: 'none' }) 验证宿主面前提（BLOCKER-2 锚）
-    authInfoOf: authInfoOf ?? (() => ({ kind: 'apiKey' })),
+    authInfoOf:
+      authInfoOf ??
+      ((req: IncomingMessage) => authInfoForTest(req, { resolveToken: (t) => registry?.resolveToken(t) ?? null })),
   } as never);
 }
 
@@ -384,7 +387,10 @@ describe('WebApiRouter /sessions — 租户身份收口（MAJ-3/MAJ-4 锚）', (
         return [];
       },
     };
-    router = new WebApiRouter({ gateway: stub as unknown as Gateway });
+    router = new WebApiRouter({
+      gateway: stub as unknown as Gateway,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => registry.resolveToken(t) }),
+    });
     aliceToken = (
       await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'alice' } })
     ).body?.data?.token as string;

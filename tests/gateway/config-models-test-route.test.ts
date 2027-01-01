@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest } from '../helpers/gate-auth-info.js';
 import type { ConfigApplyService } from '@octopi-agent/gateway/gateway/config-apply.js';
 
 interface CallResult {
@@ -52,6 +53,7 @@ describe('三分区连通测试路由 POST /config/models/{kind}/test', () => {
     const router = new WebApiRouter({
       gateway: {} as unknown as Gateway,
       configApply: { testModelCapability } as unknown as ConfigApplyService,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: () => null }),
     });
 
     const ok = await call(router, {
@@ -83,7 +85,10 @@ describe('三分区连通测试路由 POST /config/models/{kind}/test', () => {
   });
 
   it('未注入 configApply → 503', async () => {
-    const router = new WebApiRouter({ gateway: {} as unknown as Gateway });
+    const router = new WebApiRouter({
+      gateway: {} as unknown as Gateway,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: () => null }),
+    });
     const res = await call(router, {
       method: 'POST',
       url: '/api/v1/config/models/decision/test',

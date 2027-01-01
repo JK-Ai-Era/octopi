@@ -5,13 +5,14 @@
  * 实现单源：daemon 接线与测试都用本工厂——接线逻辑不复制（T4b 评审教训：
  * 测试自造 canSubscribe 曾掩盖 daemon 真实接线的断裂）。
  */
-import type { WsTenantIdentity } from '@octopi-agent/gateway/protocols/http.js';
+import type { RegistryIdentity } from '@octopi-agent/gateway/protocols/http.js';
 import type { AgentId } from '@octopi-agent/engine/harness/governance/registry/types.js';
 import { DEFAULT_TENANT_ID } from '@octopi-agent/core/types.js';
 
 /** 钩子依赖：gateway 的 registry 与会话读口（只读） */
 export interface WsIdentityHookDeps {
-  resolveToken: (token: string) => { tenantId: string; isPlatformAdmin: boolean; userId: string } | null;
+  /** token → registry User 全记录（§9.5 单源：解析结果原样携带，不再瘦身为三字段） */
+  resolveToken: (token: string) => RegistryIdentity | null;
   getSessionTenant: (sessionId: string) => Promise<string | undefined>;
   getAgentTenant: (agentId: string) => string | undefined;
   /** agent 的生效 effectPolicy.mode（A2 host 认证面闸；gateway.getAgentEffectiveMode） */
@@ -27,21 +28,12 @@ export interface WsIdentityHookDeps {
  * @returns HttpChannelAdapter 的 resolveRegistryIdentity / canSubscribe / isHostEffectTarget 实现
  */
 export function createWsIdentityHooks(deps: WsIdentityHookDeps): {
-  resolveRegistryIdentity: (registryToken: string) => WsTenantIdentity | null;
-  canSubscribe: (target: { sessionId?: string; agentId?: string }, identity: WsTenantIdentity) => Promise<boolean>;
+  resolveRegistryIdentity: (registryToken: string) => RegistryIdentity | null;
+  canSubscribe: (target: { sessionId?: string; agentId?: string }, identity: RegistryIdentity) => Promise<boolean>;
   isHostEffectTarget: (target: { sessionId?: string; agentId?: string }) => Promise<boolean>;
 } {
   return {
-    resolveRegistryIdentity: (registryToken) => {
-      const user = deps.resolveToken(registryToken);
-      return user
-        ? {
-            tenantId: user.tenantId,
-            isPlatformAdmin: user.isPlatformAdmin,
-            userId: user.userId,
-          }
-        : null;
-    },
+    resolveRegistryIdentity: (registryToken) => deps.resolveToken(registryToken),
     canSubscribe: async (target, identity) => {
       if (identity.isPlatformAdmin) return true;
       if (target.sessionId) {

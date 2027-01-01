@@ -12,6 +12,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
 
 interface CallResult {
@@ -80,7 +81,9 @@ function makeRouter(opts: {
     gateway: gatewayStub as unknown as Gateway,
     configApply: applyStub as never,
     approverIdentity: opts.approverIdentity,
-    ...(opts.approverIdentity ? { authInfoOf: () => ({ kind: 'apiKey' as const }) } : {}),
+    authInfoOf: opts.approverIdentity
+      ? () => ({ kind: 'apiKey' as const })
+      : (req) => authInfoForTest(req, { resolveToken: () => null, noToken: { kind: 'open' } }),
   });
   return { router, applyStub };
 }

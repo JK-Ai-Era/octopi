@@ -3726,7 +3726,7 @@ export class Gateway {
     // 不含宿主状态）对全部身份下发；issues=宿主运维面（provider/配置问题清单）
     // 只对宿主面/平台 admin 下发，租户身份置空。
     if ('onWelcome' in adapter) {
-      (adapter as any).onWelcome = (identity?: import('../protocols/http.js').WsTenantIdentity) => {
+      (adapter as any).onWelcome = (identity?: import('../protocols/http.js').RegistryIdentity) => {
         type AgentKey = import('@octopi-agent/engine/harness/governance/registry/types.js').AgentId;
         type UserKey = import('@octopi-agent/engine/harness/governance/registry/types.js').UserId;
         let visibleIds: Set<string> | null = null;

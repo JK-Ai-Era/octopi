@@ -19,6 +19,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import { tmpdir } from 'node:os';
 import { Readable, Writable } from 'node:stream';
 
@@ -291,7 +292,11 @@ describe('T5 双租户全流程演练（arch/multi-tenancy.md T5，站站相扣�
     gateway.registerChannel(chanA);
     gateway.registerChannel(chanB);
     await gateway.start();
-    router = new WebApiRouter({ gateway });
+    router = new WebApiRouter({
+      gateway,
+      authInfoOf: (req) =>
+        authInfoForTest(req, { resolveToken: (t) => gateway.getRegistry()?.resolveToken(t) ?? null }),
+    });
   });
 
   afterAll(async () => {

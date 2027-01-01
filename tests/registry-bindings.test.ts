@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import { RegistryService } from '@octopi-agent/engine/harness/governance/registry/service.js';
 import type { AgentId, BindingId, TenantId, UserId } from '@octopi-agent/engine/harness/governance/registry/types.js';
 
@@ -361,7 +362,10 @@ describe('WebApiRouter /registry/bindings（HTTP 面）', () => {
       attachRegistryAgent: async () => true,
       detachRegistryAgent: () => {},
     };
-    router = new WebApiRouter({ gateway: stub as unknown as Gateway });
+    router = new WebApiRouter({
+      gateway: stub as unknown as Gateway,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => registry.resolveToken(t) }),
+    });
     const regA = await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'alice' } });
     aliceToken = (regA.body?.data as { token: string }).token;
     const regB = await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'bob' } });

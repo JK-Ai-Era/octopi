@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, beforeAll, afterAll } from 'vitest';
 import { mkdtemp, mkdir, writeFile, rm, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import { execFileSync } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -187,7 +188,10 @@ describe('WebApiRouter git-status 路由映射', () => {
       // A2 host 认证面闸的判据（stub 会话非 host）
       getAgentEffectiveModeBySession: async () => undefined,
     };
-    return new WebApiRouter({ gateway: stub as unknown as Gateway });
+    return new WebApiRouter({
+      gateway: stub as unknown as Gateway,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: () => null }),
+    });
   }
 
   it('200 正常返回 / 400 缺 path / 400 越界 / 404 会话缺失 / 500 git 失败', async () => {

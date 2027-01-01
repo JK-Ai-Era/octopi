@@ -9,6 +9,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import { Readable, Writable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -119,7 +120,11 @@ describe('T4b 单会话端点租户闸（真实 Gateway 链路）', () => {
       }),
     );
     await gateway.start();
-    router = new WebApiRouter({ gateway: gateway as unknown as Gateway });
+    router = new WebApiRouter({
+      gateway: gateway as unknown as Gateway,
+      authInfoOf: (req) =>
+        authInfoForTest(req, { resolveToken: (t) => gateway.getRegistry()?.resolveToken(t) ?? null }),
+    });
 
     const regRoot = await call(router, {
       method: 'POST',

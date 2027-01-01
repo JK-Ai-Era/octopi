@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
 import { BrowserInstallJobs } from '@octopi-agent/gateway/web/api/browser-install.js';
 import {
@@ -157,6 +158,7 @@ function makeRouter(installer: FakeInstaller) {
     gateway: {} as unknown as Gateway,
     configApply: applyStub as never,
     browserInstalls: jobs,
+    authInfoOf: (req) => authInfoForTest(req, { resolveToken: () => null }),
   });
   return { router, applyStub, jobs };
 }

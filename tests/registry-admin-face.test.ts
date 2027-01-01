@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
@@ -475,7 +476,10 @@ describe('WebApiRouter /registry — 成员面 + purge（M1 HTTP 面）', () => 
         return true;
       },
     };
-    router = new WebApiRouter({ gateway: stub as unknown as Gateway });
+    router = new WebApiRouter({
+      gateway: stub as unknown as Gateway,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => registry.resolveToken(t) }),
+    });
     const regA = await call(router, {
       method: 'POST',
       url: '/api/v1/registry/register',

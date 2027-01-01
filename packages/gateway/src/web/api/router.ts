@@ -3195,7 +3195,7 @@ export class WebApiRouter {
    * 有 token = registry 身份，按目标 gov.auth 判权——host-ops 类无对应登录角色、只走
    * 宿主面；其余须平台 admin（tenant-admin/member 不触达平台配置面）。fail-closed。
    *
-   * @param req - 请求（读 x-registry-token）
+   * @param req - 请求（吃闸门鉴权标注，§9.5 单源）
    * @param res - 响应（拒时写 401/403）
    * @param required - 目标写权（gov.auth）
    * @param subject - 报错主语（段名/路径）
@@ -3207,14 +3207,13 @@ export class WebApiRouter {
     required: GovAuth,
     subject: string,
   ): Promise<boolean> {
-    const header = req.headers['x-registry-token'];
-    const token = typeof header === 'string' ? header.trim() : '';
-    if (!token) return true; // 宿主面（§9.1：无头 = apiKey 闸已验）
-    const user = this.gateway.getRegistry()?.resolveToken(token);
-    if (!user) {
+    // 凭证判定单源（§9.5）：吃闸门标注，不重读头、不重解析 token
+    const user = this.resolveRequestUser(req);
+    if (user === 'invalid') {
       await this.json(res, 401, { ok: false, error: 'unauthorized: invalid X-Registry-Token' });
       return false;
     }
+    if (user === 'host') return true; // 宿主面（§9.1：无头 = apiKey 闸已验）
     if (GOV_AUTH_RANK[required] > GOV_AUTH_RANK['platform-admin']) {
       await this.json(res, 403, {
         ok: false,
@@ -3677,16 +3676,30 @@ export class WebApiRouter {
   }
 
   /**
-   * 解析 X-Registry-Token 身份（§9.1 信任边界，单源；T4b 评审 NIT-2 收编样板）。
+   * 本次请求的 registry 身份主体（§9.5 单源：凭证判定只出自闸门标注 `authInfo`，
+   * 不重读头、不重解析 token——token → 身份的解析只发生在闸门一次，见
+   * `resolveAuthInfo`）。
    *
-   * @param req - 请求（读 x-registry-token 头）
-   * @returns 'host' = 无该头（宿主面，全量可见是其正确语义）；'invalid' = 坏凭证；其余 = registry 用户
+   * 映射与旧「头→resolveToken」逐格同义（唯一收紧：`none` 无凭证格从 'host' 归
+   * 'invalid'，评审 MINOR-1，该格生产不可达）：无 token 头 = 'host'（§9.1：无头 =
+   * 宿主面，全量可见是其正确语义）；有效 token = registry User 全记录；坏/不可解析
+   * token = 'invalid'（fail-loud 401，绝不落回宿主面）。未标注（router 直调/未注入
+   * `authInfoOf`）= 'invalid'（fail-closed，与 `isHostFace` 同姿）。
+   *
+   * @param req - 请求（读闸门鉴权标注）
+   * @returns 'host' = 宿主面语义；'invalid' = 坏凭证/未标注；其余 = registry 用户全记录
    */
   private resolveRequestUser(req: IncomingMessage): 'host' | 'invalid' | User {
-    const header = req.headers['x-registry-token'];
-    const token = typeof header === 'string' ? header.trim() : '';
-    if (!token) return 'host';
-    return this.gateway.getRegistry()?.resolveToken(token) ?? 'invalid';
+    const info = this.authInfo(req);
+    // 未标注 / 坏凭证 / 无凭证（'none'，仅自鉴权面标注）一律 fail-closed：
+    // 无凭证 ≠ 宿主面（评审 MINOR-1：勿让未来豁免面读身份时 fail-open；旧自解析
+    // 在 'none' 格给 'host'，该格生产不可达——checkAuth 先拒、豁免面不读身份）
+    if (!info || info.kind === 'badRegistry' || info.kind === 'none') return 'invalid';
+    if (info.kind === 'registry') return info.identity;
+    // 'open' | 'apiKey'
+    const identity = info.registry;
+    if (identity === null) return 'invalid'; // open 模式：token 在场但无效/不可解析
+    return identity ?? 'host';
   }
 
   /**
@@ -3694,7 +3707,7 @@ export class WebApiRouter {
    * 租户）：X-Registry-Token 在场 = 用户身份租户；无头 = 宿主面 DEFAULT 存量域。
    * 坏凭证 401 fail-loud（不静默落 default）。
    *
-   * @param req - 请求（读 x-registry-token 头）
+   * @param req - 请求（吃闸门鉴权标注，§9.5 单源）
    * @param res - 响应（坏凭证时回 401）
    * @returns 写者归属租户 + 是否平台 admin；null = 响应已回，调用方应 return true
    */
@@ -4248,15 +4261,17 @@ export class WebApiRouter {
     // ── 租户身份层：以下端点要求 X-Registry-Token ──
     // （不复用 Authorization——那是宿主 apiKey 闸的凭证通道，两层各走各的头；
     //   protocols/http.ts checkAuth 用 Bearer <apiKey>，混用会撞车，2026-11-13 评审实证）
-    const auth = req.headers['x-registry-token'];
-    const token = typeof auth === 'string' ? auth.trim() : '';
-    const user = token ? registry.resolveToken(token) : null;
-    if (!user) {
+    // 凭证判定单源（§9.5）：身份吃闸门标注；此处仅读 token 原文供 logout 撤销票面值
+    // （数据用途，非凭证判定）。
+    const user = this.resolveRequestUser(req);
+    if (user === 'host' || user === 'invalid') {
       return this.json(res, 401, {
         ok: false,
         error: 'unauthorized: X-Registry-Token required (POST /registry/register or /registry/login)',
       });
     }
+    const auth = req.headers['x-registry-token'];
+    const token = typeof auth === 'string' ? auth.trim() : '';
 
     if (relativePath === '/registry/me' && method === 'GET') {
       return this.json(res, 200, { ok: true, data: { user } });

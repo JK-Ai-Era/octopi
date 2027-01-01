@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import WebSocket from 'ws';
+import { mkUser } from './helpers/gate-auth-info.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { HttpChannelAdapter } from '@octopi-agent/gateway/protocols/http.js';
@@ -235,8 +236,7 @@ describe('WS welcome 未认证枚举收口（缺口账 §9.1）', () => {
       host: '127.0.0.1',
       path: '/messages',
       enableWebSocket: true,
-      resolveWsIdentity: (token) =>
-        token === 'tok-x' ? { tenantId: 't-x', isPlatformAdmin: false, userId: 'u-x' } : null,
+      resolveRegistryIdentity: (token) => (token === 'tok-x' ? mkUser('u-x', { tenantId: 't-x' }) : null),
     });
     adapter.onWelcome = (identity) => {
       seen.push(identity?.tenantId);
@@ -273,8 +273,7 @@ describe('WS welcome 未认证枚举收口（缺口账 §9.1）', () => {
       path: '/messages',
       apiKey: 'k-test',
       enableWebSocket: true,
-      resolveWsIdentity: (token) =>
-        token === 'tok-x' ? { tenantId: 't-x', isPlatformAdmin: false, userId: 'u-x' } : null,
+      resolveRegistryIdentity: (token) => (token === 'tok-x' ? mkUser('u-x', { tenantId: 't-x' }) : null),
     });
     adapter.onWelcome = (identity) => {
       seen.push(identity?.tenantId);

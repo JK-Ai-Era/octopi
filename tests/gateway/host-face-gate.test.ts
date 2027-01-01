@@ -20,6 +20,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest, mkUser } from '../helpers/gate-auth-info.js';
 
 interface CallResult {
   status: number;
@@ -61,12 +62,9 @@ async function call(
   return { status, body };
 }
 
-function makeRouter(authInfoOf: () => { kind: string } | undefined): WebApiRouter {
+function makeRouter(authInfoOf: (req: IncomingMessage) => { kind: string } | undefined): WebApiRouter {
   const registryStub = {
-    resolveToken: (token: string) =>
-      token === 'tok-tenant'
-        ? { tenantId: 't1', isPlatformAdmin: false, userId: 'u1' }
-        : null,
+    resolveToken: (token: string) => (token === 'tok-tenant' ? mkUser('u1', { tenantId: 't1' }) : null),
     getAgent: () => null,
   };
   const gatewayStub = {
@@ -101,7 +99,7 @@ function makeRouter(authInfoOf: () => { kind: string } | undefined): WebApiRoute
 }
 
 const REGISTRY_IDENTITY = () =>
-  ({ kind: 'registry', identity: { tenantId: 't1', isPlatformAdmin: false, userId: 'u1' } }) as const;
+  ({ kind: 'registry', identity: mkUser('u1', { tenantId: 't1' }) }) as const;
 
 const HOST_ROUTES: Array<{ method: string; url: string; body?: unknown }> = [
   { method: 'POST', url: '/api/v1/service/restart', body: { acknowledgedSessionIds: [] } },
@@ -158,8 +156,13 @@ describe('宿主运维面 registry 身份全拒（BLOCKER-1）', () => {
 
 describe('/health agents 面读身份收口（与 GET /agents 同口径）', () => {
   it('registry 身份只回本租户 agent；无头（宿主面）全量', async () => {
-    const router = makeRouter(() => undefined);
-    // registry 身份经 token 头解析（resolveRequestUser 单源）
+    const router = makeRouter((req) =>
+      authInfoForTest(req, {
+        resolveToken: (t) => (t === 'tok-tenant' ? mkUser('u1', { tenantId: 't1' }) : null),
+        noToken: { kind: 'open' },
+      }),
+    );
+    // registry 身份经闸门注解（§9.5 单源：router 纯读标注，不重解析 token）
     const asTenant = await call(router, { method: 'GET', url: '/api/v1/health', token: 'tok-tenant' });
     expect(asTenant.status).toBe(200);
     const agents = (asTenant.body?.data as { agents: Array<{ id: string }> }).agents;

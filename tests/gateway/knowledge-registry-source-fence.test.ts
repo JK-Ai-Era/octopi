@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { authInfoForTest, mkUser } from '../helpers/gate-auth-info.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
@@ -66,7 +67,7 @@ describe('registry 面建源 location 围栏（R5；评审 BLOCKER-1/MAJOR-5/NIT
         },
         deleteSource: () => Promise.resolve({ removed: true }),
       };
-      const user = { userId: 'u1', tenantId: 'tenant-a', isPlatformAdmin: false };
+      const user = mkUser('u1', { tenantId: 'tenant-a' });
       const stub = {
         getRegistry: () => ({
           resolveToken: (t: string) => (t === 'tok-u1' ? user : null),
@@ -75,7 +76,10 @@ describe('registry 面建源 location 围栏（R5；评审 BLOCKER-1/MAJOR-5/NIT
         }),
         getKnowledgeClient: () => Promise.resolve(client),
       };
-      const router = new WebApiRouter({ gateway: stub as unknown as Gateway });
+      const router = new WebApiRouter({
+        gateway: stub as unknown as Gateway,
+        authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => (t === 'tok-u1' ? user : null) }),
+      });
 
       // 内部态（sessions/）拒
       const forbidden = await call(router, {

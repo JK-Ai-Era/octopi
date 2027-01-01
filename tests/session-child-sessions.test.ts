@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import type { IncomingMessage } from 'node:http';
 import type { ServerResponse } from 'node:http';
 import { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import { InMemorySessionStore } from '@octopi-agent/engine/integration/storage/memory.js';
 import type { SessionData } from '@octopi-agent/engine/harness/session/types.js';
@@ -165,7 +166,10 @@ describe('WebApiRouter /sessions/:id/children 路由映射', () => {
       // A2 host 认证面闸的判据（stub 会话非 host）
       getAgentEffectiveModeBySession: async () => undefined,
     };
-    const router = new WebApiRouter({ gateway: stub as unknown as Gateway });
+    const router = new WebApiRouter({
+      gateway: stub as unknown as Gateway,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: () => null }),
+    });
 
     const ok = await call(router, '/api/v1/sessions/parent-1/children');
     expect(ok.handled).toBe(true);

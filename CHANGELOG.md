@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.15 (2027-01-02)
+
+### refactor(gateway): registry identity resolution single-sourced at the gate (config-governance §9.5)
+
+- Token→identity resolution now happens exactly once, at the gate (`resolveAuthInfo`, all deployment modes — `open` no longer short-circuits without parsing); the gate annotation (`HttpAuthInfo`) carries the full registry `User` record. `WsTenantIdentity` (3-field) is retired: `RegistryIdentity = User` (name/role/status/createdAt ride along; `/registry/me` and usage/quota `user.role` checks read the full record). NOTE: exported-type rename for `@octopi-agent/gateway/protocols/http.js` consumers.
+- Router identity verdicts are annotation-only: `resolveRequestUser`, `configAuthGate` and the registry layer no longer read the `X-Registry-Token` header or call `registry.resolveToken` (the logout face keeps one raw-token read — revocation needs the token value: data, not verdict). The behaviour matrix is preserved cell-for-cell in production assemblies (real-gate→real-router anchor `tests/gateway/registry-identity-single-source.test.ts`, incl. capability cells: token-only is refused by the host-only `/metrics`, key+token passes both dimensions). Two degenerate assemblies now fail loud instead of silently double-parsing: token use without `resolveRegistryIdentity` wired (was: router self-parse narrowing; now 401 — wire the hook; the daemon always does) and unannotated router-direct calls (fail-closed, mirroring `isHostFace`).
+- Independent review (del-26b57380): 0 BLOCKER / 0 MAJOR. `none` (no-credential) verdict tightened to fail-closed (unreachable today; guards future exempt faces); test assembly mirror scope documented (`tests/helpers/gate-auth-info.ts`); host-face fixtures use full `User` records. Also fixes a latent test defect found during review: `gateway-ws-auth.test.ts` injected the identity hook under a nonexistent option name (`resolveWsIdentity`) — it was never wired; renamed to the real option (those tests now exercise the production hook and are stricter for it).
+
 ## v0.163.14 (2027-01-01)
 
 ### feat(engine): audit T0 tamper-proofing — chain verification wired, out-of-band audit-dir writes alerted and refused (ops-privileged-mode §9)

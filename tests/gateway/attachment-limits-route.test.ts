@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest } from '../helpers/gate-auth-info.js';
 
 interface CallResult {
   status: number;
@@ -86,6 +87,7 @@ function makeRouter(
   return new WebApiRouter({
     gateway: stubGateway as unknown as Gateway,
     ...(opts?.maxBodyBytes != null ? { maxBodyBytes: opts.maxBodyBytes } : {}),
+    authInfoOf: (req) => authInfoForTest(req, { resolveToken: () => null }),
   });
 }
 

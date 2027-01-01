@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest, mkUser, type User } from '../helpers/gate-auth-info.js';
 
 interface CallResult {
   status: number;
@@ -48,12 +49,9 @@ async function call(
 }
 
 function makeRouter(): WebApiRouter {
-  const users: Record<
-    string,
-    { userId: string; tenantId: string; isPlatformAdmin: boolean } | null
-  > = {
-    'tok-admin': { userId: 'u-admin', tenantId: 'tenant-admin', isPlatformAdmin: true },
-    'tok-acme': { userId: 'u-acme', tenantId: 'acme', isPlatformAdmin: false },
+  const users: Record<string, User | null> = {
+    'tok-admin': mkUser('u-admin', { tenantId: 'tenant-admin', isPlatformAdmin: true }),
+    'tok-acme': mkUser('u-acme', { tenantId: 'acme' }),
     bad: null,
   };
   const stub = {
@@ -68,7 +66,10 @@ function makeRouter(): WebApiRouter {
     agentOwnershipTenant: (id: string) => (id.startsWith('a-acme') ? 'acme' : 'other-tenant'),
     getAgentEffectiveMode: () => 'workspace',
   };
-  return new WebApiRouter({ gateway: stub as unknown as Gateway });
+  return new WebApiRouter({
+    gateway: stub as unknown as Gateway,
+    authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => users[t] ?? null }),
+  });
 }
 
 function ids(body?: CallResult['body']): string[] {

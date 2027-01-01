@@ -18,6 +18,7 @@
 
 import type { ChannelAdapter, ChannelMessage, ChannelReply } from '@octopi-agent/engine/harness/extension/plugin-ecosystem/channel-types.js';
 import type { AgentEvent } from '@octopi-agent/core/primitives/event-bus.js';
+import type { User } from '@octopi-agent/engine/harness/governance/registry/types.js';
 import { LiveRunTracker, type LiveRunOverlay } from './live-run-tracker.js';
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -67,11 +68,11 @@ export interface HttpAdapterOptions {
    * HTTP：`X-Registry-Token` 是租户侧主凭证（租户不持 console key，§9.4 方向 a），
    * 有效即过闸，但永远不是宿主面。
    */
-  resolveRegistryIdentity?: (registryToken: string) => Promise<WsTenantIdentity | null> | WsTenantIdentity | null;
+  resolveRegistryIdentity?: (registryToken: string) => Promise<RegistryIdentity | null> | RegistryIdentity | null;
   /** 订阅授权（租户身份连接的 session/agent 订阅校验；平台 admin 由实现方豁免） */
   canSubscribe?: (
     target: { sessionId?: string; agentId?: string },
-    identity: WsTenantIdentity,
+    identity: RegistryIdentity,
   ) => Promise<boolean> | boolean;
   /**
    * host 目标判定（A2 host 认证面，2026-11-27 拍板）：无认证部署下 chat（发消息）
@@ -96,21 +97,23 @@ export interface HttpAdapterOptions {
 
 export type HttpCustomRequestHandler = (req: IncomingMessage, res: ServerResponse) => Promise<boolean> | boolean;
 
-/** WS 租户身份（auth.registryToken 解析结果） */
-export interface WsTenantIdentity {
-  tenantId: string;
-  isPlatformAdmin: boolean;
-  /** 身份主体（welcome 扩展的可见性收窄用；与 listAgents 的 owner 语义同口径） */
-  userId: string;
-}
+/**
+ * registry 身份主体（§9.5 单源）：= registry `User` 全记录（含 name/role/status 等；
+ * /registry/me 与用量/配额 admin 判定直读全记录）。token → 记录的解析只发生在闸门
+ * 一次（`resolveRegistryIdentity`），HTTP 注解与 WS auth 帧共用同一解析；下游一律
+ * 消费解析结论，不得重读头、重解析（历史名 `WsTenantIdentity` 退役）。
+ */
+export type RegistryIdentity = User;
 
 /**
  * HTTP 请求的鉴权结论（闸门解析一次写入 req；下游按标注判宿主面/registry 身份，
- * 不得重判凭证——「是否宿主面」是安全判据，收敛到闸门单源）。
+ * 不得重判凭证——凭证判定是安全判据，收敛到闸门单源，§9.5）。
  *
  * - `open`：无 apiKey 部署（全网可信——身份/可见性族的「无头=宿主面」存量语义；
  *   **宿主运维闸不认此项**：A2 族既定「无认证部署拒收」，`open` ≠ console key，
- *   见 router `isHostFace`。token 收窄发生在 router/WS 层，本层短路不解析）
+ *   见 router `isHostFace`）。`registry` = 同请求 X-Registry-Token 的解析结论：
+ *   缺省=无 token 头；记录=有效（token 收窄照常，身份面直读）；`null`=在场但无效
+ *   /不可解析——open 闸不拒（存量语义），由身份面 fail-loud 401。
  * - `apiKey`：console key 持有者（**宿主面能力**；§9.4 方向 a：租户不持 console key）。
  *   `registry` = 同请求携带的有效租户身份（key + token 双凭证：宿主面能力 + 租户收窄并存）
  * - `registry`：仅有效 X-Registry-Token（租户身份；永远不是宿主面）
@@ -119,9 +122,9 @@ export interface WsTenantIdentity {
  *   「该头在场则坏凭证 401」（§9.1）同判；自鉴权面上本注解仅供信息（放行换票场景）。
  */
 export type HttpAuthInfo =
-  | { kind: 'open' }
-  | { kind: 'apiKey'; registry?: WsTenantIdentity }
-  | { kind: 'registry'; identity: WsTenantIdentity }
+  | { kind: 'open'; registry?: RegistryIdentity | null }
+  | { kind: 'apiKey'; registry?: RegistryIdentity }
+  | { kind: 'registry'; identity: RegistryIdentity }
   | { kind: 'none' }
   | { kind: 'badRegistry' };
 
@@ -148,7 +151,7 @@ interface WsSession {
   /** 认证通道（A2 host 认证面判据：只有 console key 认证的连接可触达 host 目标） */
   authedVia?: 'apiKey' | 'registry';
   /** 租户身份（auth 消息携带 registryToken 时解析；无 = 宿主面） */
-  identity?: WsTenantIdentity;
+  identity?: RegistryIdentity;
   sessionId?: string;
   agentId?: string;
   /** 精确订阅的 session 列表 */
@@ -236,7 +239,7 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
   onAbort?: (sessionId: string) => void;
   /** 欢迎消息扩展（由 Gateway 注册，返回额外数据合并到欢迎消息）。
    * 入参 = 本次下发时的连接身份：undefined=宿主面（全量），租户身份=按可见性收窄。 */
-  onWelcome?: (identity?: WsTenantIdentity) => Record<string, unknown>;
+  onWelcome?: (identity?: RegistryIdentity) => Record<string, unknown>;
   /** registry 身份解析（X-Registry-Token → 身份，§9.1-3；HTTP 闸与 WS auth 共用） */
   private readonly resolveRegistryIdentity?: HttpAdapterOptions['resolveRegistryIdentity'];
   /** 订阅授权（租户身份连接的 session/agent 订阅校验） */
@@ -813,20 +816,25 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
    * 解析请求鉴权结论（MAJOR-1 一致性：token 在场先判——坏凭证一律 401（含持钥者），
    * 与 router「该头在场则坏凭证 401」（§9.1）同判；好凭证按 key 有无分宿主面能力）。
    *
+   * §9.5 单源：token → 身份只在本闸解析一次（open 模式同样解析并标注，不再短路
+   * 不解析）；router/WS 一律消费本结论（`HttpAuthInfo`），不得重读头、重解析。
+   *
    * @returns 鉴权结论
    */
   private async resolveAuthInfo(req: IncomingMessage): Promise<HttpAuthInfo> {
-    if (!this.apiKey) return { kind: 'open' };
+    const raw = req.headers['x-registry-token'];
+    const registryToken = (typeof raw === 'string' ? raw : '').trim();
+    // undefined=无 token 头；null=在场但无效/未装配解析器（fail-loud）；记录=有效
+    const identity = registryToken ? ((await this.resolveRegistryIdentity?.(registryToken)) ?? null) : undefined;
+    if (!this.apiKey) {
+      // open（无钥部署）：闸门不拒任何请求（存量语义），但 token 解析结论照常标注
+      return identity === undefined ? { kind: 'open' } : { kind: 'open', registry: identity };
+    }
     const authHeader = req.headers.authorization ?? '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
     const keyValid = safeEqual(bearer, this.apiKey);
-    const raw = req.headers['x-registry-token'];
-    const registryToken = (typeof raw === 'string' ? raw : '').trim();
-    if (registryToken) {
-      const identity = (await this.resolveRegistryIdentity?.(registryToken)) ?? null;
-      if (!identity) return { kind: 'badRegistry' };
-      return keyValid ? { kind: 'apiKey', registry: identity } : { kind: 'registry', identity };
-    }
+    if (identity === null) return { kind: 'badRegistry' };
+    if (identity) return keyValid ? { kind: 'apiKey', registry: identity } : { kind: 'registry', identity };
     return keyValid ? { kind: 'apiKey' } : { kind: 'none' };
   }
 

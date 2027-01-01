@@ -9,6 +9,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 import { RegistryService } from '@octopi-agent/engine/harness/governance/registry/service.js';
 import type { TenantId, MountId } from '@octopi-agent/engine/harness/governance/registry/types.js';
 
@@ -199,7 +200,10 @@ describe('WebApiRouter /registry/knowledge-sources + /registry/mounts（HTTP 面
       detachRegistryAgent: () => {},
       getKnowledgeClient: async () => fakeKnowledgeClient(log),
     };
-    router = new WebApiRouter({ gateway: stub as unknown as Gateway });
+    router = new WebApiRouter({
+      gateway: stub as unknown as Gateway,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => registry.resolveToken(t) }),
+    });
     const reg = await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'alice' } });
     aliceToken = (reg.body?.data as { token: string }).token;
   });
@@ -289,7 +293,10 @@ describe('WebApiRouter /registry/knowledge-sources + /registry/mounts（HTTP 面
         },
       }),
     };
-    const badRouter = new WebApiRouter({ gateway: failing as unknown as Gateway });
+    const badRouter = new WebApiRouter({
+      gateway: failing as unknown as Gateway,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => registry.resolveToken(t) }),
+    });
     const res2 = await call(badRouter, {
       method: 'POST',
       url: '/api/v1/registry/mounts',

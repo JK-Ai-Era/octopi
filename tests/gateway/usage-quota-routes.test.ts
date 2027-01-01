@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest, mkUser, type User } from '../helpers/gate-auth-info.js';
 
 interface CallResult {
   status: number;
@@ -48,13 +49,10 @@ async function call(
 }
 
 function makeRouter(): WebApiRouter {
-  const users: Record<
-    string,
-    { userId: string; tenantId: string; isPlatformAdmin: boolean; role: string } | null
-  > = {
-    'tok-admin': { userId: 'u-admin', tenantId: 'tenant-admin', isPlatformAdmin: true, role: 'admin' },
-    'tok-acme-admin': { userId: 'u-acme-admin', tenantId: 'acme', isPlatformAdmin: false, role: 'admin' },
-    'tok-acme-member': { userId: 'u-acme-member', tenantId: 'acme', isPlatformAdmin: false, role: 'member' },
+  const users: Record<string, User | null> = {
+    'tok-admin': mkUser('u-admin', { tenantId: 'tenant-admin', isPlatformAdmin: true, role: 'admin' }),
+    'tok-acme-admin': mkUser('u-acme-admin', { tenantId: 'acme', role: 'admin' }),
+    'tok-acme-member': mkUser('u-acme-member', { tenantId: 'acme' }),
     bad: null,
   };
   const registryStub = {
@@ -83,7 +81,10 @@ function makeRouter(): WebApiRouter {
       byOffering: tenantFilter ? [] : [{ offeringId: 'o1', llmCalls: 1, inputUncachedTokens: 0, outputTokens: 9 }],
     }),
   };
-  return new WebApiRouter({ gateway: stub as unknown as Gateway });
+  return new WebApiRouter({
+    gateway: stub as unknown as Gateway,
+    authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => users[t] ?? null }),
+  });
 }
 
 describe('E3 /usage 路由 + 鉴权 + 跨租户（评审 B2/M1）', () => {

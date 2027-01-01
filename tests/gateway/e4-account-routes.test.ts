@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { authInfoForTest } from '../helpers/gate-auth-info.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
@@ -75,7 +76,10 @@ describe('E4 /registry HTTP 面（disabled 三闸① + PATCH status）', () => {
       }),
       purgeRegistryAgentHome: async () => true,
     };
-    router = new WebApiRouter({ gateway: stub as unknown as Gateway });
+    router = new WebApiRouter({
+      gateway: stub as unknown as Gateway,
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => registry.resolveToken(t) }),
+    });
 
     // alice = 平台/租户 admin（拿 token）；bob = member（拿 token，供停用测试）
     const reg = await call(router, {

@@ -5,6 +5,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import WebSocket from 'ws';
+import { mkUser } from './helpers/gate-auth-info.js';
 
 import { HttpChannelAdapter } from '@octopi-agent/gateway/protocols/http.js';
 import { createWsIdentityHooks } from '../src/ws-identity-hooks.js';
@@ -45,8 +46,7 @@ describe('WS 订阅租户闸（§9.1-3）', () => {
 
   function makeAdapter(): HttpChannelAdapter {
     const hooks = createWsIdentityHooks({
-      resolveToken: (token) =>
-        token === 'tok-alice' ? { tenantId: 'tA', isPlatformAdmin: false, userId: 'u-alice' } : null,
+      resolveToken: (token) => (token === 'tok-alice' ? mkUser('u-alice', { tenantId: 'tA' }) : null),
       getSessionTenant: async (sessionId) => sessionTenants[sessionId],
       getAgentTenant: (agentId) => agentTenants[agentId],
       // A2 host 认证面闸判据（本测试无 host agent）

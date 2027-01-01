@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest, mkUser, type User } from '../helpers/gate-auth-info.js';
 import type { ConfigApplyService } from '@octopi-agent/gateway/gateway/config-apply.js';
 
 interface CallResult {
@@ -50,10 +51,10 @@ async function call(
   return { status, body };
 }
 
-const USERS: Record<string, { userId: string; isPlatformAdmin: boolean; role: string }> = {
-  'tok-admin': { userId: 'u-admin', isPlatformAdmin: true, role: 'admin' },
-  'tok-tenant-admin': { userId: 'u-ta', isPlatformAdmin: false, role: 'admin' },
-  'tok-member': { userId: 'u-mem', isPlatformAdmin: false, role: 'member' },
+const USERS: Record<string, User | null> = {
+  'tok-admin': mkUser('u-admin', { isPlatformAdmin: true, role: 'admin' }),
+  'tok-tenant-admin': mkUser('u-ta', { role: 'admin' }),
+  'tok-member': mkUser('u-mem'),
 };
 
 function makeRouter(): WebApiRouter {
@@ -81,7 +82,7 @@ function makeRouter(): WebApiRouter {
     gateway,
     configApply: stubApply as unknown as ConfigApplyService,
     approverIdentity: 'host',
-    authInfoOf: () => ({ kind: 'apiKey' }),
+    authInfoOf: (req) => authInfoForTest(req, { resolveToken: (t) => USERS[t] ?? null }),
   });
 }
 
