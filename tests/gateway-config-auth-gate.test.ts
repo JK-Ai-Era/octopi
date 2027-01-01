@@ -80,6 +80,7 @@ function makeRouter(opts: {
     gateway: gatewayStub as unknown as Gateway,
     configApply: applyStub as never,
     approverIdentity: opts.approverIdentity,
+    ...(opts.approverIdentity ? { authInfoOf: () => ({ kind: 'apiKey' as const }) } : {}),
   });
   return { router, applyStub };
 }

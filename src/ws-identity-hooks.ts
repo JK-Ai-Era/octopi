@@ -1,7 +1,7 @@
 /**
  * WS 租户身份钩子（arch/multi-tenancy.md §9.1-3，T4b）。
  *
- * HttpChannelAdapter 的 resolveWsIdentity / canSubscribe / isHostEffectTarget
+ * HttpChannelAdapter 的 resolveRegistryIdentity / canSubscribe / isHostEffectTarget
  * 实现单源：daemon 接线与测试都用本工厂——接线逻辑不复制（T4b 评审教训：
  * 测试自造 canSubscribe 曾掩盖 daemon 真实接线的断裂）。
  */
@@ -24,15 +24,15 @@ export interface WsIdentityHookDeps {
  * 构造 WS 身份解析 + 订阅授权 + host 目标判定钩子。
  *
  * @param deps - registry/token 与会话/agent 归属读口
- * @returns HttpChannelAdapter 的 resolveWsIdentity / canSubscribe / isHostEffectTarget 实现
+ * @returns HttpChannelAdapter 的 resolveRegistryIdentity / canSubscribe / isHostEffectTarget 实现
  */
 export function createWsIdentityHooks(deps: WsIdentityHookDeps): {
-  resolveWsIdentity: (registryToken: string) => WsTenantIdentity | null;
+  resolveRegistryIdentity: (registryToken: string) => WsTenantIdentity | null;
   canSubscribe: (target: { sessionId?: string; agentId?: string }, identity: WsTenantIdentity) => Promise<boolean>;
   isHostEffectTarget: (target: { sessionId?: string; agentId?: string }) => Promise<boolean>;
 } {
   return {
-    resolveWsIdentity: (registryToken) => {
+    resolveRegistryIdentity: (registryToken) => {
       const user = deps.resolveToken(registryToken);
       return user
         ? {

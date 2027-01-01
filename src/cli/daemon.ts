@@ -1801,16 +1801,19 @@ async function startGatewayBlocking(
       path: httpConfig?.path ?? '/messages',
       apiKey: httpConfig?.apiKey,
       corsOrigins: httpConfig?.corsOrigins,
-      // Web 向导面自鉴权（§7 setup token）：路径单源在 router，闸门让路给它自己的凭证关。
-      // 不豁免整个 /api/v1，只豁免 router 声明的那一面。
-      apiKeyExemptPaths: webApiRouter.selfAuthPathPrefixes(),
+      // Web 向导面自鉴权（§7 setup token）+ registry 登录面（①信任模型收口）：
+      // 路径单源在 router（gateExemptPathPrefixes），闸门让路给它们自己的凭证关。
+      // 不豁免整个 /api/v1，只豁免 router 声明的那几面。
+      apiKeyExemptPaths: webApiRouter.gateExemptPathPrefixes(),
       onRequest: (req, res) => webApiRouter.handle(req, res),
       healthExtras: () => ({
         knowledge: gateway.getKnowledgeState(),
         effectPolicy: gateway.getEffectPolicyStatus(),
       }),
-      // WS 租户身份面（§9.1-3）：auth.registryToken → 租户身份连接；订阅按租户收口。
-      // 无 registryToken 的连接 = 宿主面（apiKey 闸已验），全量可见是其正确语义。
+      // WS/HTTP registry 身份面（§9.1-3；①信任模型收口 §9.4 方向 a）：
+      // X-Registry-Token / auth.registryToken → 租户身份连接；订阅按租户收口。
+      // 无 registryToken 且过闸 = 宿主面（闸门保证无头请求必持 console key——
+      // 租户不持 key），全量可见是其正确语义。
       // 钩子实现单源在 src/ws-identity-hooks.ts（daemon 接线与测试共用，防接线漂移）
       ...createWsIdentityHooks({
         resolveToken: (token) => gateway.getRegistry()?.resolveToken(token) ?? null,

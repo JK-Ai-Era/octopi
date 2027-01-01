@@ -8,6 +8,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Gateway } from '../../gateway/gateway.js';
 import type { ConfigApplyService } from '../../gateway/config-apply.js';
+import { httpAuthInfo, type HttpAuthInfo } from '../../protocols/http.js';
 import { ConfigConflictError } from '@octopi-agent/engine/config-admin/port.js';
 import { assertSafeConfigName } from '@octopi-agent/engine/config-admin/name-guard.js';
 import { getConfigPathAuth, getConfigSection, getConfigSectionAuth, listConfigSections } from '@octopi-agent/engine/config-admin/section-registry.js';
@@ -39,8 +40,18 @@ export interface WebApiRouterOptions {
   /**
    * 认证身份署名（apiKey 闸验明的持钥方）：审批 confirmedBy 用它，
    * 不信客户端自报。未配置 = 无认证部署，退回 body 自报（可仿冒）。
+   *
+   * **仅署名用**（①信任模型收口后）：授权判据是 `isHostFace(req)`——本次请求的
+   * 鉴权结论，不是「部署配了 apiKey」的配置态（评审 BLOCKER-1：配置态判据在
+   * registry 身份过闸后恒真 = 租户拿到宿主运维面）。
    */
   approverIdentity?: string;
+  /**
+   * 请求鉴权结论读取（缺省 = 闸门写入的 `httpAuthInfo`；测试装配可注入固定身份）。
+   * 未标注（router 直调）一律**非宿主面**（fail-closed）——直调方如需宿主面语义，
+   * 须显式注入，不许靠缺省放行。
+   */
+  authInfoOf?: (req: IncomingMessage) => HttpAuthInfo | undefined;
   /** Web 向导服务端（§7 setup token）；未注入时 /onboarding/* 返回 503 */
   onboarding?: OnboardingService;
   /** 浏览器引擎安装任务面（arch/browser-capability.md §3.9）；缺省自建进程内注册表 */
@@ -151,15 +162,29 @@ export class WebApiRouter {
    * 上游 adapter 的 Bearer 闸必须让路——否则 401 发生在闸之前，向导面在
    * 默认全新部署（init 生成随机 apiKey）上永远不可达。
    *
-   * 单源：daemon 用它填 `HttpAdapterOptions.apiKeyExemptPaths`，避免硬编码路径漂移。
+   * 向导分派谓词（matchesSelfAuthPath）只认这一面，不与闸门豁免面混用。
    */
   static readonly SELF_AUTH_PATHS = ['/onboarding'] as const;
+
+  /**
+   * 闸门豁免面（相对 basePath）= 自鉴权面 + `/registry/login`（①信任模型收口，
+   * §9.4 方向 a）：登录面自带独立凭证校验（口令；loopback 名称直登是演练级例外），
+   * 租户不持 console key 也须能换发 registry token——否则「租户侧主凭证」无从签发。
+   * `/registry/register` **不豁免**：注册面无自带凭证（策略守卫在路由内：宿主面
+   * 或平台 admin 才可建租户），且豁免会把全新部署的首注册（=平台 admin）暴露给裸网络。
+   *
+   * 单源：daemon 用 `gateExemptPathPrefixes()` 填 `HttpAdapterOptions.apiKeyExemptPaths`。
+   */
+  static readonly GATE_EXEMPT_PATHS = [...WebApiRouter.SELF_AUTH_PATHS, '/registry/login'] as const;
 
   private gateway: Gateway;
   private basePath: string;
   private maxBodyBytes: number;
   private configApply?: ConfigApplyService;
   private approverIdentity?: string;
+  private authInfoOf?: WebApiRouterOptions['authInfoOf'];
+  /** 口令登录按 IP 失败计数（BLOCKER-2 最小限速；完整限流/锁定随安全面） */
+  private loginFailures = new Map<string, { count: number; windowStart: number }>();
   private onboarding?: OnboardingService;
   private browserInstalls: BrowserInstallJobs;
 
@@ -169,18 +194,19 @@ export class WebApiRouter {
     this.maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
     this.configApply = options.configApply;
     this.approverIdentity = options.approverIdentity;
+    this.authInfoOf = options.authInfoOf;
     this.onboarding = options.onboarding;
     this.browserInstalls = options.browserInstalls ?? new BrowserInstallJobs();
   }
 
   /**
-   * 自鉴权面的绝对路径前缀（basePath 拼上 SELF_AUTH_PATHS），供 adapter 的
+   * 闸门豁免面的绝对路径前缀（basePath 拼上 GATE_EXEMPT_PATHS），供 adapter 的
    * `apiKeyExemptPaths` 使用——路径单源在 router，adapter 不复制。
    *
    * @returns 绝对前缀数组（如 `/api/v1/onboarding`）
    */
-  selfAuthPathPrefixes(): string[] {
-    return WebApiRouter.SELF_AUTH_PATHS.map((p) => `${this.basePath}${p}`);
+  gateExemptPathPrefixes(): string[] {
+    return WebApiRouter.GATE_EXEMPT_PATHS.map((p) => `${this.basePath}${p}`);
   }
 
   async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -212,11 +238,23 @@ export class WebApiRouter {
         } catch (err) {
           console.warn('[Health] providerPluginIssues unavailable (config unreadable):', err);
         }
+        // agents 面读身份收口（评审 BLOCKER-1）：与 GET /agents 同口径——host 面/平台
+        // admin 全量；registry 身份按 agentOwnershipTenant 过滤，不得跨租户枚举 agent
+        const healthViewer = this.resolveRequestUser(req);
+        if (healthViewer === 'invalid') {
+          return this.json(res, 401, { ok: false, error: 'unauthorized: invalid X-Registry-Token' });
+        }
+        const healthAgents =
+          healthViewer === 'host' || healthViewer.isPlatformAdmin
+            ? this.gateway.getRegisteredAgents()
+            : this.gateway
+                .getRegisteredAgents()
+                .filter((a) => this.gateway.agentOwnershipTenant(a.id) === healthViewer.tenantId);
         return this.json(res, 200, {
           ok: true,
           data: {
             status: 'ok',
-            agents: this.gateway.getRegisteredAgents(),
+            agents: healthAgents,
             // 状态指示器 seed（兑现 getKnowledgeState「供 /health」的注释承诺）：
             // WebUI 生命周期标记 mount/WS 重连时以此为准，事件仅作低延迟增量
             knowledge: this.gateway.getKnowledgeState(),
@@ -238,11 +276,11 @@ export class WebApiRouter {
       if (relativePath === '/service/restart' && method === 'POST') {
         // 与插件启停同闸（拍板 #2 精神）：重启会中断在途会话，不是纯止血方向——
         // 无认证部署拒收，不给匿名中断服务的能力
-        if (!this.approverIdentity) {
-          return this.json(res, 503, {
-            ok: false,
-            error:
+        if (!this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'service_restart_unauthenticated: restarting the service requires an authenticated deployment (apiKey)',
+            action: 'service restart',
           });
         }
         const body = ((await this.readBody(req)) ?? {}) as { acknowledgedSessionIds?: unknown };
@@ -331,10 +369,11 @@ export class WebApiRouter {
         // 无认证部署拒写（对齐 refuseUnauthenticatedSecurityWrite 先例）：
         // console API 无法区分人与 agent——匿名可 POST approved = agent 自批自己的提交，
         // 「人工审查是金标准」（设计 §5）形同虚设
-        if (!this.approverIdentity) {
-          return this.json(res, 503, {
-            ok: false,
-            error: 'skill_review_unauthenticated: skill review requires an authenticated deployment (apiKey)',
+        if (!this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated:
+              'skill_review_unauthenticated: skill review requires an authenticated deployment (apiKey)',
+            action: 'skill review',
           });
         }
         const body = (await this.readBody(req)) as {
@@ -387,10 +426,11 @@ export class WebApiRouter {
           return this.json(res, 400, { ok: false, error: 'enabled must be a boolean' });
         }
         // enable = 让内容上线，同 review 一样要求认证（disable 止血方向放行）
-        if (body.enabled && !this.approverIdentity) {
-          return this.json(res, 503, {
-            ok: false,
-            error: 'skill_enable_unauthenticated: enabling a skill requires an authenticated deployment (apiKey)',
+        if (body.enabled && !this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated:
+              'skill_enable_unauthenticated: enabling a skill requires an authenticated deployment (apiKey)',
+            action: 'enabling a skill',
           });
         }
         try {
@@ -425,11 +465,11 @@ export class WebApiRouter {
       const pluginConfigMatch = relativePath.match(/^\/plugins\/(.+)\/config$/);
       if (pluginConfigMatch && method === 'PATCH') {
         // 与启停同闸（拍板 #2 精神：插件写面一律认证）：配置含密钥面，写盘即安全字段变更
-        if (!this.approverIdentity) {
-          return this.json(res, 503, {
-            ok: false,
-            error:
+        if (!this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'plugin_config_unauthenticated: editing plugin config requires an authenticated deployment (apiKey)',
+            action: 'editing plugin config',
           });
         }
         const apply = this.configApply;
@@ -485,11 +525,11 @@ export class WebApiRouter {
       if (pluginToggleMatch && method === 'POST') {
         // 拍板 #2：enable / disable 双向都要求认证——disable 会砸 provider 引用、
         // 拒新 run，不是纯止血方向（比 skills 的「disable 放行」更严）
-        if (!this.approverIdentity) {
-          return this.json(res, 503, {
-            ok: false,
-            error:
+        if (!this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'plugin_toggle_unauthenticated: enabling or disabling a plugin requires an authenticated deployment (apiKey)',
+            action: 'enabling or disabling a plugin',
           });
         }
         const apply = this.configApply;
@@ -546,7 +586,18 @@ export class WebApiRouter {
         return this.json(res, 200, { ok: true, data: result });
       }
 
-      // ── fleet 运维面（MAJ-4）：ops 原语入口（arch/service-topology-p0c.md §5.2；鉴权随上游闸）──
+      // ── fleet 运维面（MAJ-4）：ops 原语入口（arch/service-topology-p0c.md §5.2）──
+      // 宿主面闸（①信任模型收口，评审 BLOCKER-1）：起进程/切流量/摘实例 = 宿主运维
+      // 原语——「鉴权随上游闸」在 registry 身份过闸后不再成立，全族显式判宿主面
+      if (relativePath === '/fleet' || relativePath.startsWith('/fleet/')) {
+        if (!this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated:
+              'fleet_unauthenticated: fleet operations require an authenticated console (configure apiKey)',
+            action: 'fleet operations',
+          });
+        }
+      }
       if (relativePath === '/fleet' && method === 'GET') {
         return this.json(res, 200, { ok: true, data: this.gateway.fleetStatus() });
       }
@@ -723,12 +774,12 @@ export class WebApiRouter {
         // 查询 host agent = 操作（拒）；未指定 agent 时 host agent 的会话对
         // 无认证面不可见（会话标题亦属内容，从严）。
         const sessions = await this.gateway.listSessions(agentId, listTenant);
-        if (!this.approverIdentity) {
+        if (!this.isHostFace(req)) {
           if (agentId && this.gateway.getAgentEffectiveMode(agentId) === 'host') {
-            return this.json(res, 503, {
-              ok: false,
-              error:
+            return this.denyHostFace(req, res, {
+              unauthenticated:
                 "security_host_agent_unauthenticated: listing a host-mode agent's sessions requires an authenticated console (configure apiKey)",
+              action: "listing a host-mode agent's sessions",
             });
           }
           const visible = sessions.filter(
@@ -746,15 +797,15 @@ export class WebApiRouter {
       // A2 host 认证面（2026-11-27 拍板）：无认证不得操作 host agent——会话级
       // 一切操作（读历史/回放/改会话/发消息 REST 面）全拦。
       const hostSessionMatch = relativePath.match(/^\/sessions\/([^/]+)/);
-      if (hostSessionMatch && !this.approverIdentity) {
+      if (hostSessionMatch && !this.isHostFace(req)) {
         const hostMode = await this.gateway.getAgentEffectiveModeBySession(
           hostSessionMatch[1],
         );
         if (hostMode === 'host') {
-          return this.json(res, 503, {
-            ok: false,
-            error:
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'security_host_agent_unauthenticated: operating a host-mode agent session requires an authenticated console (configure apiKey)',
+            action: 'operating a host-mode agent session',
           });
         }
       }
@@ -821,13 +872,13 @@ export class WebApiRouter {
         // A2 host 认证面（2026-11-27 拍板）：无认证不得操作 host agent——
         // 建会话即操作的开始（后续发消息/读历史都在此会话上）
         if (
-          !this.approverIdentity &&
+          !this.isHostFace(req) &&
           this.gateway.getAgentEffectiveMode(String(body.agentId)) === 'host'
         ) {
-          return this.json(res, 503, {
-            ok: false,
-            error:
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'security_host_agent_unauthenticated: creating a session for a host-mode agent requires an authenticated console (configure apiKey)',
+            action: 'creating a session for a host-mode agent',
           });
         }
 
@@ -1520,11 +1571,11 @@ export class WebApiRouter {
       if (notificationAuditMatch && method === 'GET') {
         // 未认证不给审计运营信息（endpointId/失败原因/锁定计数——A2 host 认证面口径）。
         // 对齐 /service/restart、/skills/review「未认证拒」先例：审计是运维面，只读也拒。
-        if (!this.approverIdentity) {
-          return this.json(res, 503, {
-            ok: false,
-            error:
+        if (!this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'notification_audit_unauthenticated: reading the delivery audit log requires an authenticated console (configure apiKey)',
+            action: 'reading the delivery audit log',
           });
         }
         try {
@@ -1555,7 +1606,7 @@ export class WebApiRouter {
             limit: Math.min(Number(url.searchParams.get('limit') ?? 50) || 50, 200),
           }) as Array<{ jobId?: string; [k: string]: unknown }>;
           // A2 式过滤：未认证时 host 模式 agent 的执行摘要不可见
-          const visible = this.approverIdentity
+          const visible = this.isHostFace(req)
             ? rows
             : rows.filter((row) => {
                 const agentId = typeof row.jobId === 'string' ? this.jobAgentId(row.jobId) : undefined;
@@ -1617,7 +1668,7 @@ export class WebApiRouter {
         }
       }
       if (channelInstancesMatch && method === 'POST') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         const body = await this.readBody(req).catch(() => null);
         try {
           if (!this.configApply) {
@@ -1644,11 +1695,11 @@ export class WebApiRouter {
         // conversationId = 收件人可定位标识（PII）——无认证部署不给匿名枚举
         // （对齐端点读面 redactTarget 的 PII 口径；选择器必须拿到真 ID，脱敏
         // 即失去功能，故 fail-loud 拒绝而非静默返回空）（review F2）
-        if (!this.approverIdentity) {
-          return this.json(res, 503, {
-            ok: false,
-            error:
+        if (!this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'channel_conversations_unauthenticated: listing conversations requires an authenticated deployment (apiKey)',
+            action: 'listing conversations',
           });
         }
         try {
@@ -1665,7 +1716,7 @@ export class WebApiRouter {
       // agent 工具侧跨进程取不到实例，配对只走这条管理面路径。写类闸同 A2 口径。
       const channelPairMatch = relativePath.match(/^\/channels\/instances\/([^/]+)\/pair$/);
       if (channelPairMatch && method === 'POST') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         try {
           const paired = await this.gateway.pairChannelInstance(
             channelPairMatch[1],
@@ -1678,7 +1729,7 @@ export class WebApiRouter {
 
       const channelInstanceMatch = relativePath.match(/^\/channels\/instances\/([^/]+)$/);
       if (channelInstanceMatch && method === 'PATCH') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         const body = await this.readBody(req).catch(() => null);
         try {
           if (!this.configApply) {
@@ -1699,7 +1750,7 @@ export class WebApiRouter {
         }
       }
       if (channelInstanceMatch && method === 'DELETE') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         try {
           if (!this.configApply) {
             return this.json(res, 503, {
@@ -1722,7 +1773,7 @@ export class WebApiRouter {
 
       const channelCheckMatch = relativePath.match(/^\/channels\/instances\/([^/]+)\/check$/);
       if (channelCheckMatch && method === 'POST') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         try {
           if (!this.configApply) {
             return this.json(res, 503, {
@@ -1767,7 +1818,7 @@ export class WebApiRouter {
           }>;
           const errors = this.gateway.listJobErrors();
           // 隐式过滤（A2 口径）：未认证时 host 模式 agent 的任务不出现
-          const visible = this.approverIdentity
+          const visible = this.isHostFace(req)
             ? all
             : all.filter(
                 (item) =>
@@ -1785,7 +1836,7 @@ export class WebApiRouter {
       if (jobsMatch && method === 'POST') {
         const body = await this.readBody(req).catch(() => null);
         const agentId = (body as { agentId?: unknown } | null)?.agentId;
-        if (this.jobHostGate(res, typeof agentId === 'string' ? agentId : undefined)) return true;
+        if (this.jobHostGate(req, res, typeof agentId === 'string' ? agentId : undefined)) return true;
         try {
           const created = this.gateway.createJob(body as never);
           return this.json(res, 201, { ok: true, data: created });
@@ -1796,7 +1847,7 @@ export class WebApiRouter {
 
       const jobRunsMatch = relativePath.match(/^\/jobs\/([^/]+)\/runs$/);
       if (jobRunsMatch && method === 'GET') {
-        if (this.jobHostGate(res, this.jobAgentId(jobRunsMatch[1]))) return true;
+        if (this.jobHostGate(req, res, this.jobAgentId(jobRunsMatch[1]))) return true;
         const limit = Math.min(Number(url.searchParams.get('limit') ?? 50) || 50, 200);
         const offset = Math.max(Number(url.searchParams.get('offset') ?? 0) || 0, 0);
         try {
@@ -1811,7 +1862,7 @@ export class WebApiRouter {
 
       const jobRunNowMatch = relativePath.match(/^\/jobs\/([^/]+)\/run-now$/);
       if (jobRunNowMatch && method === 'POST') {
-        if (this.jobHostGate(res, this.jobAgentId(jobRunNowMatch[1]))) return true;
+        if (this.jobHostGate(req, res, this.jobAgentId(jobRunNowMatch[1]))) return true;
         try {
           const run = await this.gateway.runJobNow(jobRunNowMatch[1]);
           return this.json(res, 200, { ok: true, data: run });
@@ -1823,7 +1874,7 @@ export class WebApiRouter {
       // 确认闸（arch/jobs.md 附录 A.4）：批准 / 拒绝 agent 创建的 script 任务
       const jobApproveMatch = relativePath.match(/^\/jobs\/([^/]+)\/approve$/);
       if (jobApproveMatch && method === 'POST') {
-        if (this.jobHostGate(res, this.jobAgentId(jobApproveMatch[1]))) return true;
+        if (this.jobHostGate(req, res, this.jobAgentId(jobApproveMatch[1]))) return true;
         const body = await this.readBody(req).catch(() => null);
         const hash = (body as { expectedHash?: unknown } | null)?.expectedHash;
         try {
@@ -1839,7 +1890,7 @@ export class WebApiRouter {
       }
       const jobRejectMatch = relativePath.match(/^\/jobs\/([^/]+)\/reject$/);
       if (jobRejectMatch && method === 'POST') {
-        if (this.jobHostGate(res, this.jobAgentId(jobRejectMatch[1]))) return true;
+        if (this.jobHostGate(req, res, this.jobAgentId(jobRejectMatch[1]))) return true;
         const body = await this.readBody(req).catch(() => null);
         const hash = (body as { expectedHash?: unknown } | null)?.expectedHash;
         try {
@@ -1855,7 +1906,7 @@ export class WebApiRouter {
 
       const jobOneMatch = relativePath.match(/^\/jobs\/([^/]+)$/);
       if (jobOneMatch && method === 'GET') {
-        if (this.jobHostGate(res, this.jobAgentId(jobOneMatch[1]))) return true;
+        if (this.jobHostGate(req, res, this.jobAgentId(jobOneMatch[1]))) return true;
         try {
           return this.json(res, 200, { ok: true, data: this.gateway.getJob(jobOneMatch[1]) });
         } catch (err) {
@@ -1866,7 +1917,7 @@ export class WebApiRouter {
         const body = await this.readBody(req).catch(() => null);
         const { expectedHash, ...patch } = (body ?? {}) as Record<string, unknown>;
         const patchAgentId = typeof patch.agentId === 'string' ? patch.agentId : undefined;
-        if (this.jobHostGate(res, patchAgentId ?? this.jobAgentId(jobOneMatch[1]))) return true;
+        if (this.jobHostGate(req, res, patchAgentId ?? this.jobAgentId(jobOneMatch[1]))) return true;
         try {
           const updated = this.gateway.updateJob(
             jobOneMatch[1],
@@ -1879,7 +1930,7 @@ export class WebApiRouter {
         }
       }
       if (jobOneMatch && method === 'DELETE') {
-        if (this.jobHostGate(res, this.jobAgentId(jobOneMatch[1]))) return true;
+        if (this.jobHostGate(req, res, this.jobAgentId(jobOneMatch[1]))) return true;
         const expectedHash = url.searchParams.get('expectedHash') ?? undefined;
         try {
           this.gateway.deleteJob(jobOneMatch[1], expectedHash);
@@ -1912,7 +1963,7 @@ export class WebApiRouter {
               includeConsumed: url.searchParams.get('includeConsumed') === 'true',
               limit,
             },
-            { redactContent: !this.approverIdentity },
+            { redactContent: !this.isHostFace(req) },
           );
           return this.json(res, 200, { ok: true, data });
         } catch (err) {
@@ -1931,7 +1982,7 @@ export class WebApiRouter {
           return this.json(res, 200, {
             ok: true,
             data: this.gateway.listNotificationEndpoints({
-              redactTarget: !this.approverIdentity,
+              redactTarget: !this.isHostFace(req),
             }),
           });
         } catch (err) {
@@ -1942,7 +1993,7 @@ export class WebApiRouter {
         }
       }
       if (endpointsMatch && method === 'POST') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         const body = await this.readBody(req).catch(() => null);
         try {
           const created = this.gateway.createNotificationEndpoint(body as never);
@@ -1956,7 +2007,7 @@ export class WebApiRouter {
         /^\/notifications\/endpoints\/([^/]+)\/pairing$/,
       );
       if (endpointPairingMatch && method === 'POST') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         try {
           const issued = await this.gateway.requestNotificationEndpointPairing(
             endpointPairingMatch[1],
@@ -1967,7 +2018,7 @@ export class WebApiRouter {
         }
       }
       if (endpointPairingMatch && method === 'PUT') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         const body = await this.readBody(req).catch(() => null);
         const code =
           typeof (body as { code?: unknown } | null)?.code === 'string'
@@ -1993,7 +2044,7 @@ export class WebApiRouter {
 
       const endpointTestMatch = relativePath.match(/^\/notifications\/endpoints\/([^/]+)\/test$/);
       if (endpointTestMatch && method === 'POST') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         try {
           return this.json(res, 200, {
             ok: true,
@@ -2012,7 +2063,7 @@ export class WebApiRouter {
           return this.json(res, 200, {
             ok: true,
             data: this.gateway.getNotificationEndpoint(endpointOneMatch[1], {
-              redactTarget: !this.approverIdentity,
+              redactTarget: !this.isHostFace(req),
             }),
           });
         } catch (err) {
@@ -2020,7 +2071,7 @@ export class WebApiRouter {
         }
       }
       if (endpointOneMatch && method === 'PATCH') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         const body = await this.readBody(req).catch(() => null);
         const { expectedHash, ...changes } = (body ?? {}) as Record<string, unknown>;
         // 空 patch 拒绝（review #15）：不为无改动重写文件/推进 hash
@@ -2042,7 +2093,7 @@ export class WebApiRouter {
         }
       }
       if (endpointOneMatch && method === 'DELETE') {
-        if (this.endpointWriteGate(res)) return true;
+        if (this.endpointWriteGate(req, res)) return true;
         const expectedHash = url.searchParams.get('expectedHash') ?? undefined;
         try {
           this.gateway.deleteNotificationEndpoint(endpointOneMatch[1], expectedHash);
@@ -3008,11 +3059,11 @@ export class WebApiRouter {
    * 非稳定产品 API；受 observer.level / webPanel 门控。
    */
   private async handleDebugRun(
-    _req: IncomingMessage,
+    req: IncomingMessage,
     res: ServerResponse,
     url: URL,
   ): Promise<boolean> {
-    const method = (_req.method ?? 'GET').toUpperCase();
+    const method = (req.method ?? 'GET').toUpperCase();
     if (method !== 'GET') {
       return this.json(res, 405, { ok: false, error: 'Method not allowed' });
     }
@@ -3024,7 +3075,7 @@ export class WebApiRouter {
     const kind = match[2];
     // MAJ-5 修复：debug 面按会话读 run 快照/LLM 正文——与单会话端点同闸：
     // X-Registry-Token 在场则身份须过会话归属（admin 豁免），越域按「不存在」回
-    const debugIdentity = this.resolveRequestUser(_req);
+    const debugIdentity = this.resolveRequestUser(req);
     if (debugIdentity === 'invalid') {
       return this.json(res, 401, { ok: false, error: 'unauthorized: invalid X-Registry-Token' });
     }
@@ -3037,14 +3088,14 @@ export class WebApiRouter {
     }
     // A2 host 认证面（2026-11-27）：host agent 的 run 快照 / LLM 正文 = 读历史，
     // 无认证拒（与单会话端点同闸）
-    if (!this.approverIdentity) {
+    if (!this.isHostFace(req)) {
       const debugHostMode =
         await this.gateway.getAgentEffectiveModeBySession(sessionId);
       if (debugHostMode === 'host') {
-        return this.json(res, 503, {
-          ok: false,
-          error:
+        return this.denyHostFace(req, res, {
+          unauthenticated:
             'security_host_agent_unauthenticated: reading a host-mode agent session requires an authenticated console (configure apiKey)',
+          action: 'reading a host-mode agent session',
         });
       }
     }
@@ -3423,10 +3474,10 @@ export class WebApiRouter {
         // 危险段（security/effectPolicy/…）无认证拒写：对齐 skills/review 先例——
         // console API 无法区分人与 agent，匿名可写安全段 = 劫持面
         const spec = getConfigSection(section);
-        if (spec?.risk === 'danger' && !this.approverIdentity) {
-          return this.json(res, 503, {
-            ok: false,
-            error: `config_section_unauthenticated: writing security-sensitive section "${section}" requires an authenticated console (configure apiKey)`,
+        if (spec?.risk === 'danger' && !this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated: `config_section_unauthenticated: writing security-sensitive section "${section}" requires an authenticated console (configure apiKey)`,
+            action: `writing security-sensitive section "${section}"`,
           });
         }
         const body = await this.readBody(req);
@@ -3468,11 +3519,11 @@ export class WebApiRouter {
           return true;
         }
         // 无认证拒（评审 M2 存量缺口）：匿名不可借回滚恢复安全段
-        if (!this.approverIdentity) {
-          return this.json(res, 503, {
-            ok: false,
-            error:
+        if (!this.isHostFace(req)) {
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'config_rollback_unauthenticated: rolling back config (may restore relaxed security sections) requires an authenticated console (configure apiKey)',
+            action: 'config rollback',
           });
         }
         const body = await this.readBody(req);
@@ -3510,7 +3561,7 @@ export class WebApiRouter {
         if (!body?.agent || typeof body.agent !== 'object') {
           return this.json(res, 400, { ok: false, error: 'agent object is required' });
         }
-        if (this.refuseUnauthenticatedSecurityWrite(res, body.agent as Record<string, unknown>, { isCreate: true })) {
+        if (this.refuseUnauthenticatedSecurityWrite(req, res, body.agent as Record<string, unknown>, { isCreate: true })) {
           return true;
         }
         const result = await apply.createAgent({
@@ -3533,7 +3584,7 @@ export class WebApiRouter {
           if (!body?.agent || typeof body.agent !== 'object') {
             return this.json(res, 400, { ok: false, error: 'agent object is required' });
           }
-          if (this.refuseUnauthenticatedSecurityWrite(res, body.agent as Record<string, unknown>, { isCreate: false })) {
+          if (this.refuseUnauthenticatedSecurityWrite(req, res, body.agent as Record<string, unknown>, { isCreate: false })) {
             return true;
           }
           const result = await apply.updateAgent(
@@ -3710,35 +3761,78 @@ export class WebApiRouter {
     return this.json(res, status, { ok: false, error: message });
   }
 
+  /** 本次请求的鉴权结论（闸门单源；未标注 = router 直调上下文） */
+  private authInfo(req: IncomingMessage): HttpAuthInfo | undefined {
+    return (this.authInfoOf ?? httpAuthInfo)(req);
+  }
+
+  /**
+   * 本次调用方是否宿主面（①信任模型收口，评审 BLOCKER-1 修复）：判据 = 闸门的
+   * **本次鉴权结论**，且**只认 console key 认证**（`kind==='apiKey'`）。
+   *
+   * 两维口径（勿混淆）：本判据管「宿主运维能力」（A2 族闸：重启/插件/技能/危险段/
+   * fleet/端点写/host agent 触达）——该族既定语义是「无认证部署拒收」（daemon 仅在
+   * 配置 apiKey 时给 `approverIdentity`，原判据下无钥部署即 503），故 `open`（无钥
+   * 部署）**不是**宿主面；身份/可见性族（sessions/agents 列表等「无头=宿主面」）
+   * 走 `resolveRequestUser` 的 §9.1 语义，不经本判据。
+   * 未标注（router 直调）fail-closed = 非宿主面。
+   */
+  private isHostFace(req: IncomingMessage): boolean {
+    return this.authInfo(req)?.kind === 'apiKey';
+  }
+
+  /**
+   * 宿主面判据的统一拒绝回执：registry 身份 = 403（已认证非授权，指引宿主控制台）；
+   * 其余 = 503 且原样回放各面存量文案（无认证部署语义不变）。
+   *
+   * @param res - 响应对象
+   * @param opts.unauthenticated - 503 分支的存量错误串（原样回放）
+   * @param opts.action - 403 分支的动作描述（registry 拒绝文案用）
+   * @returns 恒 true（调用方直接 return true）
+   */
+  private denyHostFace(
+    req: IncomingMessage,
+    res: ServerResponse,
+    opts: { unauthenticated: string; action: string },
+  ): true {
+    if (this.authInfo(req)?.kind === 'registry') {
+      this.json(res, 403, {
+        ok: false,
+        error: `registry_forbidden: ${opts.action} requires the host console (registry identity not accepted)`,
+      });
+    } else {
+      this.json(res, 503, { ok: false, error: opts.unauthenticated });
+    }
+    return true;
+  }
+
   /**
    * jobs/notifications 的 host 认证闸（arch/jobs.md §6，A2 构）：
-   * 无 console 时触达 host 生效模式 agent 的定时任务读写一律 503 fail-closed。
+   * 非宿主面触达 host 生效模式 agent 的定时任务读写一律拒（fail-closed）。
    * 判据单源：`gateway.getAgentEffectiveMode`（勿按配置字面量）。
    *
    * @returns true = 已拒（响应已写）
    */
-  private jobHostGate(res: ServerResponse, agentId: string | undefined): boolean {
-    if (this.approverIdentity) return false;
+  private jobHostGate(req: IncomingMessage, res: ServerResponse, agentId: string | undefined): boolean {
+    if (this.isHostFace(req)) return false;
     if (agentId && this.gateway.getAgentEffectiveMode(agentId) === 'host') {
-      this.json(res, 503, {
-        ok: false,
-        error:
+      return this.denyHostFace(req, res, {
+        unauthenticated:
           'security_host_agent_unauthenticated: scheduled-job access for a host-mode agent requires an authenticated console (configure apiKey)',
+        action: 'scheduled-job access for a host-mode agent',
       });
-      return true;
     }
     return false;
   }
 
-  /** 通知端点写操作认证闸（A2 口径：无 console key 部署拒写，防匿名改出站面） */
-  private endpointWriteGate(res: ServerResponse): boolean {
-    if (this.approverIdentity) return false;
-    this.json(res, 503, {
-      ok: false,
-      error:
+  /** 通知端点写操作认证闸（A2 口径：非宿主面拒写，防匿名/租户改出站面） */
+  private endpointWriteGate(req: IncomingMessage, res: ServerResponse): boolean {
+    if (this.isHostFace(req)) return false;
+    return this.denyHostFace(req, res, {
+      unauthenticated:
         'security_config_unauthenticated: notification endpoint writes require an authenticated console (configure apiKey)',
+      action: 'notification endpoint writes',
     });
-    return true;
   }
 
   /** 渠道实例错误映射：冲突/占用 409 / 未找到 404 / 参数 400 / 余 500（服务端故障不冒充 400） */
@@ -3870,12 +3964,13 @@ export class WebApiRouter {
    * @returns true = 已响应 503（调用方直接 return）；false = 放行
    */
   private refuseUnauthenticatedSecurityWrite(
+    req: IncomingMessage,
     res: ServerResponse,
     agentEntry: Record<string, unknown>,
     opts: { isCreate: boolean },
   ): boolean {
-    // 认证部署：持钥方 = 宿主管理身份，放行
-    if (this.approverIdentity) return false;
+    // 宿主面调用方：console key 持钥方 = 宿主管理身份，放行（判据=本次鉴权结论）
+    if (this.isHostFace(req)) return false;
 
     // A2 扩围（2026-11-27 拍板）：host 生效模式 agent 的**任何**写入都拒——
     // 「操作 host agent 必须认证」覆盖 persona/tools 等非安全键（劫持面：改写
@@ -3883,12 +3978,11 @@ export class WebApiRouter {
     // 写入：方向不可静态判定，按最坏方向拦，与 F-3 同则）。
     const entryId = typeof agentEntry.id === 'string' ? agentEntry.id : undefined;
     if (entryId && this.gateway.getAgentEffectiveMode(entryId) === 'host') {
-      this.json(res, 503, {
-        ok: false,
-        error:
+      return this.denyHostFace(req, res, {
+        unauthenticated:
           'security_host_agent_unauthenticated: modifying a host-mode agent requires an authenticated console (configure apiKey); unauthenticated deployments may only edit sandboxed agents',
+        action: 'modifying a host-mode agent',
       });
-      return true;
     }
 
     const ep = agentEntry.effectPolicy;
@@ -3905,47 +3999,43 @@ export class WebApiRouter {
       const effectiveAfter = ownModeAfter ?? globalMode;
       if (effectiveAfter === 'host') {
         if (ownModeAfter === 'host') {
-          this.json(res, 503, {
-            ok: false,
-            error:
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'security_config_unauthenticated: setting effectPolicy.mode=host (full privilege) requires an authenticated console (configure apiKey); unauthenticated deployments escalate via host restart only',
+            action: 'setting effectPolicy.mode=host (full privilege)',
           });
         } else {
           // 缺省/删键回落到全局 host：与显式设 host 同罪（A2）
-          this.json(res, 503, {
-            ok: false,
-            error:
+          return this.denyHostFace(req, res, {
+            unauthenticated:
               'security_config_unauthenticated: this write would leave the agent running with the global host default (full privilege); set effectPolicy.mode explicitly to a sandboxed mode (workspace|project|untrusted) or use an authenticated console (configure apiKey)',
+            action: 'leaving the agent on the global host default (full privilege)',
           });
         }
-        return true;
       }
     }
 
     // —— 读写面补集/加固面（F-3）：变更即拒（方向不可静态判定，按最坏方向拦）——
     if (epObj && ('pathDenylist' in epObj || 'refuseFinalSymlink' in epObj)) {
-      this.json(res, 503, {
-        ok: false,
-        error:
+      return this.denyHostFace(req, res, {
+        unauthenticated:
           'security_config_unauthenticated: changing effectPolicy.pathDenylist / refuseFinalSymlink (filesystem access surface, deny side) requires an authenticated console (configure apiKey); unauthenticated deployments change access surface via host restart only',
+        action: 'changing effectPolicy.pathDenylist / refuseFinalSymlink',
       });
-      return true;
     }
     if (epObj && 'transactionRoots' in epObj) {
-      this.json(res, 503, {
-        ok: false,
-        error:
+      return this.denyHostFace(req, res, {
+        unauthenticated:
           'security_config_unauthenticated: changing effectPolicy.transactionRoots (filesystem access roots) requires an authenticated console (configure apiKey); unauthenticated deployments change access roots via host restart only',
+        action: 'changing effectPolicy.transactionRoots',
       });
-      return true;
     }
     if ('workspace' in agentEntry) {
-      this.json(res, 503, {
-        ok: false,
-        error:
+      return this.denyHostFace(req, res, {
+        unauthenticated:
           'security_config_unauthenticated: changing workspace (filesystem access root) requires an authenticated console (configure apiKey); unauthenticated deployments change access roots via host restart only',
+        action: 'changing workspace',
       });
-      return true;
     }
     return false;
   }
@@ -4064,6 +4154,21 @@ export class WebApiRouter {
 
     // ── 公开端点：注册（一用户一租户）/ 登录 ──
     if (relativePath === '/registry/register' && method === 'POST') {
+      // 注册策略守卫（①信任模型收口，§9.4 方向 a；评审 MAJOR-1：身份判定单源 =
+      // resolveRequestUser，不在守卫里另起炉灶重解析 header）：建租户 = 平台级动作
+      // ——宿主面（无头=过闸必持 console key；无钥部署=全网可信存量语义）或平台
+      // admin 可注册。开放自助注册是未来显式产品旋钮，不随信任模型顺手打开；
+      // 首注册（=平台 admin）因此仍只可能来自宿主面，无裸网络抢占面。
+      const registerViewer = this.resolveRequestUser(req);
+      if (registerViewer === 'invalid') {
+        return this.json(res, 401, { ok: false, error: 'unauthorized: invalid X-Registry-Token' });
+      }
+      if (registerViewer !== 'host' && !registerViewer.isPlatformAdmin) {
+        return this.json(res, 403, {
+          ok: false,
+          error: 'registry_forbidden: tenant registration requires the host console or a platform admin',
+        });
+      }
       const body = await this.readBody(req);
       if (typeof body?.name !== 'string') {
         return this.json(res, 400, { ok: false, error: 'name is a required string' });
@@ -4082,8 +4187,30 @@ export class WebApiRouter {
         return this.json(res, 400, { ok: false, error: 'name is a required string' });
       }
       // 密码登录（product-onboarding.md §6）：(tenant, name) + password；失败一律 401
-      // invalid_credentials 不区分原因（防枚举，评审 M4）+ 失败退避（M5 最小限流）
+      // invalid_credentials 不区分原因（防枚举，评审 M4）+ 失败退避 + 按 IP 最小限速
+      // （BLOCKER-2：免密面收窄后口令登录是唯一裸网络入口；完整限流/锁定随安全面）
       if (typeof body?.password === 'string' && body.password) {
+        // 最小限速（评审 MAJOR-2 修复）：按 IP 窗口计数，**在飞也计数**（并发爆破
+        // 不绕上限）；成功只撤本次在飞计数、**不清桶**（防「9 失败夹 1 成功」重置）。
+        // 粒度如实分档：按 IP 不按账号——NAT/反代共享出口会连坐（60s 窗口自愈），
+        // 按账号+IP 双计数/锁定随安全面（auth 为演练级，M12 注记）。
+        const loginIp = req.socket?.remoteAddress || 'unknown';
+        const now = Date.now();
+        let slot = this.loginFailures.get(loginIp);
+        if (!slot || now - slot.windowStart >= 60_000) {
+          if (this.loginFailures.size > 1000) {
+            // 防旋转 IP 撑爆内存：开新桶时顺手清过窗条目（审计价值在账本，不在本计数器）
+            for (const [ip, s] of this.loginFailures) {
+              if (now - s.windowStart >= 60_000) this.loginFailures.delete(ip);
+            }
+          }
+          slot = { count: 0, windowStart: now };
+          this.loginFailures.set(loginIp, slot);
+        }
+        if (slot.count >= 10) {
+          return this.json(res, 429, { ok: false, error: 'rate_limited' });
+        }
+        slot.count += 1;
         const authed = await registry.authenticate({
           ...(typeof body?.tenant === 'string' && body.tenant ? { tenant: body.tenant } : {}),
           name: body.name,
@@ -4093,15 +4220,20 @@ export class WebApiRouter {
           await new Promise((r) => setTimeout(r, 500)); // 简单退避；完整限流随安全面
           return this.json(res, 401, { ok: false, error: 'invalid_credentials' });
         }
+        slot.count -= 1; // 成功只撤本次在飞计数，不清桶（窗口到期自愈）
         return this.json(res, 200, {
           ok: true,
           data: { user: authed, token: registry.issueToken(authed.userId, 30 * 24 * 3600 * 1000) },
         });
       }
-      // 免密名登录：仅 loopback + 未设密码用户（M12：远程一律 401，不发「用户名存在」信号）
+      // 免密名登录（BLOCKER-2 收口，①信任模型）：**宿主面凭证前提** + 严格 loopback。
+      // 反代部署下外部请求 remoteAddress 全是 127.0.0.1，loopback 启发式单独守不住
+      // 免密签发（首注册平台 admin 可被冒名取 token）——host-face（console key / 无钥
+      // 部署）是真闸，loopback 只是纵深。`remote === ''` 一律不认（fail-closed，防
+      // unix socket/代理注入）。M12 远程一律 401 不变，不发「用户名存在」信号。
       const remote = req.socket?.remoteAddress ?? '';
-      const isLoopback = remote === '' || remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
-      const user = isLoopback ? registry.getUserByName(body.name) : undefined;
+      const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+      const user = isLoopback && this.isHostFace(req) ? registry.getUserByName(body.name) : undefined;
       // E4 三闸①（登录拒）：disabled 账号即便免密名登录也拒（同 401 invalid_credentials，防枚举）
       if (!user || user.status === 'disabled' || registry.hasPassword(user.userId)) {
         await new Promise((r) => setTimeout(r, 500));

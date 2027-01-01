@@ -53,7 +53,7 @@ function makeGateway() {
 describe('WebApiRouter /fleet ops surface (MAJ-4)', () => {
   it('GET /fleet returns status', async () => {
     const gw = makeGateway();
-    const router = new WebApiRouter({ gateway: gw as never });
+    const router = new WebApiRouter({ gateway: gw as never, authInfoOf: () => ({ kind: 'apiKey' }) });
     const { res, done } = makeRes();
     await router.handle(makeReq('GET', '/api/v1/fleet'), res);
     const out = await done;
@@ -64,7 +64,7 @@ describe('WebApiRouter /fleet ops surface (MAJ-4)', () => {
 
   it('POST /fleet/spawn validates and delegates', async () => {
     const gw = makeGateway();
-    const router = new WebApiRouter({ gateway: gw as never });
+    const router = new WebApiRouter({ gateway: gw as never, authInfoOf: () => ({ kind: 'apiKey' }) });
 
     const bad = makeRes();
     await router.handle(makeReq('POST', '/api/v1/fleet/spawn', { version: 'v1' }), bad.res);
@@ -82,7 +82,7 @@ describe('WebApiRouter /fleet ops surface (MAJ-4)', () => {
 
   it('POST /fleet/promote delegates and returns status', async () => {
     const gw = makeGateway();
-    const router = new WebApiRouter({ gateway: gw as never });
+    const router = new WebApiRouter({ gateway: gw as never, authInfoOf: () => ({ kind: 'apiKey' }) });
     const { res, done } = makeRes();
     await router.handle(makeReq('POST', '/api/v1/fleet/promote', { version: 'v2' }), res);
     const out = await done;
@@ -92,7 +92,7 @@ describe('WebApiRouter /fleet ops surface (MAJ-4)', () => {
 
   it('POST /fleet/rollback delegates; /fleet/drain delegates', async () => {
     const gw = makeGateway();
-    const router = new WebApiRouter({ gateway: gw as never });
+    const router = new WebApiRouter({ gateway: gw as never, authInfoOf: () => ({ kind: 'apiKey' }) });
 
     const rb = makeRes();
     await router.handle(makeReq('POST', '/api/v1/fleet/rollback', { version: 'v1', buildRef: '/r' }), rb.res);

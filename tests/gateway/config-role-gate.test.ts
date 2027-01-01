@@ -81,6 +81,7 @@ function makeRouter(): WebApiRouter {
     gateway,
     configApply: stubApply as unknown as ConfigApplyService,
     approverIdentity: 'host',
+    authInfoOf: () => ({ kind: 'apiKey' }),
   });
 }
 

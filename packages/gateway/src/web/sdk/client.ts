@@ -2669,8 +2669,8 @@ export class OctopiClient {
   /** 拉取已 release 文件字节 */
   async fetchSessionFile(sessionId: string, fileId: string): Promise<Response> {
     const url = `${this.restBase}/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(fileId)}`;
-    const headers: Record<string, string> = {};
-    if (this.options.apiKey) headers.Authorization = `Bearer ${this.options.apiKey}`;
+    // 头拼装单源 buildHeaders（含 X-Registry-Token：租户不持 console key 也可下载，评审 NIT-1）
+    const headers = this.buildHeaders();
     const response = await fetch(url, { headers });
     // 字节流响应不过 parseJsonAuthAware——401 在此旁读 clone() 归因上报
     // （不消费原 Response body，原样交调用方；不吞状态）
@@ -3984,7 +3984,8 @@ export class OctopiClient {
    */
   async registryLogin(payload: { name: string; password: string; tenant?: string }): Promise<string> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
-    // M-12：apiKey 闸对 /api/v1 全量前置——登录请求也须带 Authorization
+    // /registry/login 已豁免 apiKey 闸（①信任模型收口）：租户不持 console key 也可换发
+    // token；带 Authorization 仅当持有 key（免密名登录的宿主面前提也走它）
     if (this.options.apiKey) headers.Authorization = `Bearer ${this.options.apiKey}`;
     const res = await fetch(`${this.options.baseUrl}${this.options.restPath ?? '/api/v1'}/registry/login`, {
       method: 'POST',

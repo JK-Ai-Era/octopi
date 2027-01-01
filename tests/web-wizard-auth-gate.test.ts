@@ -97,12 +97,15 @@ describe('Web 向导面鉴权（自鉴权豁免）', () => {
     expect(res.status).toBe(401);
   });
 
-  test('router 声明的自鉴权前缀从 basePath 派生（单源，无硬编码漂移）', () => {
+  test('router 声明的闸门豁免前缀从 basePath 派生（单源，无硬编码漂移）', () => {
     const router = new WebApiRouter({
       gateway: { getRegisteredAgents: () => [] } as unknown as ConstructorParameters<typeof WebApiRouter>[0]['gateway'],
         basePath: '/api/v1',
     });
-    expect(router.selfAuthPathPrefixes()).toEqual(['/api/v1/onboarding']);
+    // 闸门豁免面 = 向导自鉴权面 + registry 登录面（①信任模型收口）；
+    // 向导分派谓词仍只认 SELF_AUTH_PATHS（两判据分源，不混用）
+    expect(router.gateExemptPathPrefixes()).toEqual(['/api/v1/onboarding', '/api/v1/registry/login']);
+    expect(WebApiRouter.SELF_AUTH_PATHS).toEqual(['/onboarding']);
   });
 });
 

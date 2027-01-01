@@ -67,7 +67,7 @@ function makeRouter(opts: {
   return new WebApiRouter({
     gateway: {} as unknown as Gateway,
     configApply: stubApply as unknown as ConfigApplyService,
-    ...(opts.identity === undefined ? {} : { approverIdentity: opts.identity }),
+    ...(opts.identity === undefined ? {} : { approverIdentity: opts.identity, authInfoOf: () => ({ kind: 'apiKey' as const }) }),
   });
 }
 

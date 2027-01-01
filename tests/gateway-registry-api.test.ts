@@ -18,7 +18,7 @@ interface CallResult {
 
 async function call(
   router: WebApiRouter,
-  opts: { method: string; url: string; body?: unknown; token?: string },
+  opts: { method: string; url: string; body?: unknown; token?: string; remote?: string },
 ): Promise<CallResult> {
   const payload = opts.body === undefined ? '' : JSON.stringify(opts.body);
   const headers: Record<string, string> = { host: 'localhost' };
@@ -27,6 +27,7 @@ async function call(
     url: opts.url,
     method: opts.method,
     headers,
+    socket: { remoteAddress: opts.remote ?? '' },
     async *[Symbol.asyncIterator]() {
       if (payload) yield Buffer.from(payload);
     },
@@ -50,14 +51,22 @@ async function call(
   return { status, body };
 }
 
-function routerWith(registry: RegistryService | undefined): WebApiRouter {
+function routerWith(
+  registry: RegistryService | undefined,
+  authInfoOf?: () => { kind: string } | undefined,
+): WebApiRouter {
   const stub = {
     getRegistry: () => registry,
     // T2 运行时桥钩子（无桥宿主形态：数据面可用、不产运行时）
     attachRegistryAgent: async () => true,
     detachRegistryAgent: () => {},
   };
-  return new WebApiRouter({ gateway: stub as unknown as Gateway });
+  return new WebApiRouter({
+    gateway: stub as unknown as Gateway,
+    // 身份显式声明（①信任模型 fail-closed）：本文件默认=宿主控制台调用；
+    // 免密直登负例传 () => ({ kind: 'none' }) 验证宿主面前提（BLOCKER-2 锚）
+    authInfoOf: authInfoOf ?? (() => ({ kind: 'apiKey' })),
+  } as never);
 }
 
 describe('WebApiRouter /registry — 注册/登录（一用户一租户）', () => {
@@ -84,9 +93,109 @@ describe('WebApiRouter /registry — 注册/登录（一用户一租户）', () 
     expect(dup.status).toBe(409);
   });
 
+  it('注册策略（①信任模型收口）：普通 registry 身份不得建租户；平台 admin / 宿主面可', async () => {
+    // 首注册（宿主面，无头）→ 平台 admin
+    const first = await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'boss' } });
+    expect(first.status).toBe(201);
+    const boss = first.body?.data as { user: { isPlatformAdmin: boolean }; token: string };
+    expect(boss.user.isPlatformAdmin).toBe(true);
+
+    // 宿主面引荐第二个租户 → 普通用户
+    const second = await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'mallory' } });
+    expect(second.status).toBe(201);
+    const mallory = second.body?.data as { user: { isPlatformAdmin: boolean }; token: string };
+    expect(mallory.user.isPlatformAdmin).toBe(false);
+
+    // 普通 registry 身份建租户 → 403（建租户=平台级动作）
+    const denied = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/register',
+      body: { name: 'evil' },
+      token: mallory.token,
+    });
+    expect(denied.status).toBe(403);
+
+    // 坏凭证在场 → 401 fail-loud（不落回宿主面语义）
+    const bad = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/register',
+      body: { name: 'evil' },
+      token: 'nope',
+    });
+    expect(bad.status).toBe(401);
+
+    // 平台 admin registry 身份 → 可引荐注册
+    const invited = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/register',
+      body: { name: 'invitee' },
+      token: boss.token,
+    });
+    expect(invited.status).toBe(201);
+  });
+
+  it('免密名登录宿主面前提（BLOCKER-2）：非宿主面身份一律 401，不发「用户名存在」信号', async () => {
+    await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'boss' } });
+    const anonRouter = routerWith(registry, () => ({ kind: 'none' }));
+    // 反代形态（remoteAddress=127.0.0.1）也拦：loopback 启发式不再是真闸
+    const res = await call(anonRouter, {
+      method: 'POST',
+      url: '/api/v1/registry/login',
+      body: { name: 'boss' },
+      remote: '127.0.0.1',
+    });
+    expect(res.status).toBe(401);
+    expect(res.body?.error).toBe('invalid_credentials');
+  });
+
+  it('口令登录限速（MAJOR-2 锚）：10 次失败后 429；成功不清桶（9 失败夹 1 成功不重置）', async () => {
+    await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'victim' } });
+    const reg2 = await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'holder' } });
+    const holder = reg2.body?.data as { user: { userId: string } };
+    await registry.setUserPassword(holder.user.userId as never, 'pw-1');
+
+    // 9 次错密（同 IP 桶，在飞计数）
+    for (let i = 0; i < 9; i++) {
+      const res = await call(router, {
+        method: 'POST',
+        url: '/api/v1/registry/login',
+        body: { name: 'victim', password: 'nope' },
+        remote: '203.0.113.9',
+      });
+      expect(res.status).toBe(401);
+    }
+    // 一次成功不得清空 IP 桶（防「9 失败夹 1 成功」无限爆破）
+    const ok = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/login',
+      body: { name: 'holder', password: 'pw-1' },
+      remote: '203.0.113.9',
+    });
+    expect(ok.status).toBe(200);
+    const tenth = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/login',
+      body: { name: 'victim', password: 'nope' },
+      remote: '203.0.113.9',
+    });
+    expect(tenth.status).toBe(401);
+    const limited = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/login',
+      body: { name: 'victim', password: 'nope' },
+      remote: '203.0.113.9',
+    });
+    expect(limited.status).toBe(429);
+  }, 60_000);
+
   it('POST /registry/login 名登录（loopback）→ token 可用；未知/远程 → 401 防枚举', async () => {
     await call(router, { method: 'POST', url: '/api/v1/registry/register', body: { name: 'alice' } });
-    const login = await call(router, { method: 'POST', url: '/api/v1/registry/login', body: { name: 'alice' } });
+    const login = await call(router, {
+      method: 'POST',
+      url: '/api/v1/registry/login',
+      body: { name: 'alice' },
+      remote: '127.0.0.1',
+    });
     expect(login.status).toBe(200);
     const { token } = login.body?.data as { token: string };
     const me = await call(router, { method: 'GET', url: '/api/v1/registry/me', token });

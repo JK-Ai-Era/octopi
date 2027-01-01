@@ -61,11 +61,13 @@ export interface HttpAdapterOptions {
    */
   apiKeyExemptPaths?: string[];
   /**
-   * 租户身份解析（§9.1-3，T4b）：auth 消息可附带 `registryToken`（registry token
-   * 会话）转为租户身份连接——此后订阅受租户收口。无 registryToken = 宿主面
-   * （全量可见是其正确语义）；坏凭证回 null，fail-loud 拒连。
+   * registry 身份解析（§9.1-3，T4b；①信任模型收口后 HTTP 闸与 WS auth 帧共用）：
+   * token 有效回身份、无效回 null（fail-loud 拒绝，绝不落回宿主面）。
+   * WS：auth 消息附带 `registryToken` 转为租户身份连接，订阅受租户收口；
+   * HTTP：`X-Registry-Token` 是租户侧主凭证（租户不持 console key，§9.4 方向 a），
+   * 有效即过闸，但永远不是宿主面。
    */
-  resolveWsIdentity?: (registryToken: string) => Promise<WsTenantIdentity | null> | WsTenantIdentity | null;
+  resolveRegistryIdentity?: (registryToken: string) => Promise<WsTenantIdentity | null> | WsTenantIdentity | null;
   /** 订阅授权（租户身份连接的 session/agent 订阅校验；平台 admin 由实现方豁免） */
   canSubscribe?: (
     target: { sessionId?: string; agentId?: string },
@@ -102,10 +104,49 @@ export interface WsTenantIdentity {
   userId: string;
 }
 
+/**
+ * HTTP 请求的鉴权结论（闸门解析一次写入 req；下游按标注判宿主面/registry 身份，
+ * 不得重判凭证——「是否宿主面」是安全判据，收敛到闸门单源）。
+ *
+ * - `open`：无 apiKey 部署（全网可信——身份/可见性族的「无头=宿主面」存量语义；
+ *   **宿主运维闸不认此项**：A2 族既定「无认证部署拒收」，`open` ≠ console key，
+ *   见 router `isHostFace`。token 收窄发生在 router/WS 层，本层短路不解析）
+ * - `apiKey`：console key 持有者（**宿主面能力**；§9.4 方向 a：租户不持 console key）。
+ *   `registry` = 同请求携带的有效租户身份（key + token 双凭证：宿主面能力 + 租户收窄并存）
+ * - `registry`：仅有效 X-Registry-Token（租户身份；永远不是宿主面）
+ * - `none`：无凭证（只出现在自鉴权面的标注；其余面在闸门即 401）
+ * - `badRegistry`：X-Registry-Token 在场但无效——**一律 401（含持钥者）**，与 router
+ *   「该头在场则坏凭证 401」（§9.1）同判；自鉴权面上本注解仅供信息（放行换票场景）。
+ */
+export type HttpAuthInfo =
+  | { kind: 'open' }
+  | { kind: 'apiKey'; registry?: WsTenantIdentity }
+  | { kind: 'registry'; identity: WsTenantIdentity }
+  | { kind: 'none' }
+  | { kind: 'badRegistry' };
+
+const HTTP_AUTH = Symbol('octopi.http.authInfo');
+
+/**
+ * 读取请求的鉴权标注（闸门写入；自鉴权面为 best-effort 标注）。
+ *
+ * @param req - HTTP 请求
+ * @returns 鉴权结论；未过闸且未标注时 undefined
+ */
+export function httpAuthInfo(req: IncomingMessage): HttpAuthInfo | undefined {
+  return (req as IncomingMessage & { [HTTP_AUTH]?: HttpAuthInfo })[HTTP_AUTH];
+}
+
+function setHttpAuthInfo(req: IncomingMessage, info: HttpAuthInfo): void {
+  (req as IncomingMessage & { [HTTP_AUTH]?: HttpAuthInfo })[HTTP_AUTH] = info;
+}
+
 interface WsSession {
   ws: WS;
   /** 是否已通过消息认证 */
   authenticated: boolean;
+  /** 认证通道（A2 host 认证面判据：只有 console key 认证的连接可触达 host 目标） */
+  authedVia?: 'apiKey' | 'registry';
   /** 租户身份（auth 消息携带 registryToken 时解析；无 = 宿主面） */
   identity?: WsTenantIdentity;
   sessionId?: string;
@@ -196,8 +237,8 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
   /** 欢迎消息扩展（由 Gateway 注册，返回额外数据合并到欢迎消息）。
    * 入参 = 本次下发时的连接身份：undefined=宿主面（全量），租户身份=按可见性收窄。 */
   onWelcome?: (identity?: WsTenantIdentity) => Record<string, unknown>;
-  /** 租户身份解析（auth.registryToken → 身份，§9.1-3） */
-  private readonly resolveWsIdentity?: HttpAdapterOptions['resolveWsIdentity'];
+  /** registry 身份解析（X-Registry-Token → 身份，§9.1-3；HTTP 闸与 WS auth 共用） */
+  private readonly resolveRegistryIdentity?: HttpAdapterOptions['resolveRegistryIdentity'];
   /** 订阅授权（租户身份连接的 session/agent 订阅校验） */
   private readonly canSubscribe?: HttpAdapterOptions['canSubscribe'];
   /** host 目标判定（A2 host 认证面：无认证 chat 触达 host 拒收） */
@@ -212,7 +253,7 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
     this.enableWebSocket = options.enableWebSocket ?? true;
     this.healthExtras = options.healthExtras;
     this.apiKey = options.apiKey;
-    this.resolveWsIdentity = options.resolveWsIdentity;
+    this.resolveRegistryIdentity = options.resolveRegistryIdentity;
     this.canSubscribe = options.canSubscribe;
     this.isHostEffectTarget = options.isHostEffectTarget;
     this.apiKeyExemptPaths = options.apiKeyExemptPaths ?? [];
@@ -262,14 +303,28 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
       // 匹配按「路径段」而非裸前缀：/api/v1/onboarding 只放行它本身与其子路径，
       // 不放行 /api/v1/onboardingX 这类同前缀异路径（否则豁免会随命名扩散）。
       const selfAuth = this.apiKeyExemptPaths.some((p) => isSameOrSubPath(req.url ?? '', p));
-      if (!selfAuth && !this.checkAuth(req, res)) return;
+      if (selfAuth) {
+        // 自鉴权面只标注不拒绝（登录面带着陈旧 token 来换新 token 也须放行），
+        // 下游按标注判「是否宿主面」（安全判据单源在闸门，勿在下游重判凭证）
+        setHttpAuthInfo(req, await this.resolveAuthInfo(req));
+      } else if (!(await this.checkAuth(req, res))) {
+        return;
+      }
 
       if (this.onRequest) {
         const handled = await this.onRequest(req, res);
         if (handled) return;
       }
 
+      // 内置面宿主面收口（①信任模型：过闸≠宿主）：/metrics 与 POST /messages 是
+      // 宿主信任面（E2 准入按宿主主体），registry 身份拒收——租户聊天走 WS 身份通道
+      const authInfo = httpAuthInfo(req);
       if (req.method === 'GET' && req.url === '/metrics') {
+        if (authInfo?.kind === 'registry') {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'forbidden: /metrics is host console only (registry identity not accepted)' }));
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           connections: this.wsSessions.size,
@@ -281,6 +336,11 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
       }
 
       if (req.method === 'POST' && req.url === this.path) {
+        if (authInfo?.kind === 'registry') {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'forbidden: POST /messages is host console only (registry identity not accepted)' }));
+          return;
+        }
         try {
           const body = await this.readBody(req);
           const message: ChannelMessage = {
@@ -542,7 +602,7 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
       // 「请求租户收口却静默落宿主全量」是提权方向，不允许（与 apiKey 闸解耦：
       // 无 apiKey 的本地部署也要守这条）
       if (typeof msg.registryToken === 'string' && msg.registryToken.trim()) {
-        const identity = await this.resolveWsIdentity?.(msg.registryToken.trim()) ?? null;
+        const identity = await this.resolveRegistryIdentity?.(msg.registryToken.trim()) ?? null;
         if (!identity) {
           // credential = 机器可读的失效凭据类别（客户端据此清缓存回登录，不靠文案嗅探）
           session.ws.send(JSON.stringify({ type: 'error', message: 'Unauthorized: invalid registryToken', credential: 'registryToken' }));
@@ -553,12 +613,32 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
       }
       if (this.apiKey && typeof msg.token === 'string' && safeEqual(msg.token, this.apiKey)) {
         session.authenticated = true;
+        session.authedVia = 'apiKey';
         const authOk: Record<string, unknown> = {
           type: 'auth_ok',
           ...(session.identity ? { tenantScoped: true } : {}),
         };
         // 认证完成后补发欢迎扩展（未认证枚举收口）：按连接身份收窄——
         // 宿主面全量 / 租户身份按 listAgents 可见性（gateway 侧过滤）
+        if (this.onWelcome) {
+          try {
+            Object.assign(authOk, this.onWelcome(session.identity));
+          } catch (err) {
+            console.warn('[WS] welcome extension failed:', err);
+          }
+        }
+        session.ws.send(JSON.stringify(authOk));
+      } else if (this.apiKey && session.identity) {
+        // ①信任模型收口（§9.4 方向 a）：registry 身份是租户侧主凭证——有效
+        // registryToken 即租户身份连接（tenantScoped），租户不持 console key。
+        // authedVia='registry'：A2 host 认证面判据据此拒收 host 目标（租户驱动
+        // host 生效 agent 是提权方向）。坏 registryToken 已在上方 fail-loud 拒连。
+        session.authenticated = true;
+        session.authedVia = 'registry';
+        const authOk: Record<string, unknown> = {
+          type: 'auth_ok',
+          tenantScoped: true,
+        };
         if (this.onWelcome) {
           try {
             Object.assign(authOk, this.onWelcome(session.identity));
@@ -589,12 +669,13 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
     }
 
     if (msg.type === 'chat') {
-      // A2 host 认证面（2026-11-27 拍板）：host 生效模式 agent 的一切操作
-      // （含发消息）都要认证。WS chat 是发消息主通道；无 apiKey 部署人人可信
-      // （authenticated 初值 = !apiKey），触达 host 目标一律拒收；有 apiKey
-      // 部署能走到这的都是持钥方（token 闸前置），放行。目标解析从严：连接
-      // 已绑 agent 与本帧目标/会话归属任一为 host 即拒。
-      if (!this.apiKey) {
+      // A2 host 认证面（2026-11-27 拍板；①信任模型收口后判据收严）：host 生效
+      // 模式 agent 的一切操作（含发消息）都要**宿主面认证**——只有 console key
+      // 认证的连接（authedVia='apiKey'）可触达 host 目标。无 apiKey 部署人人可信
+      // （authenticated 初值 = !apiKey）→ 一律拒收；registry 身份连接（租户不持
+      // key，§9.4 方向 a）同样拒收——租户驱动 host 生效 agent 是提权方向。
+      // 目标解析从严：连接已绑 agent 与本帧目标/会话归属任一为 host 即拒。
+      if (!(this.apiKey && session.authedVia === 'apiKey')) {
         const boundAgentId = msg.agentId ?? session.agentId;
         const hostTarget = await this.isHostEffectTarget?.({
           ...(boundAgentId ? { agentId: String(boundAgentId) } : {}),
@@ -604,8 +685,12 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
           session.ws.send(
             JSON.stringify({
               type: 'error',
+              // MINOR-2：按拒绝原因分叉——registry 身份被拒时指引「宿主控制台」，
+              // 不误导去「配 apiKey」（该部署已有 apiKey，方向错了）
               message:
-                'Forbidden: host-mode agents require an authenticated console (configure apiKey)',
+                session.authedVia === 'registry'
+                  ? 'Forbidden: host-mode agents require the host console (registry identity not accepted)'
+                  : 'Forbidden: host-mode agents require an authenticated console (configure apiKey)',
               credential: 'hostAgent',
             }),
           );
@@ -725,21 +810,51 @@ export class HttpChannelAdapter implements StreamingChannelAdapter {
   }
 
   /**
-   * 检查 Authorization: Bearer <apiKey> 头
+   * 解析请求鉴权结论（MAJOR-1 一致性：token 在场先判——坏凭证一律 401（含持钥者），
+   * 与 router「该头在场则坏凭证 401」（§9.1）同判；好凭证按 key 有无分宿主面能力）。
+   *
+   * @returns 鉴权结论
+   */
+  private async resolveAuthInfo(req: IncomingMessage): Promise<HttpAuthInfo> {
+    if (!this.apiKey) return { kind: 'open' };
+    const authHeader = req.headers.authorization ?? '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const keyValid = safeEqual(bearer, this.apiKey);
+    const raw = req.headers['x-registry-token'];
+    const registryToken = (typeof raw === 'string' ? raw : '').trim();
+    if (registryToken) {
+      const identity = (await this.resolveRegistryIdentity?.(registryToken)) ?? null;
+      if (!identity) return { kind: 'badRegistry' };
+      return keyValid ? { kind: 'apiKey', registry: identity } : { kind: 'registry', identity };
+    }
+    return keyValid ? { kind: 'apiKey' } : { kind: 'none' };
+  }
+
+  /**
+   * 单一鉴权闸门的凭证判定（§9.4 方向 a：宿主面 ⇔ console key；租户侧主凭证
+   * = X-Registry-Token，租户不持 console key）。有效 registry token 即过闸，但
+   * 永远不是宿主面——「无 X-Registry-Token = 宿主面」的前提由本闸收紧：走到
+   * 下游的无头请求必然持 console key（multi-tenancy.md §9.1 修订语义）。
+   *
    * @returns true 如果认证通过，false 如果已发送 401 响应
    */
-  private checkAuth(req: IncomingMessage, res: ServerResponse): boolean {
-    if (!this.apiKey) return true;
-
-    const authHeader = req.headers.authorization ?? '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-
-    if (!safeEqual(token, this.apiKey)) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Unauthorized: invalid or missing API key' }));
-      return false;
+  private async checkAuth(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const info = await this.resolveAuthInfo(req);
+    setHttpAuthInfo(req, info);
+    switch (info.kind) {
+      case 'open':
+      case 'apiKey':
+      case 'registry':
+        return true;
+      case 'badRegistry':
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unauthorized: invalid X-Registry-Token' }));
+        return false;
+      case 'none':
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Unauthorized: invalid or missing API key' }));
+        return false;
     }
-    return true;
   }
 
   private readBody(req: any): Promise<any> {

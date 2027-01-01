@@ -6,6 +6,17 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.13 (2027-01-01)
+
+### feat(gateway): trust-model closure — host face ⇔ console key; tenants authenticate by registry token only (config-governance §9.4 方向 a)
+
+- Gate (`protocols/http.ts`) dual-channel admission: console key = host face; valid `X-Registry-Token` = tenant identity (`resolveRegistryIdentity` shared by HTTP gate and WS auth frames). Bad credential → 401 fail-loud **including key bearers** (「该头在场则坏凭证 401」aligned across gate and router). The "no header = host face" premise is now gate-enforced: headerless requests past the gate necessarily hold the console key.
+- WS: `registryToken`-only auth = tenant connection (`authedVia='registry'`); A2 host gate tightened — host-target chat requires a console-key-authenticated connection.
+- "Gate-passed = host" consumer sweep (independent review del-4738bd20 + re-review del-7a4a2605): router `approverIdentity` (config-state) authorization criteria replaced by `isHostFace(req)` (per-request auth conclusion, `authInfoOf` DI, unannotated = fail-closed) across service/restart, fleet (previously ungated), plugin toggle/config, skills review/enable, jobs (`jobHostGate`), notification endpoints & channel instances (`endpointWriteGate`), security-key writes (`refuseUnauthenticatedSecurityWrite`), danger-section writes, config rollback, host session/run faces; visibility/redaction criteria on the same axis; `/health` agents tenant-filtered like `GET /agents`. `denyHostFace` unified (registry = 403 `registry_forbidden`, unauthenticated = 503 legacy copy). **`isHostFace` accepts only `kind==='apiKey'`** — keyless (`open`) deployments keep the established "unauthenticated deployments refused" semantics (re-review BLOCKER-1).
+- `/registry/login` gate-exempt (password = own credential); passwordless name-login requires host face + strict loopback (`remote===''` fail-closed); password login per-IP rate limit (in-flight counting; success never clears the bucket).
+- `/registry/register` policy guard: host face or platform admin (identity single-source `resolveRequestUser`; "first registration has no bare-network grab surface" holds for apiKey deployments only — documented). SDK `fetchSessionFile` uses `buildHeaders()` (registryToken included).
+- Tests: `host-face-gate` (23-face registry-403 sweep + 23-face open-503 + fail-closed + /health filter), `trust-model-gate` (gate matrix, built-in faces, WS, A2, real-wired exemption, keyless end-to-end), `registry-api` (register policy, name-login prerequisite, rate-limit anchors).
+
 ## v0.163.12 (2027-01-01)
 
 ### fix(config): host self-privilege boundary — drift coverage widened, attest chain scoped, dead security keys refused at startup

@@ -85,7 +85,11 @@ function fakeGateway(overrides: Partial<Record<string, unknown>> = {}): Gateway 
 }
 
 function routerFor(gateway: Gateway, opts: { approverIdentity?: string } = {}): WebApiRouter {
-  return new WebApiRouter({ gateway, ...opts } as never);
+  return new WebApiRouter({
+    gateway,
+    ...opts,
+    ...(opts.approverIdentity ? { authInfoOf: () => ({ kind: 'apiKey' as const }) } : {}),
+  } as never);
 }
 
 describe('通知端点管理面（§3.2）', () => {
