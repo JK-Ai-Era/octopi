@@ -17,10 +17,9 @@ import { MIN_ADMIN_PASSWORD_LENGTH, checkAdminPassword } from './password-policy
 import type { ProductLang, LocalizedText } from './i18n.js';
 import { pickLocalized } from './i18n.js';
 
-/** 向导步骤 id（product-onboarding.md §3 八步；api-key 并入 provider 页——同一概念：接入这条模型服务） */
+/** 向导步骤 id（product-onboarding.md §3 七步；api-key 并入 provider 页——同一概念：接入这条模型服务） */
 export type OnboardingStepId =
   | 'welcome'
-  | 'init-mode'
   | 'deployment-mode'
   | 'provider'
   | 'model'
@@ -28,10 +27,9 @@ export type OnboardingStepId =
   | 'services'
   | 'first-chat';
 
-/** 步骤序（`init-mode` 仅在 Web 向导可用时呈现——CLI 先行期只有命令行一条道） */
+/** 步骤序（2027-01-02 移除 init-mode 步：`--web` 与终端入口本身已选定初始化方式，无需再问） */
 export const ONBOARDING_STEPS: readonly OnboardingStepId[] = [
   'welcome',
-  'init-mode',
   'deployment-mode',
   'provider',
   'model',
@@ -39,9 +37,6 @@ export const ONBOARDING_STEPS: readonly OnboardingStepId[] = [
   'services',
   'first-chat',
 ];
-
-/** 初始化方式 */
-export type InitMode = 'cli' | 'web';
 
 /** 部署模式（§4） */
 export type DeploymentMode = 'personal' | 'organization' | 'multi-organization';
@@ -84,7 +79,6 @@ export const DEPLOYMENT_MODES: readonly DeploymentModeChoice[] = [
 /** 向导收集的选择（渲染器逐步填充） */
 export interface OnboardingChoices {
   lang: ProductLang;
-  initMode: InitMode;
   deploymentMode: DeploymentMode;
   /** 模式②③的 admin 密码（明文仅存于内存，落盘即 scrypt，不进配置） */
   adminPassword?: string;
@@ -156,8 +150,6 @@ export function validateStep(step: OnboardingStepId, choices: OnboardingChoices)
   switch (step) {
     case 'welcome':
       return choices.lang ? '' : zh ? '请选择语言' : 'Pick a language';
-    case 'init-mode':
-      return choices.initMode ? '' : zh ? '请选择初始化方式' : 'Pick an init mode';
     case 'deployment-mode': {
       const mode = choices.deploymentMode as string;
       if (!mode) return zh ? '请选择部署模式' : 'Pick a deployment mode';
@@ -289,7 +281,6 @@ export function providerChoices(): readonly import('./model-presets.js').Provide
  */
 const ONBOARDING_CHOICE_FIELDS: ReadonlyArray<keyof OnboardingChoices> = [
   'lang',
-  'initMode',
   'deploymentMode',
   'orgName',
   'providerId',

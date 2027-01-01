@@ -192,7 +192,6 @@ function probeLabels(zh: boolean): ProbeLabels {
 async function runInteractive(opts: RunOnboardingOptions): Promise<OnboardingResult> {
   const choices: OnboardingChoices = {
     lang: 'zh',
-    initMode: 'cli',
     deploymentMode: 'personal',
     providerId: opts.provider ?? 'deepseek',
     modelId: opts.model ?? '',
@@ -266,11 +265,6 @@ export async function runStep(
       );
       if (picked === '__back__') return { event: { kind: 'back' } };
       choices.lang = picked === 'en' ? 'en' : 'zh';
-      return { event: { kind: 'next' } };
-    }
-    case 'init-mode': {
-      // CLI 先行期只有命令行一条道（Web 渲染器批 2 起打开）；--web 已在入口 fail-loud
-      choices.initMode = 'cli';
       return { event: { kind: 'next' } };
     }
     case 'deployment-mode': {
@@ -548,7 +542,6 @@ export async function runStep(
 async function runNonInteractive(opts: RunOnboardingOptions): Promise<OnboardingResult> {
   const choices: OnboardingChoices = {
     lang: (process.env.OCTOPI_LANG as ProductLang | undefined) === 'en' ? 'en' : 'zh',
-    initMode: 'cli',
     deploymentMode: (process.env.OCTOPI_DEPLOYMENT_MODE as DeploymentMode | undefined) ?? 'personal',
     providerId: opts.provider ?? 'ollama',
     modelId: opts.model ?? '',

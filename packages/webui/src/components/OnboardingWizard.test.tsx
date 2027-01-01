@@ -32,9 +32,9 @@ function makeRender(over: Render = {}): Render {
     step: 'deployment-mode',
     completed: false,
     aborted: false,
-    stepIndex: 3,
-    stepCount: 9,
-    choices: { lang: 'zh', initMode: 'cli', deploymentMode: 'personal' },
+    stepIndex: 2,
+    stepCount: 7,
+    choices: { lang: 'zh', deploymentMode: 'personal' },
     options: {
       languages: [{ id: 'zh', label: '中文' }],
       deploymentModes: DEPLOYMENT_MODES,
@@ -139,7 +139,7 @@ describe('模型步', () => {
     initial = makeRender({
       step: 'model',
       stepIndex: 6,
-      choices: { lang: 'zh', initMode: 'cli', deploymentMode: 'personal', providerId: 'deepseek' },
+      choices: { lang: 'zh', deploymentMode: 'personal', providerId: 'deepseek' },
       options: {
         ...(makeRender().options as Record<string, unknown>),
         models: [
@@ -161,7 +161,7 @@ describe('模型步', () => {
     initial = makeRender({
       step: 'model',
       stepIndex: 6,
-      choices: { lang: 'zh', initMode: 'cli', deploymentMode: 'personal', providerId: 'deepseek' },
+      choices: { lang: 'zh', deploymentMode: 'personal', providerId: 'deepseek' },
       options: {
         ...(makeRender().options as Record<string, unknown>),
         models: [{ id: 'deepseek-flash', label: 'DeepSeek-V4.1-Flash' }],
@@ -184,7 +184,7 @@ describe('模型步', () => {
     initial = makeRender({
       step: 'model',
       stepIndex: 6,
-      choices: { lang: 'zh', initMode: 'cli', deploymentMode: 'personal', providerId: 'deepseek', modelId: '' },
+      choices: { lang: 'zh', deploymentMode: 'personal', providerId: 'deepseek', modelId: '' },
       options: {
         ...(makeRender().options as Record<string, unknown>),
         models: [
@@ -220,7 +220,7 @@ describe('界面语言（真机现象：选了 English，后面还是中文）',
 
   it('点 English 后界面文案立即变英文，且把 en 提交给服务端', async () => {
     initial = welcomeStep('zh');
-    after = makeRender({ step: 'init-mode', stepIndex: 2 });
+    after = makeRender({ step: 'deployment-mode', stepIndex: 2 });
     stubFetch();
     render(<OnboardingWizard onDone={() => {}} />);
     // 起点是中文
@@ -235,7 +235,7 @@ describe('界面语言（真机现象：选了 English，后面还是中文）',
   it('点中文后切回中文（双向可逆，不是单向开关）', async () => {
     setLang('en');
     initial = welcomeStep('en');
-    after = makeRender({ step: 'init-mode', stepIndex: 2 });
+    after = makeRender({ step: 'deployment-mode', stepIndex: 2 });
     stubFetch();
     render(<OnboardingWizard onDone={() => {}} />);
     expect(await screen.findByText(/Get your assistant running/)).toBeTruthy();
@@ -245,18 +245,18 @@ describe('界面语言（真机现象：选了 English，后面还是中文）',
     expect(submitted[0]!.stepData.lang).toBe('zh');
   });
 
-  it('后续步骤跟随已选语言（init-mode 文案是英文）', async () => {
+  it('后续步骤跟随已选语言（deployment-mode 文案是英文）', async () => {
     setLang('en');
     initial = makeRender({
-      step: 'init-mode',
+      step: 'deployment-mode',
       stepIndex: 2,
       choices: { lang: 'en' },
     });
     stubFetch();
     render(<OnboardingWizard onDone={() => {}} />);
-    expect(await screen.findByText('Pick an initialization method')).toBeTruthy();
+    expect(await screen.findByText('How do you plan to use it?')).toBeTruthy();
     // 反向锚：若仍是中文表，这句会命中
-    expect(screen.queryByText('选一种初始化方式')).toBeNull();
+    expect(screen.queryByText('你打算怎么用？')).toBeNull();
   });
 
   it('开会话时把当前界面语言交给服务端（否则首个 render 的中文选项与界面语言矛盾）', async () => {
@@ -289,7 +289,7 @@ describe('provider 步（接入方式 + API Key 同页）', () => {
     return makeRender({
       step: 'provider',
       stepIndex: 4,
-      choices: { lang: 'zh', initMode: 'cli', deploymentMode: 'personal' },
+      choices: { lang: 'zh', deploymentMode: 'personal' },
       options: {
         ...(makeRender().options as Record<string, unknown>),
         providers: [

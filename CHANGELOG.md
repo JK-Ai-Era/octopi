@@ -6,6 +6,12 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.26 (2027-01-02)
+
+### fix(onboarding): drop the "initialization method" step
+
+The Web wizard's second page asked the user to pick CLI vs Web — pointless once the user ran `octopi init --web` (or plain `octopi init` in a terminal): the entry point **is** the choice. Removed the `init-mode` step from the shared state machine (ONBOARDING_STEPS: 8 → 7), along with the `InitMode` type, `OnboardingChoices.initMode` field, its validation branch, the CLI's no-op branch, the Web render case and the four i18n keys. `choices.initMode` is no longer rendered to the client. README (en/zh) and arch §3 step table synced to seven steps.
+
 ## v0.163.25 (2027-01-02)
 
 ### fix(webui): settings search box can no longer be prefilled with the browser-saved username

@@ -20,7 +20,6 @@ interface WizardRender {
   aborted: boolean;
   choices: {
     lang?: string;
-    initMode?: string;
     deploymentMode?: string;
     orgName?: string;
     providerId?: string;
@@ -277,21 +276,6 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }): JSX.Elemen
                   {o.label}
                 </button>
               ))}
-            </div>
-          </div>
-        );
-      case 'init-mode':
-        return (
-          <div className="wizard-step">
-            <h2>{t('onboardingWizard.initModeTitle')}</h2>
-            <p className="small muted">{t('onboardingWizard.initModeHint')}</p>
-            <div className="wizard-cards">
-              <button className="btn-primary wizard-card" onClick={() => void submit({ kind: 'next' }, { initMode: 'web' })}>
-                {t('onboardingWizard.initModeWeb')}
-              </button>
-              <button className="btn-secondary wizard-card" onClick={() => void submit({ kind: 'next' }, { initMode: 'cli' })}>
-                {t('onboardingWizard.initModeCli')}
-              </button>
             </div>
           </div>
         );

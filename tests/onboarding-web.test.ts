@@ -42,7 +42,6 @@ import { ONBOARDING_STEPS } from '../packages/engine/src/config-admin/onboarding
 
 const baseChoices: Partial<import('../packages/engine/src/config-admin/onboarding.js').OnboardingChoices> = {
   lang: 'zh',
-  initMode: 'web',
   deploymentMode: 'personal',
   providerId: 'deepseek',
   apiKey: 'sk-real-secret',
@@ -82,7 +81,7 @@ describe('setup token 闸（§7）', () => {
     const svc = makeService();
     svc.issueSetupToken();
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
+    const steps = ['welcome', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
     for (const [i, step] of steps.entries()) {
       const r = await svc.submit({ kind: 'next' }, step === 'provider' ? baseChoices : step === 'model' ? baseChoices : undefined);
       // 推进断言（替代此前的恒真摆设）：每步应走到 steps 里的下一步，走完为 null
@@ -111,7 +110,7 @@ describe('状态机推进（M2 单源）', () => {
     probeMock.mockRejectedValueOnce(new Error('401 Unauthorized: bad key'));
     const svc = makeService();
     svc.start();
-    for (const step of ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model'] as const) {
+    for (const step of ['welcome', 'deployment-mode', 'provider', 'model'] as const) {
       await svc.submit({ kind: 'next' }, step === 'provider' || step === 'model' ? baseChoices : undefined);
     }
     const r = await svc.submit({ kind: 'next' });
@@ -133,7 +132,7 @@ describe('commit 时机与脱敏', () => {
     probeMock.mockResolvedValueOnce({ ok: true });
     const svc = makeService();
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
+    const steps = ['welcome', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
     let last;
     for (const [i, step] of steps.entries()) {
       last = await svc.submit({ kind: 'next' }, ['provider', 'model'].includes(step) ? baseChoices : undefined);
@@ -166,7 +165,7 @@ describe('M-6 热应用（向导产物接 ApplyEngine）', () => {
   type OnboardingRender = ReturnType<OnboardingServiceInstance['render']>;
   async function walk(svc: OnboardingServiceInstance): Promise<OnboardingRender> {
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
+    const steps = ['welcome', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
     let last: OnboardingRender | undefined;
     for (const step of steps) {
       last = await svc.submit({ kind: 'next' }, ['provider', 'model'].includes(step) ? baseChoices : undefined);
@@ -242,7 +241,7 @@ describe('控制台准入密钥的暴露窗口', () => {
     probeMock.mockResolvedValueOnce({ ok: true });
     const svc = makeService();
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
+    const steps = ['welcome', 'deployment-mode', 'provider', 'model', 'probe', 'services', 'first-chat'] as const;
     const exposedAt: string[] = [];
     for (const step of steps) {
       const r = await svc.submit({ kind: 'next' }, ['provider', 'model'].includes(step) ? baseChoices : undefined);
@@ -265,7 +264,7 @@ describe('控制台准入密钥的暴露窗口', () => {
     );
     writeFileSync(join(svc.__home, '.env'), 'OCTOPI_HTTP_ACCESS_KEY=scaffold-console-key\n', 'utf8');
     svc.start();
-    const steps = ['welcome', 'init-mode', 'deployment-mode', 'provider', 'model', 'probe', 'services'] as const;
+    const steps = ['welcome', 'deployment-mode', 'provider', 'model', 'probe', 'services'] as const;
     for (const step of steps) {
       await svc.submit({ kind: 'next' }, ['provider', 'model'].includes(step) ? baseChoices : undefined);
     }

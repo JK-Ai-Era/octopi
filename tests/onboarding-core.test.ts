@@ -27,7 +27,6 @@ import { expectRestrictedToOwner } from './helpers/file-mode.js';
 function baseChoices(overrides: Partial<OnboardingChoices> = {}): OnboardingChoices {
   return {
     lang: 'zh',
-    initMode: 'cli',
     deploymentMode: 'personal',
     providerId: 'deepseek',
     apiKey: 'sk-test-123',
@@ -37,10 +36,9 @@ function baseChoices(overrides: Partial<OnboardingChoices> = {}): OnboardingChoi
 }
 
 describe('onboarding 核心状态机', () => {
-  it('八步步骤序固定（welcome→…→first-chat；api-key 已并入 provider 页）', () => {
+  it('七步步骤序固定（welcome→…→first-chat；api-key 并入 provider、init-mode 已移除）', () => {
     expect(ONBOARDING_STEPS).toEqual([
       'welcome',
-      'init-mode',
       'deployment-mode',
       'provider',
       'model',
@@ -208,7 +206,7 @@ describe('评审回归锚（del-20f0cd79）', () => {
   });
 
   it('MINOR-1：mergeOnboardingChoices 白名单——未知键不进 choices', () => {
-    const base = { lang: 'zh', initMode: 'web', deploymentMode: 'personal', providerId: 'x', modelId: 'm' } as never;
+    const base = { lang: 'zh', deploymentMode: 'personal', providerId: 'x', modelId: 'm' } as never;
     const merged = mergeOnboardingChoices(base, { evil: 1, providerId: 'y' } as never) as unknown as Record<string, unknown>;
     expect(merged.evil).toBeUndefined();
     expect(merged.providerId).toBe('y');

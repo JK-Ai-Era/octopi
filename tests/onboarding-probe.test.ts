@@ -27,7 +27,6 @@ afterEach(() => {
 function baseChoices(overrides: Partial<OnboardingChoices> = {}): OnboardingChoices {
   return {
     lang: 'zh',
-    initMode: 'cli',
     deploymentMode: 'personal',
     providerId: 'custom',
     providerOverrides: { baseUrl: '' }, // 由各用例填

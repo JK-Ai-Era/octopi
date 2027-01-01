@@ -98,7 +98,6 @@ export {
 } from './onboarding.js';
 export type {
   OnboardingStepId,
-  InitMode,
   DeploymentMode,
   DeploymentModeChoice,
   OnboardingChoices,

@@ -51,7 +51,6 @@ export interface OnboardingRender {
   /** 已填数据（脱敏：apiKey/adminPassword 只回传是否已填，绝不回显明文） */
   choices: {
     lang?: string;
-    initMode?: string;
     deploymentMode?: string;
     orgName?: string;
     providerId?: string;
@@ -259,7 +258,6 @@ export class OnboardingService {
       state: initialOnboardingState(),
       choices: {
         lang: initialLang,
-        initMode: 'cli',
         deploymentMode: 'personal',
         providerId: '',
         modelId: '',
@@ -404,7 +402,6 @@ export class OnboardingService {
       aborted: s.state.aborted,
       choices: {
         lang: s.choices.lang,
-        initMode: s.choices.initMode,
         deploymentMode: s.choices.deploymentMode,
         orgName: s.choices.orgName,
         providerId: s.choices.providerId,
