@@ -6,6 +6,16 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.28 (2027-01-02)
+
+### fix(config): wizard completion re-attests the security fingerprint
+
+Field report: after finishing `octopi init --web` in an org mode, a newly created member's first chat failed with `security_config_drift: … (changed: deploymentMode); restart required to re-attest`.
+
+Root cause: the wizard writes `deploymentMode` / `language` into `octopi.json`; both are **security boundary sections** in the integrity fingerprint. The completion path (`OnboardingService` → `onConfigApplied` → `ConfigApplyService.applyFromDisk`) hot-applied the config but never went through the console attestation channel (`reattestAfterSecurityWrite`) — every other console write path (agent CRUD, section writes, cleanup) does. So the startup fingerprint stayed stale and the very next run was refused for anyone.
+
+Fix: `applyFromDisk` now calls `reattestAfterSecurityWrite(snapshot, ['deploymentMode', 'language'], 'onboarding')` — the whitelist is exactly what the wizard declares it writes (out-of-scope changes still refuse attestation, so a pre-existing tamper cannot be washed), and the warnings are returned in the result. Regression anchor added in `tests/config-apply.test.ts`.
+
 ## v0.163.27 (2027-01-02)
 
 ### fix(storage): frozen skill index temp file collides under same-millisecond concurrent saves

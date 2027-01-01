@@ -34,6 +34,8 @@ function minimalConfig(): Record<string, unknown> {
 interface GatewayStub {
   replaceProvider: ReturnType<typeof vi.fn>;
   removeProvider: ReturnType<typeof vi.fn>;
+  getProviderNames: ReturnType<typeof vi.fn>;
+  reloadProvidersOnFleet: ReturnType<typeof vi.fn>;
   registerAgent: ReturnType<typeof vi.fn>;
   removeAgent: ReturnType<typeof vi.fn>;
   invalidateAgentBuild: ReturnType<typeof vi.fn>;
@@ -53,6 +55,8 @@ function makeGatewayStub(): GatewayStub {
   return {
     replaceProvider: vi.fn(),
     removeProvider: vi.fn(),
+    getProviderNames: vi.fn(() => []),
+    reloadProvidersOnFleet: vi.fn(async () => {}),
     registerAgent: vi.fn(),
     removeAgent: vi.fn(),
     invalidateAgentBuild: vi.fn(),
@@ -702,6 +706,23 @@ describe('ConfigApplyService — agent CRUD（P2）', () => {
       apply.createAgent({ agent: { id: '../evil' }, hash: before.hash }),
     ).rejects.toThrow(/invalid config name/);
     expect(agentFiles.scaffold).not.toHaveBeenCalled();
+  });
+
+  it('applyFromDisk：向导落盘后安全指纹重锚（deploymentMode/language 白名单）——否则全员 run 被 drift 拒', async () => {
+    // 真机复现：向导把 deploymentMode 写进 octopi.json（安全边界段），启动期指纹 vs 盘上新值
+    // 恒漂移 → 新建 member 第一次对话即报 security_config_drift。applyFromDisk 是那个 commit 点
+    // 后的热应用路径，必须同步走 console 署名通道。
+    writeFileSync(
+      join(dir, 'octopi.json'),
+      `${JSON.stringify({ ...minimalConfig(), deploymentMode: 'multi-organization', language: 'zh' }, null, 2)}\n`,
+      'utf-8',
+    );
+    const snapshot = service.read();
+    await apply.applyFromDisk();
+    expect(gateway.reattestSecurityConfig).toHaveBeenCalledWith({
+      expectHash: snapshot.hash,
+      allowedChanged: ['deploymentMode', 'language'],
+    });
   });
 
   it('agent 增删改：安全切面写后署名重锚定（ops P2 §8.4「WebUI 署名通道」）', async () => {

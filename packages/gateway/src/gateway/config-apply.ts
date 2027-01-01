@@ -1465,8 +1465,18 @@ export class ConfigApplyService {
    *
    * @returns 应用摘要；任一 provider 构造失败即抛且运行时零变更（staging 先行）
    */
-  async applyFromDisk(): Promise<{ providers: string[]; removedProviders: string[]; agentsInvalidated: boolean }> {
+  async applyFromDisk(): Promise<{
+    providers: string[];
+    removedProviders: string[];
+    agentsInvalidated: boolean;
+    warnings: string[];
+  }> {
     const snapshot = this.deps.configAdmin.read();
+    // 向导落盘的 console 署名（H1 对齐）：向导写入 deploymentMode/language（安全边界段）与
+    // providers/agent.model（不在指纹切面）——不重锚的话，启动期指纹 vs 盘上新值恒漂移，
+    // 完成后任何人的下一次 run 都被 security_config_drift 拒（真机复现：新建 member 对话即报）。
+    // 白名单只放向导写声明过的两个安全段（防白洗仍由 allowedChanged 兜底：范围外变化拒锚）。
+    const reattestWarnings = this.reattestAfterSecurityWrite(snapshot, ['deploymentMode', 'language'], 'onboarding');
     const raw = snapshot.raw as Record<string, unknown>;
     const level = getJsonPath(raw, ['models', 'level']) as
       | Record<string, { primary: string; fallback?: string[] }>
@@ -1510,7 +1520,12 @@ export class ConfigApplyService {
       `向导产物热应用（providers: ${staged.map((s) => s.name).join(', ') || 'none'}；removed: ${removed.join(', ') || 'none'}；agents: ${agentEntries.length}）`,
       { hashAfter: snapshot.hash },
     );
-    return { providers: staged.map((s) => s.name), removedProviders: removed, agentsInvalidated: true };
+    return {
+      providers: staged.map((s) => s.name),
+      removedProviders: removed,
+      agentsInvalidated: true,
+      warnings: reattestWarnings,
+    };
   }
 
   /**
