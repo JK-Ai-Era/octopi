@@ -18,6 +18,7 @@ import {
 import { projectEndpointSummary } from '@octopi-agent/gateway/gateway/endpoint-summary.js';
 import type { EndpointFileRecord } from '@octopi-agent/engine/harness/activation/notifications/registry.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 
 interface CallResult {
   handled: boolean;
@@ -88,7 +89,13 @@ function routerFor(gateway: Gateway, opts: { approverIdentity?: string } = {}): 
   return new WebApiRouter({
     gateway,
     ...opts,
-    ...(opts.approverIdentity ? { authInfoOf: () => ({ kind: 'apiKey' as const }) } : {}),
+    // 装配纪律（§9.5）：无钥部署 = noToken:{kind:'open'} 生产形状，不是「没给 authInfoOf」
+    // （未标注在新契约下 fail-closed 'invalid'，不代表任何部署形态）
+    authInfoOf: (req: IncomingMessage) =>
+      authInfoForTest(req, {
+        resolveToken: () => null,
+        ...(opts.approverIdentity ? {} : { noToken: { kind: 'open' } }),
+      }),
   } as never);
 }
 

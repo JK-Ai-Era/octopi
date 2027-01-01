@@ -6,6 +6,12 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.16 (2027-01-02)
+
+### test(gateway): keyless-deployment fixtures use production-shape auth annotations (§9.5 NIT-2)
+
+- Six `isHostFace`-axis test files (`service-restart`, `plugins-toggle-write`, `gateway-notification-endpoints`, `plugins-detail-routing`, `gateway-approval-attribution`, `knowledge-describe-gateway`) now express the keyless deployment as `authInfoForTest(noToken: {kind:'open'})` instead of omitting `authInfoOf` (unannotated = fail-closed `invalid`, which represents no deployment). Zero expectation changes: the swap is cell-equivalent on every asserted axis — host-capability gate 503s, PII `redactTarget` = `!isHostFace` (capability axis, verified at the consumption points before the swap), routing, and approval attribution (`approverIdentity` DI). Closes the last item of the §9.5 review disposition (NIT-3 stays: the unannotated 401 copy keeps the verbatim legacy string by design).
+
 ## v0.163.15 (2027-01-02)
 
 ### refactor(gateway): registry identity resolution single-sourced at the gate (config-governance §9.5)

@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
 import type { ConfigApplyService } from '@octopi-agent/gateway/gateway/config-apply.js';
+import { authInfoForTest } from '../helpers/gate-auth-info.js';
 
 interface CallResult {
   status: number;
@@ -57,6 +58,9 @@ function makeRouter(seen: { ids: string[] }): WebApiRouter {
   return new WebApiRouter({
     gateway: {} as unknown as Gateway,
     configApply: stubApply as unknown as ConfigApplyService,
+    // 装配纪律（§9.5）：无钥部署 = noToken:{kind:'open'} 生产形状（未标注≠任何部署形态）
+    authInfoOf: (req: IncomingMessage) =>
+      authInfoForTest(req, { resolveToken: () => null, noToken: { kind: 'open' } }),
   });
 }
 

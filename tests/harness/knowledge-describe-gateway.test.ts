@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
 import { buildKnowledgeDescribePort } from '@octopi-agent/gateway/gateway/knowledge-describe.js';
 import type { GatewayConfig } from '@octopi-agent/gateway/types/gateway-config.js';
+import { authInfoForTest } from '../helpers/gate-auth-info.js';
 
 type FakeClient = {
   getDescribeSample: ReturnType<typeof vi.fn>;
@@ -321,7 +322,11 @@ describe('WebApiRouter 手动 describe 路由（P1-1 真接线锁）', () => {
         if (id === 'boom') throw new Error('knowledge_disabled');
       },
     };
-    const router = new WebApiRouter({ gateway: stub as never });
+    const router = new WebApiRouter({
+      gateway: stub as never,
+      // 装配纪律（§9.5）：无钥部署 = noToken:{kind:'open'} 生产形状（未标注≠任何部署形态）
+      authInfoOf: (req) => authInfoForTest(req, { resolveToken: () => null, noToken: { kind: 'open' } }),
+    });
 
     const ok = await post(router, '/api/v1/agents/default/knowledge/sources/s1/describe');
     expect(ok.status).toBe(200);

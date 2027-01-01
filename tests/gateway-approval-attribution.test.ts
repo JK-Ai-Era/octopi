@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WebApiRouter } from '@octopi-agent/gateway/web/api/router.js';
 import type { Gateway } from '@octopi-agent/gateway/gateway/gateway.js';
+import { authInfoForTest } from './helpers/gate-auth-info.js';
 
 interface Captured {
   approver?: unknown;
@@ -24,6 +25,12 @@ function makeRouter(opts: { approverIdentity?: string; captured: Captured }) {
     gateway: gatewayStub as unknown as Gateway,
     configApply: {} as never,
     approverIdentity: opts.approverIdentity,
+    // 装配纪律（§9.5）：无认证部署 = noToken:{kind:'open'} 生产形状（未标注≠任何部署形态）
+    authInfoOf: (req: IncomingMessage) =>
+      authInfoForTest(req, {
+        resolveToken: () => null,
+        ...(opts.approverIdentity ? {} : { noToken: { kind: 'open' } }),
+      }),
   });
 }
 

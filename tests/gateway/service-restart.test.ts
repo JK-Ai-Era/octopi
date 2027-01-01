@@ -23,6 +23,7 @@ import { AgentRuntime } from '@octopi-agent/engine/harness/activation/runtime.js
 import type { Trigger, RunRequest } from '@octopi-agent/engine/harness/activation/types.js';
 import type { AgentEvent } from '@octopi-agent/core/primitives/event-bus.js';
 import type { SessionData } from '@octopi-agent/engine/harness/session/types.js';
+import { authInfoForTest } from '../helpers/gate-auth-info.js';
 
 interface CallResult {
   status: number;
@@ -75,7 +76,17 @@ function makeRouter(opts: {
   return new WebApiRouter({
     gateway: stubGateway as unknown as Gateway,
     configApply: {} as unknown as ConfigApplyService,
-    ...(opts.identity === undefined ? {} : { approverIdentity: opts.identity, authInfoOf: () => ({ kind: 'apiKey' as const }) }),
+    // 装配纪律（§9.5）：无钥部署 = noToken:{kind:'open'} 生产形状，不是「没给 authInfoOf」
+    // （未标注在新契约下 fail-closed 'invalid'，不代表任何部署形态）
+    ...(opts.identity === undefined
+      ? {
+          authInfoOf: (req: IncomingMessage) =>
+            authInfoForTest(req, { resolveToken: () => null, noToken: { kind: 'open' } }),
+        }
+      : {
+          approverIdentity: opts.identity,
+          authInfoOf: (req: IncomingMessage) => authInfoForTest(req, { resolveToken: () => null }),
+        }),
   });
 }
 
