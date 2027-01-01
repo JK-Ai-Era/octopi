@@ -6,6 +6,18 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.18 (2027-01-02)
+
+### fix(init): deployment-test feedback batch — wizard UX, stale credentials, login gate (4 of 5)
+
+Field feedback from a fresh-machine `octopi init --web` deployment test (v0.163.17):
+
+- **Elevated privileged-declaration default unified to yes** (was `n` on the `serve start` gate while the init wizard chain already defaulted `y` — two answers to the same question). Brings the gate in line with the 2026-12-26 ruling ("elevated scenarios default y too; Enter starts, privilegedAck still recorded; decline explicitly with n"). Prompt copy now states the default. Behaviour anchor updated (`wizard-prompt-lifecycle`).
+- **Provider step**: every card click now renders selection state before advancing (a failed submit no longer looks like "clicks do nothing"); the access-mode picker and custom Base URL form render directly under the selected card (`wizard-provider-detail` in the single-column grid) instead of at the bottom of the 10+-card list. Single-mode providers skip the picker (unchanged).
+- **Stale-credential fix (root cause of the post-wizard 401 and "需要租户身份")**: re-initialization issues a new console key and a new registry.db, but the browser kept the old localStorage credentials (which outrank the served key injection). The wizard's closing step now writes the freshly issued console key over the stored one and clears the stale registry token; `App` recomputes the login gate on wizard completion instead of trusting the initial `loggedIn` snapshot (an old token used to fake "logged in", skipping the login page and leaving every tenant panel at "need tenant identity").
+- **Login-gate path parity with CLI init**: after the wizard completes, the deployment lands on the login page (org modes) exactly like the CLI-init flow — same underlying engine state machine/apply for both renderers, only the credential handoff differed.
+- WebUI account management (identity/org display, logout, password change) is tracked separately.
+
 ## v0.163.17 (2027-01-02)
 
 ### fix(tests): governance table baseline moved into the repo (CI ENOENT)

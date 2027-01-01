@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from 'react';
 import { resolveDefaultBase } from '../gateway-base';
+import { setConsoleKey, setRegistryToken } from '../console-key';
 import { probeErrorCopy, type ProbeErrorKind } from '@octopi-agent/engine/config-admin/error-copy.js';
 import { useT, useLang } from '../i18n/react';
 import type { Lang } from '../i18n/core';
@@ -173,6 +174,16 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }): JSX.Elemen
   // 草稿（本步表单值；随事件上送，服务端白名单合并）
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [adminPassword2, setAdminPassword2] = useState('');
+
+  // ③凭据落库（真机反馈：重新初始化后旧凭据残留）：收尾下发的控制台密钥是最终值，
+  // 自动写入本地凭据覆盖旧 key（localStorage 旧值会顶掉本机自动下发，进会话必 401）；
+  // 同时清掉旧 registryToken——registry.db 随初始化更换，旧租户凭据一律不可信
+  // （不清则冒充已登录、跳过登录页，租户面全报「需要租户身份」）。
+  useEffect(() => {
+    const key = render?.consoleAccessKey;
+    if (key?.kind === 'key') setConsoleKey(key.value);
+    if (key) setRegistryToken('');
+  }, [render?.consoleAccessKey]);
 
   useEffect(() => {
     // 起始语言由**客户端偏好**（i18n store）决定，交给服务端做首个 render 的本地化基准。
@@ -374,8 +385,6 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }): JSX.Elemen
         const isCustom = currentProvider === 'custom';
         const activeProvider = render.options.providers.find((o) => o.id === currentProvider);
         const modes = activeProvider?.accessModes ?? [];
-        // 多接入方式时，点卡片先停在当前步（不立刻 next），让用户先挑方式
-        const showModePicker = !isCustom && modes.length > 1;
         // draft 是 Record<string, unknown>（服务端白名单合并），取值要过类型守卫
         const draftModeId = typeof draft.accessModeId === 'string' ? draft.accessModeId : undefined;
         const selectedModeId = draftModeId ?? render.choices.accessModeId ?? modes[0]?.id ?? 'standard';
@@ -384,83 +393,93 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }): JSX.Elemen
           <div className="wizard-step">
             <h2>{t('onboardingWizard.providerTitle')}</h2>
             <div className="wizard-cards">
-              {render.options.providers.map((o) => (
-                <button
-                  key={o.id}
-                  className={currentProvider === o.id ? 'btn-primary wizard-card' : 'btn-secondary wizard-card'}
-                  onClick={() => {
-                    if (o.id === 'custom') {
-                      // M-5：custom 还要 Base URL——先选中，填好 URL 再下一步（此前直接 next 必 400，死路）
-                      setDraft((d) => ({ ...d, providerId: 'custom' }));
-                    } else if ((o.accessModes?.length ?? 0) > 1) {
-                      // 多接入方式：先落选 provider 与默认方式，让用户在下拉里改，再点下一步
-                      setDraft((d) => ({ ...d, providerId: o.id, accessModeId: o.accessModes![0]!.id }));
-                    } else {
-                      void submit({ kind: 'next' }, { providerId: o.id });
-                    }
-                  }}
-                >
-                  {o.label}
-                </button>
-              ))}
+              {render.options.providers.map((o) => {
+                const selected = currentProvider === o.id;
+                // 展开区（接入方式/custom Base URL）跟在选中卡片正下方——不再悬到卡片列表底部
+                const showModes = selected && !isCustom && (o.accessModes?.length ?? 0) > 1;
+                return (
+                  <div key={o.id} className="wizard-card-group">
+                    <button
+                      className={selected ? 'btn-primary wizard-card' : 'btn-secondary wizard-card'}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        if (o.id === 'custom') {
+                          // M-5：custom 还要 Base URL——先选中（呈现选中态），填好 URL 再下一步
+                          setDraft((d) => ({ ...d, providerId: 'custom' }));
+                        } else if ((o.accessModes?.length ?? 0) > 1) {
+                          // 多接入方式：先落选 provider 与默认方式，展开区在本卡片正下方
+                          setDraft((d) => ({ ...d, providerId: o.id, accessModeId: o.accessModes![0]!.id }));
+                        } else {
+                          // 单接入方式：先呈现选中态再前进（提交失败时留在原地、有选中反馈——
+                          // 此前直接 next，失败无视觉反馈被读作「点不中」）
+                          setDraft((d) => ({ ...d, providerId: o.id, accessModeId: undefined }));
+                          void submit({ kind: 'next' }, { providerId: o.id });
+                        }
+                      }}
+                    >
+                      {o.label}
+                    </button>
+                    {showModes && (
+                      <div className="wizard-provider-detail">
+                        <div className="small">
+                          <span>{t('onboardingWizard.accessModeLabel')}</span>
+                          <select
+                            value={selectedModeId}
+                            onChange={(e) => setDraft((d) => ({ ...d, accessModeId: e.target.value }))}
+                          >
+                            {modes.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                          {selectedMode?.notes ? <span className="small muted">{selectedMode.notes}</span> : null}
+                        </div>
+                        <button
+                          className="btn-primary"
+                          onClick={() =>
+                            void submit(
+                              { kind: 'next' },
+                              {
+                                providerId: currentProvider,
+                                accessModeId: selectedModeId,
+                                // baseUrl 由服务端按接入方式解析；这里不传 overrides，避免压死端点
+                                providerOverrides: {},
+                              },
+                            )
+                          }
+                        >
+                          {t('onboardingWizard.next')}
+                        </button>
+                      </div>
+                    )}
+                    {selected && isCustom && (
+                      <div className="wizard-provider-detail">
+                        <label className="small">
+                          {t('onboardingWizard.baseUrlLabel')}
+                          <input
+                            type="text"
+                            placeholder="http://localhost:11434/v1"
+                            value={String((draft.providerOverrides as { baseUrl?: string } | undefined)?.baseUrl ?? '')}
+                            onChange={(e) =>
+                              setDraft((d) => ({ ...d, providerOverrides: { ...(d.providerOverrides ?? {}), baseUrl: e.target.value } }))
+                            }
+                          />
+                        </label>
+                        <button
+                          className="btn-primary"
+                          onClick={() =>
+                            void submit({ kind: 'next' }, { providerId: 'custom', providerOverrides: draft.providerOverrides })
+                          }
+                        >
+                          {t('onboardingWizard.next')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-            {showModePicker && (
-              <div className="small">
-                <span>{t('onboardingWizard.accessModeLabel')}</span>
-                <select
-                  value={selectedModeId}
-                  onChange={(e) => setDraft((d) => ({ ...d, accessModeId: e.target.value }))}
-                >
-                  {modes.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-                {selectedMode?.notes ? <span className="small muted">{selectedMode.notes}</span> : null}
-              </div>
-            )}
-            {showModePicker && (
-              <button
-                className="btn-primary"
-                onClick={() =>
-                  void submit(
-                    { kind: 'next' },
-                    {
-                      providerId: currentProvider,
-                      accessModeId: selectedModeId,
-                      // baseUrl 由服务端按接入方式解析；这里不传 overrides，避免压死端点
-                      providerOverrides: {},
-                    },
-                  )
-                }
-              >
-                {t('onboardingWizard.next')}
-              </button>
-            )}
-            {isCustom && (
-              <>
-                <label className="small">
-                  {t('onboardingWizard.baseUrlLabel')}
-                  <input
-                    type="text"
-                    placeholder="http://localhost:11434/v1"
-                    value={String((draft.providerOverrides as { baseUrl?: string } | undefined)?.baseUrl ?? '')}
-                    onChange={(e) =>
-                      setDraft((d) => ({ ...d, providerOverrides: { ...(d.providerOverrides ?? {}), baseUrl: e.target.value } }))
-                    }
-                  />
-                </label>
-                <button
-                  className="btn-primary"
-                  onClick={() =>
-                    void submit({ kind: 'next' }, { providerId: 'custom', providerOverrides: draft.providerOverrides })
-                  }
-                >
-                  {t('onboardingWizard.next')}
-                </button>
-              </>
-            )}
           </div>
         );
       }

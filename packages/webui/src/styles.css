@@ -751,6 +751,16 @@ pre { font-family: var(--font-mono); font-size: 13px; }
 .wizard-step { display: grid; gap: 14px; }
 .wizard-step h2 { font-size: 1.15rem; line-height: 1.4; }
 .wizard-cards { display: grid; gap: 10px; }
+/* 选中卡片正下方的展开区（接入方式选择 / custom Base URL）——跟随选中卡片，不悬到页面底部 */
+.wizard-provider-detail {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.35));
+  border-radius: 10px;
+}
+/* 卡片 + 其展开区为一组（单列网格内保持卡片满宽） */
+.wizard-card-group { display: grid; gap: 10px; }
 .wizard-card {
   position: relative;
   text-align: left;

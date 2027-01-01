@@ -544,7 +544,7 @@ export function renderPrivilegedDeclarationPrompt(opts: { configPath: string }):
     '确认后，Octopi 会自动在下面配置文件的顶层 effectPolicy 写入 privilegedAck（记录本次确认），然后重新启动：',
     `    ${opts.configPath}`,
     '该声明会保留在配置文件中（此后高权限启动不再询问）；想恢复询问，手动删除 privilegedAck 字段即可。',
-    '请问你是否确定使用系统管理员（root/admin）权限启动 Octopi？',
+    '请问你是否确定使用系统管理员（root/admin）权限启动 Octopi？（直接回车即确认并启动（默认 y）；选 n 则取消）',
     '',
     '[EN]',
     'You are starting Octopi with elevated (root/admin) privileges, which grants it system-level access.',
@@ -552,7 +552,7 @@ export function renderPrivilegedDeclarationPrompt(opts: { configPath: string }):
     'If you confirm, Octopi records the acknowledgement as top-level effectPolicy.privilegedAck in the config file below, then restarts:',
     `    ${opts.configPath}`,
     'The declaration stays in your config file (future elevated starts proceed without asking); delete the privilegedAck field to bring the question back.',
-    'Are you sure you want to start Octopi with system administrator (root/admin) privileges?',
+    'Are you sure you want to start Octopi with system administrator (root/admin) privileges? (Enter confirms and starts — default y; answer n to cancel.)',
   ];
 }
 
@@ -598,8 +598,9 @@ export type PrivilegedDeclarationResolution =
  * @param opts.scope 断言来源（elevated 启动闸门恒为 `<top>`）
  * @param opts.configPath 实际加载的配置文件路径（写入目标）
  * @param opts.interactive stdin 是否可交互（TTY 且非 daemon 子进程）
- * @param opts.confirmFn 确认原语（测试注入）；缺省用 CLI confirm 且默认答 n——
- *   闸门的存在就是拒绝静默特权部署，回车不得视为显式同意
+ * @param opts.confirmFn 确认原语（测试注入）；缺省用 CLI confirm 且默认答 y——
+ *   2026-12-26 拍板「高权限场景同样默认答 y」（与 init 向导链统一）：回车 = 确认并
+ *   启动，privilegedAck 仍显式落盘留痕；不接受须显式选 n
  * @param opts.writeAckFn 声明写入（测试注入）；缺省 writePrivilegedAckDeclaration
  * @returns 处置结果；`manual` 带原因，调用方回落 renderPrivilegedDeclarationNotice 并 fail-loud
  */
@@ -622,7 +623,7 @@ export async function resolvePrivilegedDeclarationRefusal(opts: {
       // 时不代其关闭（closePrompts 整体重置共享队列/EOF 状态，会吞掉对方排队输入）
       const ownsPrompts = !promptsActive();
       try {
-        return await confirm(question, { defaultYes: false });
+        return await confirm(question, { defaultYes: true });
       } finally {
         if (ownsPrompts) closePrompts();
       }

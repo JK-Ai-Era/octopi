@@ -66,7 +66,7 @@ describe('prompt 会话生命周期', () => {
 });
 
 describe('privileged 内置确认的会话所有权', () => {
-  test('内置确认收尾释放自己的会话；回车即拒绝（后续流程不被 stdin 挂住）', async () => {
+  test('内置确认收尾释放自己的会话；回车即确认（2026-12-26 拍板默认 y，后续流程不被 stdin 挂住）', async () => {
     installFakeStdin();
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const pending = resolvePrivilegedDeclarationRefusal({
@@ -77,7 +77,11 @@ describe('privileged 内置确认的会话所有权', () => {
     });
     expect(promptsActive()).toBe(true);
     fakeStdin.write('\n');
-    expect(await pending).toEqual({ action: 'declined' });
+    // 默认 y（2026-12-26 拍板「高权限场景同样默认答 y」）：回车 = 确认并落声明，不再是拒绝
+    expect(await pending).toEqual({
+      action: 'confirmed',
+      ack: expect.stringMatching(/^user-confirmed-at-cli-/),
+    });
     expect(promptsActive()).toBe(false); // 自己开的会话自己关
   });
 

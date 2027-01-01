@@ -121,6 +121,10 @@ export default function App() {
             setWizardDue(false);
             // 清掉 URL 里的 setup token（一次性语义的前端收尾）
             window.history.replaceState({}, '', window.location.pathname);
+            // 重新初始化后旧登录态不可信（registry.db 已换）：重算登录闸而不是沿用初值
+            // （初值 lazy 只算一次、旧 registryToken 会让它判「已登录」——跳过登录页进主
+            // 界面后租户面全报「需要租户身份」）。旧 token 的清理由向导收尾凭据落库负责。
+            setLoggedIn(!requiresLogin() || Boolean(getRegistryToken()));
           }}
         />
       </div>
