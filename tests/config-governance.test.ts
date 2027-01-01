@@ -7,8 +7,9 @@
  *    （src/registry-bridge.ts ALLOWED_DEFINITION_KEYS，唯一真相源）里每个 config 映射键
  *    必须标为租户资产（gov.scope='tenant'）——把治理键加进白名单、或把白名单键改判宿主派生
  *    = 测试红。
- * 3. **文档表同步**：arch/config-governance.md 的全键归属表与 schema gov 标注一致。
- *    表是生成物：`GOV_TABLE_WRITE=1 npx vitest run tests/config-governance.test.ts` 重生成。
+ * 3. **归属表同步**：repo 根 gov-ownership-table.md（生成物，随库入库）的全键归属表与
+ *    schema gov 标注一致。重生成：GOV_TABLE_WRITE=1 npx vitest run tests/config-governance.test.ts。
+ *    对账基线必须入库——基线放 gitignored 的 arch/ 时 CI 不可见（2027-01-02 CI 教训）。
  *
  * @module
  */
@@ -35,7 +36,7 @@ const jsonSchema = z.toJSONSchema(OctopiConfigSchema, {
 });
 const leaves = resolveGovLeaves(jsonSchema);
 
-const DOC_PATH = fileURLToPath(new URL('../arch/config-governance.md', import.meta.url));
+const TABLE_PATH = fileURLToPath(new URL('../gov-ownership-table.md', import.meta.url));
 const TABLE_BEGIN = '<!-- gov-table:begin -->';
 const TABLE_END = '<!-- gov-table:end -->';
 
@@ -56,12 +57,12 @@ function extractTable(doc: string): string {
   const begin = doc.indexOf(TABLE_BEGIN);
   const end = doc.indexOf(TABLE_END);
   if (begin < 0 || end < begin) {
-    throw new Error(`arch/config-governance.md: missing ${TABLE_BEGIN} / ${TABLE_END} markers`);
+    throw new Error(`gov-ownership-table.md: missing ${TABLE_BEGIN} / ${TABLE_END} markers`);
   }
   return doc.slice(begin, end + TABLE_END.length);
 }
 
-describe('config governance（arch/config-governance.md）', () => {
+describe('config governance（gov-ownership-table.md）', () => {
   it('全叶覆盖：每个叶子的 gov 四元组完整（新增键必须归类）', () => {
     const incomplete = findIncompleteGov(leaves);
     expect(incomplete, `未归类的叶子（在 engine.ts 段级标注或定义处补 gov）：\n${incomplete.join('\n')}`).toEqual([]);
@@ -113,14 +114,14 @@ describe('config governance（arch/config-governance.md）', () => {
     }
   });
 
-  it('全键归属表与 schema gov 标注同步（arch/config-governance.md）', () => {
-    const doc = readFileSync(DOC_PATH, 'utf8');
+  it('全键归属表与 schema gov 标注同步（gov-ownership-table.md）', () => {
+    const doc = readFileSync(TABLE_PATH, 'utf8');
     const rendered = renderTable();
     if (process.env.GOV_TABLE_WRITE === '1' && extractTable(doc) !== rendered) {
-      writeFileSync(DOC_PATH, doc.replace(extractTable(doc), rendered), 'utf8');
+      writeFileSync(TABLE_PATH, doc.replace(extractTable(doc), rendered), 'utf8');
     }
     expect(
-      extractTable(readFileSync(DOC_PATH, 'utf8')),
+      extractTable(readFileSync(TABLE_PATH, 'utf8')),
       '归属表与 schema 脱节——GOV_TABLE_WRITE=1 npx vitest run tests/config-governance.test.ts 重生成',
     ).toBe(rendered);
   });

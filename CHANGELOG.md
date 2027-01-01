@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.17 (2027-01-02)
+
+### fix(tests): governance table baseline moved into the repo (CI ENOENT)
+
+- CI failed with `ENOENT arch/config-governance.md`: the governance test (defence 3, "table ⇄ schema sync") compared the schema gov annotations against a generated table that lived in **gitignored** `arch/` — an in-repo test with an out-of-repo baseline. Local runs were green only because the developer's `arch/` working tree exists; a CI checkout never contains it. (Swept the suite: this was the only test reading files under `arch/`.)
+- Root fix, not a skip: the generated all-key ownership table now lands at repo root `gov-ownership-table.md` (same family as `octopi.schema.json` — generated, checked in, single source), and `tests/config-governance.test.ts` reconciles against that file. `arch/config-governance.md` keeps the narrative; its table block is replaced by a pointer (no two copies of one table). Regeneration unchanged: `GOV_TABLE_WRITE=1 npx vitest run tests/config-governance.test.ts`.
+- Verified in CI semantics: the test passes in a `git worktree` checkout with no `arch/` directory at all (the exact ENOENT condition), plus the full suite (8102) and lint.
+
 ## v0.163.16 (2027-01-02)
 
 ### test(gateway): keyless-deployment fixtures use production-shape auth annotations (§9.5 NIT-2)
