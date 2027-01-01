@@ -6,6 +6,14 @@ of the entry section — write rules live in `AGENTS.md` → Changelog Disciplin
 
 ---
 
+## v0.163.25 (2027-01-02)
+
+### fix(webui): settings search box can no longer be prefilled with the browser-saved username
+
+Field report: the settings search input rendered as `<input type="search" ... value="admin">`. The code never sets `admin`: `query` starts as `useState('')` and the post-render DOM check shows the input is written by the **browser password manager** (the account sub-page carries password fields; the manager fills the saved username into the nearest text-like input on remount). `autoComplete="off"` (v0.163.22 defense) does not stop password managers.
+
+Harder defense: the search box is extracted into a controlled `SettingsSearchBox` that is `readOnly` by default (password managers do not fill read-only fields), becomes editable on focus and returns to read-only on blur; a ref effect also realigns the DOM value to the controlled state if anything writes it anyway. Regression anchors: readOnly + empty on mount, editable while focused, controlled value/clear button.
+
 ## v0.163.24 (2027-01-02)
 
 ### fix(webui): wizard provider detail panel sits under the selected card

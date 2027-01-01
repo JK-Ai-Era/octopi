@@ -33,6 +33,7 @@ import { ChannelBindingsPanel } from './ChannelBindingsPanel';
 import { RegistryMountsPanel } from './RegistryMountsPanel';
 import { SchemaSectionCard } from './SectionCards';
 import { UnknownKeysCard } from './UnknownKeysCard';
+import { SettingsSearchBox } from './SettingsSearchBox';
 import { NavIcon, type SettingsIconName } from './SettingsNavIcons';
 import { filterSubgroups, type SettingsViewer } from './settings-access';
 import { makeRegistryClient } from './registry-admin';
@@ -357,30 +358,12 @@ export function SettingsWorkspace({ openSubgroupRequest, onNavigate }: SettingsW
     <div style={{ display: 'flex', gap: 16, padding: 16, height: 'calc(100vh - 48px)', overflow: 'hidden' }}>
       {/* 左：搜索过滤 + 两层导航（大组名=组标题不可点；子页=图标+可点项） */}
       <nav className="settings-nav">
-        <div className="settings-nav-search">
-          <NavIcon name="search" size={16} />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('settingsFace.searchPlaceholder')}
-            aria-label={t('settingsFace.searchPlaceholder')}
-            // 浏览器密码管理器会把登录用户名灌进页面里它误认的文本框（真机：搜索框被
-            // 自动填充 admin）——搜索框非表单字段，显式关自动填充
-            autoComplete="off"
-            name="settings-search"
-          />
-          {query && (
-            <button
-              type="button"
-              className="settings-nav-clear"
-              onClick={() => setQuery('')}
-              aria-label={t('settingsFace.searchClear')}
-            >
-              ×
-            </button>
-          )}
-        </div>
+        <SettingsSearchBox
+          value={query}
+          onChange={setQuery}
+          placeholder={t('settingsFace.searchPlaceholder')}
+          clearLabel={t('settingsFace.searchClear')}
+        />
         {visible.length === 0 && (
           <div className="small muted" style={{ padding: '10px 8px' }}>
             {t('settingsFace.searchNoMatch')}
